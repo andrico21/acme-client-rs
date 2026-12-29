@@ -121,9 +121,10 @@ fn write_unique_temp_file(
 
 /// 16 lowercase-hex characters from 8 bytes of OS CSPRNG entropy.
 fn random_suffix() -> String {
-    use rand_core::RngCore;
+    use rand_core::Rng;
+    let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
     let mut bytes = [0u8; 8];
-    rand_core::OsRng.fill_bytes(&mut bytes);
+    rng.fill_bytes(&mut bytes);
     let mut s = String::with_capacity(16);
     for b in bytes {
         use std::fmt::Write as _;

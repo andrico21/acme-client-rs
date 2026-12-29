@@ -33,13 +33,21 @@ are documented only in git history and GitHub releases.
   1.9.0 → 1.9.2. Security-relevant moves: `rustls` 0.23.45 → 0.23.49,
   `rustls-webpki` 0.103.15 → 0.103.17, `webpki-root-certs` 1.0.9 → 1.0.12,
   `ctutils` 0.4.2 → 0.4.9, `aws-lc-rs` 1.18.1 → 1.20.0, `aws-lc-sys`
-  0.45.0 → 0.48.0. The refreshed `cargo vet` exemption set (337 entries)
-  covers the new versions.
-- SemVer-incompatible upgrades to `ecdsa` 0.17, `ed25519-dalek` 3.0,
-  `hmac` 0.13, `p256`/`p384`/`p521` 0.14, `rand_core` 0.10, `rsa` 0.10 and
-  `sha2` 0.11 remain deferred to a separate change. `rsa` 0.10.0 is now
-  stable (published 2026-11-08) and uses the same new generation, so the
-  previous `rsa` 0.9 blocker no longer applies.
+  0.45.0 → 0.48.0.
+- **RustCrypto major upgrade:** `ecdsa` 0.16 → 0.17, `ed25519-dalek` 2 → 3,
+  `hmac` 0.12 → 0.13, `p256`/`p384`/`p521` 0.13 → 0.14, `rand_core`
+  0.6 → 0.10, `rsa` 0.9 → 0.10 and `sha2` 0.10 → 0.11. This clears the
+  remaining RustSec advisories: RUSTSEC-2026-0387 (`crypto-bigint` 0.5.5 →
+  0.7.12), RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.4 → 5.1.1), and
+  RUSTSEC-2023-0071 (`rsa` 0.10.0 is patched, so the Marvin ignore is removed
+  from `deny.toml` and `.cargo/audit.toml`). `rand_core` 0.10 removed `OsRng`;
+  OS entropy now comes from `getrandom` 0.4's `SysRng` via `UnwrapErr`.
+  `rsa` 0.10 deprecates the `RsaPrivateKey` alias (switched to
+  `rsa::PrivateKey`) and exposes `PublicKeyParts::n_bytes`/`e_bytes` for JWK
+  encoding; `p521` 0.14 makes `SigningKey` a direct alias, removing the P-521
+  reconstruction workaround.
+  The refreshed `cargo vet` exemption set (322 entries) covers the new
+  versions.
 
 ## [2.5.3] - 2026-09-25
 
