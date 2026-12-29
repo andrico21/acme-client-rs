@@ -99,17 +99,17 @@ jobs:
           print("PATCH-OK")
           PYEOF
 
-      - name: Build combined toolchain image (rust:1-trixie + muslcc soft-float)
+      - name: Build combined toolchain image (rust:1.101-trixie + muslcc soft-float)
         # The muslcc gcc driver locates cc1 and its sysroot via paths RELATIVE to the
         # driver binary, so the ENTIRE toolchain tree must be copied under a single
         # prefix (/opt/xmusl) preserving sibling layout — splitting bin from libexec
         # breaks it with "cannot execute cc1". Host distro is immaterial to the
-        # static musl artifact; rust:1-trixie matches the project's debian13 runtime.
+        # static musl artifact; rust:1.101-trixie matches the project's debian13 runtime.
         run: |
           cat > Containerfile.mips <<DOCKEREOF
           FROM ${{ matrix.xtool_image }} AS xtool
 
-          FROM docker.io/library/rust:1-trixie
+          FROM docker.io/library/rust:1.101-trixie
           COPY --from=xtool /bin                       /opt/xmusl/bin
           COPY --from=xtool /lib                       /opt/xmusl/lib
           COPY --from=xtool /libexec                   /opt/xmusl/libexec

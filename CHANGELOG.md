@@ -13,8 +13,9 @@ are documented only in git history and GitHub releases.
 ### Changed
 
 - **Minimum supported Rust version is now 1.101** (`rust-version` in
-  `Cargo.toml`). CI and release container images are pinned to
-  `rust:1.101-alpine3.23`, matching `Containerfile`.
+  `Cargo.toml`). CI and release container images are pinned to Rust 1.101
+  (`rust:1.101-alpine3.23`, `rust:1.101-trixie`), matching `Containerfile`;
+  CodeQL installs stable explicitly instead of using the runner's older rustc.
 
 ## [2.5.3] - 2026-09-25
 
