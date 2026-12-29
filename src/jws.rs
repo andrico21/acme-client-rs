@@ -74,14 +74,11 @@ pub(crate) struct AccountKey {
 /// downgrade. Ed25519's impl is feature-gated, hence the explicit `zeroize`
 /// entry in Cargo.toml.
 ///
-/// ES512 is asserted through the inner `ecdsa::SigningKey`: `p521 0.13` wraps
-/// it in a newtype that does not itself implement `ZeroizeOnDrop`, so the
-/// wrapper zeroizes only transitively, via its field's drop glue.
 const _: fn() = || {
     fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
     assert_zeroize_on_drop::<P256SigningKey>();
     assert_zeroize_on_drop::<P384SigningKey>();
-    assert_zeroize_on_drop::<ecdsa::SigningKey<p521::NistP521>>();
+    assert_zeroize_on_drop::<P521SigningKey>();
     assert_zeroize_on_drop::<ed25519_dalek::SigningKey>();
     assert_zeroize_on_drop::<rsa::pkcs1v15::SigningKey<Sha256>>();
 };
@@ -145,23 +142,24 @@ struct FlattenedJws {
 impl AccountKey {
     /// Generate a new random key pair for the given algorithm.
     pub(crate) fn generate(alg: KeyAlgorithm) -> Result<Self> {
-        use rand_core::OsRng;
+        use p521::elliptic_curve::Generate;
+        let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
         let inner = match alg {
-            KeyAlgorithm::Es256 => KeyInner::Es256(P256SigningKey::random(&mut OsRng)),
-            KeyAlgorithm::Es384 => KeyInner::Es384(P384SigningKey::random(&mut OsRng)),
-            KeyAlgorithm::Es512 => KeyInner::Es512(P521SigningKey::random(&mut OsRng)),
+            KeyAlgorithm::Es256 => KeyInner::Es256(P256SigningKey::generate_from_rng(&mut rng)),
+            KeyAlgorithm::Es384 => KeyInner::Es384(P384SigningKey::generate_from_rng(&mut rng)),
+            KeyAlgorithm::Es512 => KeyInner::Es512(P521SigningKey::generate_from_rng(&mut rng)),
             KeyAlgorithm::Rsa2048 => {
-                let key = rsa::RsaPrivateKey::new(&mut OsRng, 2048)
+                let key = rsa::PrivateKey::new(&mut rng, 2048)
                     .context("failed to generate RSA-2048 key")?;
                 KeyInner::Rs256(Box::new(rsa::pkcs1v15::SigningKey::<Sha256>::new(key)))
             }
             KeyAlgorithm::Rsa4096 => {
-                let key = rsa::RsaPrivateKey::new(&mut OsRng, 4096)
+                let key = rsa::PrivateKey::new(&mut rng, 4096)
                     .context("failed to generate RSA-4096 key")?;
                 KeyInner::Rs256(Box::new(rsa::pkcs1v15::SigningKey::<Sha256>::new(key)))
             }
             KeyAlgorithm::Ed25519 => {
-                KeyInner::Ed25519(ed25519_dalek::SigningKey::generate(&mut OsRng))
+                KeyInner::Ed25519(ed25519_dalek::SigningKey::generate(&mut rng))
             }
         };
         Ok(Self { inner })
@@ -213,13 +211,11 @@ impl AccountKey {
             });
         }
         if let Ok(sk) = p521::SecretKey::from_pkcs8_der(der) {
-            let signing_key = P521SigningKey::from_bytes(&sk.to_bytes())
-                .context("failed to create P-521 signing key from loaded secret")?;
             return Ok(Self {
-                inner: KeyInner::Es512(signing_key),
+                inner: KeyInner::Es512(P521SigningKey::from(sk)),
             });
         }
-        if let Ok(sk) = rsa::RsaPrivateKey::from_pkcs8_der(der) {
+        if let Ok(sk) = rsa::PrivateKey::from_pkcs8_der(der) {
             return Ok(Self {
                 inner: KeyInner::Rs256(Box::new(rsa::pkcs1v15::SigningKey::<Sha256>::new(sk))),
             });
@@ -250,13 +246,11 @@ impl AccountKey {
             });
         }
         if let Ok(sk) = p521::SecretKey::from_pkcs8_pem(pem_data) {
-            let signing_key = P521SigningKey::from_bytes(&sk.to_bytes())
-                .context("failed to create P-521 signing key from loaded secret")?;
             return Ok(Self {
-                inner: KeyInner::Es512(signing_key),
+                inner: KeyInner::Es512(P521SigningKey::from(sk)),
             });
         }
-        if let Ok(sk) = rsa::RsaPrivateKey::from_pkcs8_pem(pem_data) {
+        if let Ok(sk) = rsa::PrivateKey::from_pkcs8_pem(pem_data) {
             return Ok(Self {
                 inner: KeyInner::Rs256(Box::new(rsa::pkcs1v15::SigningKey::<Sha256>::new(sk))),
             });
@@ -332,7 +326,7 @@ impl AccountKey {
     pub(crate) fn jwk(&self) -> Result<serde_json::Value> {
         Ok(match &self.inner {
             KeyInner::Es256(sk) => {
-                let pt = sk.verifying_key().to_encoded_point(false);
+                let pt = sk.verifying_key().to_sec1_point(false);
                 let x = pt.x().context("ES256 verifying key has no x coordinate")?;
                 let y = pt.y().context("ES256 verifying key has no y coordinate")?;
                 serde_json::json!({
@@ -343,7 +337,7 @@ impl AccountKey {
                 })
             }
             KeyInner::Es384(sk) => {
-                let pt = sk.verifying_key().to_encoded_point(false);
+                let pt = sk.verifying_key().to_sec1_point(false);
                 let x = pt.x().context("ES384 verifying key has no x coordinate")?;
                 let y = pt.y().context("ES384 verifying key has no y coordinate")?;
                 serde_json::json!({
@@ -354,11 +348,7 @@ impl AccountKey {
                 })
             }
             KeyInner::Es512(sk) => {
-                // p521 0.13's wrapper doesn't expose verifying_key(), so
-                // reconstruct via the inner ecdsa::SigningKey type.
-                let inner = ecdsa::SigningKey::<p521::NistP521>::from_bytes(&sk.to_bytes())
-                    .context("failed to reconstruct ES512 SigningKey from bytes")?;
-                let pt = inner.verifying_key().to_encoded_point(false);
+                let pt = sk.verifying_key().to_sec1_point(false);
                 let x = pt.x().context("ES512 verifying key has no x coordinate")?;
                 let y = pt.y().context("ES512 verifying key has no y coordinate")?;
                 serde_json::json!({
@@ -370,11 +360,11 @@ impl AccountKey {
             }
             KeyInner::Rs256(sk) => {
                 use rsa::traits::PublicKeyParts;
-                let inner: &rsa::RsaPrivateKey = AsRef::<rsa::RsaPrivateKey>::as_ref(&**sk);
+                let inner: &rsa::PrivateKey = AsRef::<rsa::PrivateKey>::as_ref(&**sk);
                 serde_json::json!({
                     "kty": "RSA",
-                    "n": URL_SAFE_NO_PAD.encode(inner.n().to_bytes_be()),
-                    "e": URL_SAFE_NO_PAD.encode(inner.e().to_bytes_be()),
+                    "n": URL_SAFE_NO_PAD.encode(inner.n_bytes()),
+                    "e": URL_SAFE_NO_PAD.encode(inner.e_bytes()),
                 })
             }
             KeyInner::Ed25519(sk) => {
@@ -394,7 +384,7 @@ impl AccountKey {
     pub(crate) fn thumbprint(&self) -> Result<String> {
         let input = match &self.inner {
             KeyInner::Es256(sk) => {
-                let pt = sk.verifying_key().to_encoded_point(false);
+                let pt = sk.verifying_key().to_sec1_point(false);
                 let x = URL_SAFE_NO_PAD
                     .encode(pt.x().context("ES256 verifying key has no x coordinate")?);
                 let y = URL_SAFE_NO_PAD
@@ -402,7 +392,7 @@ impl AccountKey {
                 format!(r#"{{"crv":"P-256","kty":"EC","x":"{x}","y":"{y}"}}"#)
             }
             KeyInner::Es384(sk) => {
-                let pt = sk.verifying_key().to_encoded_point(false);
+                let pt = sk.verifying_key().to_sec1_point(false);
                 let x = URL_SAFE_NO_PAD
                     .encode(pt.x().context("ES384 verifying key has no x coordinate")?);
                 let y = URL_SAFE_NO_PAD
@@ -410,9 +400,7 @@ impl AccountKey {
                 format!(r#"{{"crv":"P-384","kty":"EC","x":"{x}","y":"{y}"}}"#)
             }
             KeyInner::Es512(sk) => {
-                let inner = ecdsa::SigningKey::<p521::NistP521>::from_bytes(&sk.to_bytes())
-                    .context("failed to reconstruct ES512 SigningKey from bytes")?;
-                let pt = inner.verifying_key().to_encoded_point(false);
+                let pt = sk.verifying_key().to_sec1_point(false);
                 let x = URL_SAFE_NO_PAD
                     .encode(pt.x().context("ES512 verifying key has no x coordinate")?);
                 let y = URL_SAFE_NO_PAD
@@ -421,9 +409,9 @@ impl AccountKey {
             }
             KeyInner::Rs256(sk) => {
                 use rsa::traits::PublicKeyParts;
-                let inner: &rsa::RsaPrivateKey = AsRef::<rsa::RsaPrivateKey>::as_ref(&**sk);
-                let e = URL_SAFE_NO_PAD.encode(inner.e().to_bytes_be());
-                let n = URL_SAFE_NO_PAD.encode(inner.n().to_bytes_be());
+                let inner: &rsa::PrivateKey = AsRef::<rsa::PrivateKey>::as_ref(&**sk);
+                let e = URL_SAFE_NO_PAD.encode(inner.e_bytes());
+                let n = URL_SAFE_NO_PAD.encode(inner.n_bytes());
                 format!(r#"{{"e":"{e}","kty":"RSA","n":"{n}"}}"#)
             }
             KeyInner::Ed25519(sk) => {
@@ -546,7 +534,7 @@ impl AccountKey {
         hmac_key: &secrecy::SecretSlice<u8>,
         url: &str,
     ) -> Result<serde_json::Value> {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use secrecy::ExposeSecret;
         type HmacSha256 = Hmac<Sha256>;
 
@@ -602,7 +590,7 @@ mod tests {
     use super::*;
     use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use secrecy::SecretSlice;
 
     type HmacSha256 = Hmac<Sha256>;

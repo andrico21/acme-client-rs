@@ -80,7 +80,7 @@ pub(crate) fn pem_to_der(pem_data: &str) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn encrypt_private_key(key_pem: &str, password: &str) -> Result<String> {
-    use rand_core::RngCore;
+    use rand_core::Rng;
 
     let parsed = pem::parse(key_pem).context("failed to parse private key PEM")?;
     let pk_info = pkcs8::PrivateKeyInfoRef::try_from(parsed.contents())
@@ -90,10 +90,11 @@ pub(crate) fn encrypt_private_key(key_pem: &str, password: &str) -> Result<Strin
     // Default log_n=17 (N=131072) requires ~128 MB which exceeds OpenSSL's 32 MB scrypt limit.
     let scrypt_params = scrypt::Params::new(14, 8, 1)
         .map_err(|e| anyhow::anyhow!("invalid scrypt parameters: {e}"))?;
+    let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
     let mut salt = [0u8; 16];
-    rand_core::OsRng.fill_bytes(&mut salt);
+    rng.fill_bytes(&mut salt);
     let mut iv = [0u8; 16];
-    rand_core::OsRng.fill_bytes(&mut iv);
+    rng.fill_bytes(&mut iv);
     let pbes2_params =
         pkcs8::pkcs5::pbes2::Parameters::generate_scrypt_aes256cbc(scrypt_params, &salt, iv)
             .map_err(|e| anyhow::anyhow!("failed to build PBES2 parameters: {e}"))?;

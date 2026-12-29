@@ -5,7 +5,7 @@
 //! existing cert is still valid by ARI window or `--days` threshold.
 
 use anyhow::Result;
-use rand_core::RngCore;
+use rand_core::Rng;
 use time::OffsetDateTime;
 
 use crate::cert_info::{cert_days_remaining, cert_san_identifiers, normalize_identifier};
@@ -245,7 +245,8 @@ fn apply_ari_info(
 ) -> Option<RenewalDecision> {
     match parse_ari_window(&info.suggested_window.start, &info.suggested_window.end) {
         Ok((start, end)) => {
-            let selected = select_renewal_instant(start, end, rand_core::OsRng.next_u64());
+            let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
+            let selected = select_renewal_instant(start, end, rng.next_u64());
             let now = OffsetDateTime::now_utc();
             if now < selected {
                 if !ctx.silent {
@@ -361,7 +362,7 @@ fn parse_ari_window(
 }
 
 /// Uniform random instant in `[start, end]` per RFC 9773 §4.2 step 2.
-/// `random_u64` is caller-supplied (`OsRng` in production) to keep this pure
+/// `random_u64` is caller-supplied (`SysRng` in production) to keep this pure
 /// and unit-testable. Saturates on duration overflow (only possible for
 /// >292-year windows — irrelevant for ARI, where windows span days).
 fn select_renewal_instant(
