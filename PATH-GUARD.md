@@ -28,10 +28,10 @@ Every file the client writes, and `--challenge-dir`, is checked. **There is no o
 3. **Never** change a test, an expected result or a lint setting to make a check pass. Never use `--force`, `--no-verify` or `git add -A`.
 4. Change only what the patches change. If you notice another problem, write it in your report.
 5. Do not push, tag, publish or change the version. The maintainer does that.
+6. The patches pass the lints this repository uses today. They do **not** meet the stricter lint profile of the [universal Rust guidelines](https://github.com/andrico21/rust-guidelines) everywhere. That gap is known, and a separate migration closes it. Do not fix it here.
 
-**One known exception.** Three older tests sometimes fail, with or without this change, because of a race between tests ("Text file busy"):
-`run_one_runs_world_writable_hook_under_unsafe_hooks`, `scrub_async_removes_secret_env_set_on_command` and `w8_revalidation_warns_and_proceeds_in_unsafe_mode`.
-If `check` fails **only** in these, run it again, at most twice, and mention it in your report.
+**One known exception.** Older tests that start hook scripts sometimes fail, with or without this change, because of a race between tests ("Text file busy"). Their names start with `cleanup::tests::` or `handlers::hooks::tests::`.
+If `check` fails **only** in such tests, run it again, at most twice, and mention it in your report. If it still fails, stop.
 
 **Stop and report**, without trying your own fix, if:
 - a patch does not apply (except `G3-changelog`, see Task 3);
@@ -50,7 +50,7 @@ You need Linux, Rust 1.101 or newer with `rustfmt` and `clippy`, a C compiler, P
 **Step 1: check the starting point.** This must print `BASELINE OK`. It compares the code itself, so nothing else is needed to prove that Phase 0 is applied. If it does not print that, Phase 0 is missing or the code has changed since: stop.
 
 ```sh
-[ "$(git rev-parse HEAD:src HEAD:tests | tr '\n' ' ')" = "cb2db79313efa1b72fd35bc449a71d6d7057411f b7a014c96a1dbc1d2307381066370a6430782a46 " ] && git diff --quiet HEAD -- src tests Cargo.toml Cargo.lock && echo 'BASELINE OK'
+[ "$(git rev-parse HEAD:src HEAD:tests | tr '\n' ' ')" = "0dde3db60ffcdb426cbc766a36dda947f033991a b7a014c96a1dbc1d2307381066370a6430782a46 " ] && git diff --quiet HEAD -- src tests Cargo.toml Cargo.lock && echo 'BASELINE OK'
 ```
 
 **Step 2: create a branch and the helper script.** Branch from the commit you just checked, whatever its branch is called. The helper lives in `.git/`, so it is never committed. It copies a patch out of this file, which avoids typing mistakes.
@@ -141,7 +141,7 @@ index 56ef510..793c63e 100644
  #[cfg(test)]
 diff --git a/src/path_guard.rs b/src/path_guard.rs
 new file mode 100644
-index 0000000..4446abc
+index 0000000..eb81210
 --- /dev/null
 +++ b/src/path_guard.rs
 @@ -0,0 +1,157 @@
@@ -170,7 +170,7 @@ index 0000000..4446abc
 +
 +#[cfg(all(test, target_os = "linux"))]
 +mod tests {
-+    #![allow(clippy::expect_used)]
++    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 +
 +    use super::*;
 +    use std::os::unix::fs::symlink;
@@ -357,7 +357,7 @@ index d536950..5fb0967 100644
          Ok(meta) if meta.is_dir() => bail!("{} is a directory", path.display()),
          Ok(meta) if meta.is_file() => std::fs::OpenOptions::new()
 diff --git a/src/path_guard.rs b/src/path_guard.rs
-index 4446abc..40bd52b 100644
+index eb81210..d462314 100644
 --- a/src/path_guard.rs
 +++ b/src/path_guard.rs
 @@ -13,14 +13,137 @@ use std::path::Path;
@@ -497,7 +497,7 @@ index 4446abc..40bd52b 100644
 +
  #[cfg(all(test, target_os = "linux"))]
  mod tests {
-     #![allow(clippy::expect_used)]
+     #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 ~~~~
 
 ```sh
@@ -560,7 +560,7 @@ index 96ba848..3404288 100644
      fn dns01_record_name_strips_wildcard_prefix() -> anyhow::Result<()> {
          let wildcard = crate::types::DnsName::parse("*.example.com")?;
 diff --git a/src/handlers/run_flow/flow_tests.rs b/src/handlers/run_flow/flow_tests.rs
-index 3df496a..e216a35 100644
+index add039c..9018391 100644
 --- a/src/handlers/run_flow/flow_tests.rs
 +++ b/src/handlers/run_flow/flow_tests.rs
 @@ -499,3 +499,75 @@ async fn other_order_errors_are_not_retried() -> Result<()> {
@@ -708,7 +708,7 @@ index d82f1b3..aeea37c 100644
          &[
              ("dns_hook", args.dns_hook.as_deref()),
 diff --git a/src/path_guard.rs b/src/path_guard.rs
-index 40bd52b..00b6665 100644
+index d462314..e46d239 100644
 --- a/src/path_guard.rs
 +++ b/src/path_guard.rs
 @@ -11,7 +11,7 @@
@@ -837,23 +837,23 @@ index df496e9..0328cc2 100644
  <summary><strong>Key Rollover (RFC 8555 Section 7.3.5)</strong></summary>
  
 diff --git a/tests/test.sh b/tests/test.sh
-index 650809f..a01ca9c 100755
+index 650809f..de5783c 100755
 --- a/tests/test.sh
 +++ b/tests/test.sh
 @@ -2405,6 +2405,29 @@ else
    echo "  Output: ${OUTPUT}"
  fi
  
-+# ── TC-91: system locations are refused as output ───────────────────────────
++# ── TC-103: system locations are refused as output ───────────────────────────
 +
-+log_test "91" "System locations are refused as output"
++log_test "103" "System locations are refused as output"
 +GUARD_OK=true
 +for ARGS in \
-+  "/usr/bin/tc91.key generate-key" \
-+  "${ACCT_KEY} run --cert-output /usr/bin/tc91.pem ${SINGLE_DOMAIN}" \
-+  "${ACCT_KEY} run --key-output /dev/tc91.key ${SINGLE_DOMAIN}" \
++  "/usr/bin/tc103.key generate-key" \
++  "${ACCT_KEY} run --cert-output /usr/bin/tc103.pem ${SINGLE_DOMAIN}" \
++  "${ACCT_KEY} run --key-output /dev/tc103.key ${SINGLE_DOMAIN}" \
 +  "${ACCT_KEY} run --challenge-dir /sys ${SINGLE_DOMAIN}" \
-+  "${ACCT_KEY} download-cert https://localhost:14000/certZ/x --output /proc/tc91.pem"; do
++  "${ACCT_KEY} download-cert https://localhost:14000/certZ/x --output /proc/tc103.pem"; do
 +  # shellcheck disable=SC2086 # the words are separate arguments
 +  GUARD_ERR=$(acme --account-key ${ARGS} 2>&1 || true)
 +  if [[ "${GUARD_ERR}" != *"refusing to write to"* ]]; then
@@ -864,7 +864,7 @@ index 650809f..a01ca9c 100755
 +if ${GUARD_OK}; then
 +  pass "System locations refused"
 +else
-+  fail "91" "A system location was accepted as output"
++  fail "103" "A system location was accepted as output"
 +fi
 +
  # ═════════════════════════════════════════════════════════════════════════════
@@ -909,7 +909,7 @@ bash .git/pg.sh check
 **Commit.**
 
 ```sh
-git commit -q -m 'docs: describe the refused output locations; add TC-91' && git log --oneline -1
+git commit -q -m 'docs: describe the refused output locations; add TC-103' && git log --oneline -1
 ```
 
 ---

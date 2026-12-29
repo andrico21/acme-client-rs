@@ -11,10 +11,10 @@ The bug fixes of Phase 0 in [`PQC-PLAN.md`](PQC-PLAN.md), as 12 small tasks. The
 3. **Never** change a test, an expected result or a lint setting to make a check pass. Never use `--force`, `--no-verify` or `git add -A`.
 4. Change only what the patches change. If you notice another problem, write it in your report.
 5. Do not push, tag, publish or change the version. The maintainer does that.
+6. The patches pass the lints this repository uses today. They do **not** meet the stricter lint profile of the [universal Rust guidelines](https://github.com/andrico21/rust-guidelines) everywhere. That gap is known, and a separate migration closes it. Do not fix it here.
 
-**One known exception.** Three older tests sometimes fail, with or without this change, because of a race between tests ("Text file busy"):
-`run_one_runs_world_writable_hook_under_unsafe_hooks`, `scrub_async_removes_secret_env_set_on_command` and `w8_revalidation_warns_and_proceeds_in_unsafe_mode`.
-If `check` fails **only** in these, run it again, at most twice, and mention it in your report.
+**One known exception.** Older tests that start hook scripts sometimes fail, with or without this change, because of a race between tests ("Text file busy"). Their names start with `cleanup::tests::` or `handlers::hooks::tests::`.
+If `check` fails **only** in such tests, run it again, at most twice, and mention it in your report. If it still fails, stop.
 
 **Stop and report**, without trying your own fix, if:
 - a patch does not apply;
@@ -543,7 +543,7 @@ Test code only, so there is no failing step: the four tests describe today's beh
 ~~~~diff
 diff --git a/src/handlers/run_flow/flow_tests.rs b/src/handlers/run_flow/flow_tests.rs
 new file mode 100644
-index 0000000..f2056cb
+index 0000000..7646380
 --- /dev/null
 +++ b/src/handlers/run_flow/flow_tests.rs
 @@ -0,0 +1,280 @@
@@ -553,7 +553,7 @@ index 0000000..f2056cb
 +//! cannot sign the client's random key either, so `cert.pem` gets a fixed
 +//! certificate that does not match `key.pem`; the Pebble suite checks the match.
 +
-+#![allow(clippy::expect_used, clippy::panic)]
++#![expect(clippy::expect_used, reason = "a test fails by panicking")]
 +
 +use std::path::{Path, PathBuf};
 +use std::sync::{Arc, Mutex};
@@ -929,7 +929,7 @@ A renewal ordered a certificate, then refused to overwrite the old key, and the 
 <!-- patch: T5-red -->
 ~~~~diff
 diff --git a/src/handlers/run_flow/flow_tests.rs b/src/handlers/run_flow/flow_tests.rs
-index f2056cb..adbd212 100644
+index 7646380..35b5b19 100644
 --- a/src/handlers/run_flow/flow_tests.rs
 +++ b/src/handlers/run_flow/flow_tests.rs
 @@ -182,6 +182,14 @@ impl Flow {
@@ -1090,7 +1090,7 @@ An unusable path was only noticed after the CA had issued the certificate.
 <!-- patch: T6-red -->
 ~~~~diff
 diff --git a/src/handlers/run_flow/flow_tests.rs b/src/handlers/run_flow/flow_tests.rs
-index adbd212..9201645 100644
+index 35b5b19..c1acc9f 100644
 --- a/src/handlers/run_flow/flow_tests.rs
 +++ b/src/handlers/run_flow/flow_tests.rs
 @@ -298,3 +298,72 @@ async fn renewal_overwrites_existing_key_without_force() -> Result<()> {
@@ -1498,7 +1498,7 @@ cargo test --locked flow_tests 2>&1 | tail -n 3
 <!-- patch: T7-red -->
 ~~~~diff
 diff --git a/src/handlers/run_flow/flow_tests.rs b/src/handlers/run_flow/flow_tests.rs
-index 9201645..fce507a 100644
+index c1acc9f..4f3a89f 100644
 --- a/src/handlers/run_flow/flow_tests.rs
 +++ b/src/handlers/run_flow/flow_tests.rs
 @@ -13,7 +13,8 @@ use anyhow::{Context, Result};
@@ -1744,7 +1744,7 @@ With `--ari`, the order names the old certificate in `replaces`. If an earlier r
 <!-- patch: T8-red -->
 ~~~~diff
 diff --git a/src/handlers/run_flow/flow_tests.rs b/src/handlers/run_flow/flow_tests.rs
-index fce507a..3df496a 100644
+index 4f3a89f..add039c 100644
 --- a/src/handlers/run_flow/flow_tests.rs
 +++ b/src/handlers/run_flow/flow_tests.rs
 @@ -460,3 +460,42 @@ fn recovery_command_is_complete_and_quoted() -> Result<()> {
