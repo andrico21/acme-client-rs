@@ -314,15 +314,10 @@ fn apply_run_subcommand_fields(
     {
         use clap::parser::ValueSource;
 
-        if config_mode {
-            for (id, env_name) in [("profile", "ACME_PROFILE")] {
-                if sub_matches.value_source(id) == Some(ValueSource::EnvVariable) {
-                    tracing::debug!(
-                        "Config file mode: ignoring {env_name} env var (use --config values or pass --{} on CLI)",
-                        id.replace('_', "-"),
-                    );
-                }
-            }
+        if config_mode && sub_matches.value_source("profile") == Some(ValueSource::EnvVariable) {
+            tracing::debug!(
+                "Config file mode: ignoring ACME_PROFILE env var (use --config values or pass --profile on CLI)",
+            );
         }
 
         if should_apply_config(sub_matches.value_source("challenge_type"))

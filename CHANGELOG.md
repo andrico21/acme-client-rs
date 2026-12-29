@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Tags are bare semver (e.g. `2.2.2`, no `v` prefix). Releases prior to 2.2.0
 are documented only in git history and GitHub releases.
 
+## [Unreleased]
+
+### Changed
+
+- **Minimum supported Rust version is now 1.101** (`rust-version` in
+  `Cargo.toml`). CI and release container images are pinned to
+  `rust:1.101-alpine3.23`, matching `Containerfile`.
+
 ## [2.5.3] - 2026-09-25
 
 ### Changed

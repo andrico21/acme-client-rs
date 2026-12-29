@@ -1073,8 +1073,7 @@ mod tests {
         for value in ["[2001:db8::1", "2001:db8::1]", "[", "]", "[example.com"] {
             let err = Identifier::from_str_auto(value)
                 .err()
-                .map(|e| e.to_string())
-                .unwrap_or_default();
+                .map_or_default(|e| e.to_string());
             assert!(
                 err.contains("unbalanced IPv6 brackets"),
                 "expected unbalanced-bracket rejection for {value:?}, got {err:?}"
