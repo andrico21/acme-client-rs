@@ -15,7 +15,7 @@ env:
 jobs:
   security:
     name: Security Audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -24,7 +24,7 @@ jobs:
       # embedded cargo) aborts with "rustc 1.97.1 is not supported ... requires
       # rustc 1.98" and produces no census at all — observed on run 33064155146
       # after run 33062052502 had succeeded on the same commit range.
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master, resolved 2026-09-20
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
           toolchain: stable
 
@@ -99,7 +99,7 @@ jobs:
 
   lint:
     name: Lint (fmt + clippy)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Promotes rustc warnings to errors for local packages only, without the
     # cache-busting of RUSTFLAGS="-D warnings" (RUST_GUIDELINES.md §7). The
     # clippy step still needs its own -D warnings: this covers rustc lints,
@@ -109,7 +109,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master, resolved 2026-09-20
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -134,9 +134,9 @@ jobs:
 
   build-linux:
     name: Build & Test (Linux)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container:
-      image: rust:1.101-alpine3.23
+      image: rust:1.101-alpine3.25
     env:
       CARGO_BUILD_WARNINGS: deny
     steps:
@@ -157,7 +157,7 @@ jobs:
           strip target/release/acme-client-rs
 
       - name: Upload binary
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: acme-client-rs-linux
           path: target/release/acme-client-rs
@@ -168,7 +168,7 @@ jobs:
   # acme-client-rs-linux artifact consumed by integration-test.
   build-linux-arm64:
     name: Build & Test (Linux arm64)
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     # JavaScript actions (checkout, ...) cannot run inside Alpine containers on
     # arm64 runners (the runner ships no alpine-arm64 node), so the job runs on
     # the host and only the build+test happens inside the Alpine image.
@@ -177,7 +177,7 @@ jobs:
 
       - name: Build and test (native arm64, Alpine musl)
         run: |
-          docker run --rm -v "$PWD:/work" -w /work rust:1.101-alpine3.23 sh -ec '
+          docker run --rm -v "$PWD:/work" -w /work rust:1.101-alpine3.25 sh -ec '
             apk add --no-cache build-base pkgconf openssl openssl-dev openssl-libs-static perl make tar zstd
             cargo build --verbose
             cargo test --verbose
@@ -189,7 +189,7 @@ jobs:
   # workload — tests already run on the amd64 and arm64 legs.
   build-linux-armv7:
     name: Build (Linux armv7, cross)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -201,7 +201,7 @@ jobs:
           # instead: the image's rustc predates the crate's `rust-version`
           # floor, and the toolchain ships without the armv7 std.
           docker run --rm -v "$PWD:/work" -w /work \
-            docker.io/messense/rust-musl-cross@sha256:965d005bc457b10afa22dc9211ee8c64beceab156d2d731a028f6d11d3b3e619 \
+            docker.io/messense/rust-musl-cross@sha256:dd494898259cf6981f9832bfd4437ddfc8393605164b3c242e4efe8a6bc30dfb \
             sh -ec '
               export RUSTUP_HOME=/tmp/rustup
               rustup toolchain install stable --profile minimal
@@ -216,7 +216,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master, resolved 2026-09-20
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
           toolchain: stable
 
@@ -232,13 +232,13 @@ jobs:
 
   integration-test:
     name: Integration Test (Pebble)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: build-linux
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download binary
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: acme-client-rs-linux
           path: target/release

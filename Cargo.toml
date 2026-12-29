@@ -3,7 +3,7 @@ name = "acme-client-rs"
 version = "2.5.3"
 edition = "2024"
 license = "Apache-2.0"
-# Minimum supported Rust version, matching the pinned `rust:1.101-alpine3.23`
+# Minimum supported Rust version, matching the pinned `rust:1.101-alpine3.25`
 # images used by CI and the release build. Also serves as the `msrv` source for
 # Clippy, which falls back to `package.rust-version` when `clippy.toml` omits
 # the key.

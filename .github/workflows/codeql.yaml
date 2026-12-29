@@ -14,7 +14,7 @@ permissions:
 jobs:
   analyze:
     name: Analyze (Rust)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       security-events: write
     steps:
@@ -23,7 +23,7 @@ jobs:
       # Autobuild uses whatever rustc the runner image ships (1.100.1 at the
       # time of writing), which predates the crate's MSRV of 1.101. Install
       # stable explicitly, as the other workflows do.
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master, resolved 2026-09-20
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
           toolchain: stable
 
