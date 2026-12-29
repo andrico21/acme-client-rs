@@ -430,11 +430,7 @@ async fn poll_one_authorization_until_valid(
             .find(|c| c.challenge_type == ctx.challenge_type)
         {
             if is_challenge_failed(ch) {
-                let detail = ch
-                    .error
-                    .as_ref()
-                    .map(|e| format!(": {e}"))
-                    .unwrap_or_default();
+                let detail = ch.error.as_ref().map_or_default(|e| format!(": {e}"));
                 anyhow::bail!("challenge validation failed for {domain}{detail}");
             } else if let Some(ref err) = ch.error {
                 tracing::debug!(
@@ -456,8 +452,7 @@ async fn poll_one_authorization_until_valid(
                     .iter()
                     .find(|c| c.challenge_type == ctx.challenge_type)
                     .and_then(|c| c.error.as_ref())
-                    .map(|e| format!(": {e}"))
-                    .unwrap_or_default();
+                    .map_or_default(|e| format!(": {e}"));
                 anyhow::bail!(
                     "authorization failed for {} (status: {}){detail}",
                     domain,

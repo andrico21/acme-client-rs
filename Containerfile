@@ -31,8 +31,8 @@
 # armv7-musleabihf cross toolchain. Pinned by multi-arch INDEX digest
 # (amd64/arm64/arm children) — re-resolve the index digest manually when
 # bumping the toolchain.
-FROM docker.io/library/rust:1.98-alpine3.23 AS builder-amd64
-FROM docker.io/library/rust:1.98-alpine3.23 AS builder-arm64
+FROM docker.io/library/rust:1.101-alpine3.23 AS builder-amd64
+FROM docker.io/library/rust:1.101-alpine3.23 AS builder-arm64
 FROM --platform=$BUILDPLATFORM docker.io/messense/rust-musl-cross@sha256:965d005bc457b10afa22dc9211ee8c64beceab156d2d731a028f6d11d3b3e619 AS builder-arm
 
 # The single build stage: exactly one selector above, chosen per platform leg.
