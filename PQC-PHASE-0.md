@@ -12,6 +12,10 @@ The bug fixes of Phase 0 in [`PQC-PLAN.md`](PQC-PLAN.md), as 12 small tasks. The
 4. Change only what the patches change. If you notice another problem, write it in your report.
 5. Do not push, tag, publish or change the version. The maintainer does that.
 
+**One known exception.** Three older tests sometimes fail, with or without this change, because of a race between tests ("Text file busy"):
+`run_one_runs_world_writable_hook_under_unsafe_hooks`, `scrub_async_removes_secret_env_set_on_command` and `w8_revalidation_warns_and_proceeds_in_unsafe_mode`.
+If `check` fails **only** in these, run it again, at most twice, and mention it in your report.
+
 **Stop and report**, without trying your own fix, if:
 - a patch does not apply;
 - a test passes where this file says it fails, or fails for another reason;
