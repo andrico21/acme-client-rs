@@ -22,6 +22,24 @@ are documented only in git history and GitHub releases.
   GitHub Actions move to their current releases (`upload-artifact` 7.0.2,
   `download-artifact` 8.0.2, `action-gh-release` 3.1.1, refreshed
   `dtolnay/rust-toolchain` SHA).
+- Refreshed dependencies via `cargo update`: 154 packages move to the highest
+  Rust 1.101-compatible versions. Direct bumps: `anyhow` 1.0.104 → 1.0.105,
+  `clap` 4.6.7 → 4.6.10, `hickory-resolver` 0.26.3 → 0.26.4, `libc`
+  0.2.189 → 0.2.192, `nix` 0.31.3 → 0.31.4, `pem` 4.0.0 → 4.0.1,
+  `proptest` 1.11.0 → 1.12.0, `rcgen` 0.14.10 → 0.14.12, `serde`
+  1.0.229 → 1.0.230, `serde_json` 1.0.151 → 1.0.157, `tokio` 1.53.1 →
+  1.55.1, `toml` 1.1.6 → 1.2.3, `tracing` 0.1.44 → 0.1.45,
+  `tracing-subscriber` 0.3.23 → 0.3.24, `url` 2.5.8 → 2.5.9, `zeroize`
+  1.9.0 → 1.9.2. Security-relevant moves: `rustls` 0.23.45 → 0.23.49,
+  `rustls-webpki` 0.103.15 → 0.103.17, `webpki-root-certs` 1.0.9 → 1.0.12,
+  `ctutils` 0.4.2 → 0.4.9, `aws-lc-rs` 1.18.1 → 1.20.0, `aws-lc-sys`
+  0.45.0 → 0.48.0. The refreshed `cargo vet` exemption set (337 entries)
+  covers the new versions.
+- SemVer-incompatible upgrades to `ecdsa` 0.17, `ed25519-dalek` 3.0,
+  `hmac` 0.13, `p256`/`p384`/`p521` 0.14, `rand_core` 0.10, `rsa` 0.10 and
+  `sha2` 0.11 remain deferred to a separate change. `rsa` 0.10.0 is now
+  stable (published 2026-11-08) and uses the same new generation, so the
+  previous `rsa` 0.9 blocker no longer applies.
 
 ## [2.5.3] - 2026-09-25
 

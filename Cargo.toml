@@ -10,18 +10,16 @@ license = "Apache-2.0"
 rust-version = "1.101"
 
 [dependencies]
-# ── RustCrypto version pin (reviewed 2026-08-27) ─────────────────────────────
+# ── RustCrypto version pin (reviewed 2026-12-29) ─────────────────────────────
 # `ecdsa` 0.16, `p256`/`p384`/`p521` 0.13, `sha2` 0.10, `hmac` 0.12,
 # `ed25519-dalek` 2 and `rand_core` 0.6 are one coordinated major behind latest.
-# They CANNOT be bumped yet: `rsa` 0.9 — the newest *stable* release — pins
-# `digest` 0.10 / `signature` 2 / `rand_core` 0.6 / `sha2` 0.10, so raising any
-# one of them splits the `digest` graph and `KeyInner::Rs256(SigningKey<Sha256>)`
-# in src/jws.rs stops unifying. Measured: the full bump resolves, then fails
-# `cargo check` with 47 errors, all rooted in "there are multiple different
-# versions of crate `digest` in the dependency graph".
-# `rsa` 0.10 would unblock it but ships only as 0.10.0-rc.18, and §11 forbids
-# pre-release dependencies. REVISIT when `rsa` 0.10 is stable, then bump the
-# whole set in one commit.
+# They are bumped together or not at all: raising one splits the `digest` graph
+# and `KeyInner::Rs256(SigningKey<Sha256>)` in src/jws.rs stops unifying.
+# `rsa` 0.10.0 is now stable (published 2026-11-08) and uses the same new
+# generation (`digest` 0.11 / `sha2` 0.11 / `rand_core` 0.10 /
+# `crypto-bigint` 0.7), so the blocker is gone; the coordinated major bump
+# (with its feature changes: `ecdsa` drops `signing`, `rand_core` drops
+# `getrandom`, `rsa` drops `sha2`) is a separate change.
 anyhow = "1"
 base64 = "0.23"
 idna = "1"
