@@ -13,9 +13,15 @@ are documented only in git history and GitHub releases.
 ### Changed
 
 - **Minimum supported Rust version is now 1.101** (`rust-version` in
-  `Cargo.toml`). CI and release container images are pinned to Rust 1.101
-  (`rust:1.101-alpine3.23`, `rust:1.101-trixie`), matching `Containerfile`;
-  CodeQL installs stable explicitly instead of using the runner's older rustc.
+  `Cargo.toml`). CI and release container images are pinned to Rust 1.101 on
+  Alpine 3.25 (`rust:1.101-alpine3.25`) and Debian trixie
+  (`rust:1.101-trixie`), matching `Containerfile`; the armv7 musl-cross image
+  digest is re-resolved and CodeQL installs stable explicitly instead of using
+  the runner's older rustc.
+- CI runner images move to `ubuntu-26.04` / `ubuntu-26.04-arm`, and pinned
+  GitHub Actions move to their current releases (`upload-artifact` 7.0.2,
+  `download-artifact` 8.0.2, `action-gh-release` 3.1.1, refreshed
+  `dtolnay/rust-toolchain` SHA).
 
 ## [2.5.3] - 2026-09-25
 
