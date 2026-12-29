@@ -1,6 +1,6 @@
 [package]
 name = "acme-client-rs"
-version = "2.5.3"
+version = "2.5.4"
 edition = "2024"
 license = "Apache-2.0"
 # Minimum supported Rust version, matching the pinned `rust:1.101-alpine3.25`
