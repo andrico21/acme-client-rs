@@ -154,8 +154,9 @@ jobs:
 
               "$CC_BIN" -dumpmachine
               # Pinned: floating nightly 2026-12-28 (1.103.0-nightly) fails to
-              # compile asn1-rs 0.7.2 (E0308 in Oid::iter).
-              NIGHTLY=nightly-2026-12-22
+              # compile asn1-rs 0.7.2 (E0308 in Oid::iter), and newer nightlies
+              # flipped mipsel/mips-unknown-linux-musl to static-PIE by default.
+              NIGHTLY=nightly-2026-10-03
               rustup toolchain install "$NIGHTLY" --profile minimal
               rustup component add rust-src --toolchain "$NIGHTLY"
 
