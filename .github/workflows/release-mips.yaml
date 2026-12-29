@@ -24,6 +24,11 @@ on:
     tags:
       - "*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to rebuild MIPS binaries for (empty builds the dispatched ref)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -58,6 +63,8 @@ jobs:
             artifact: acme-client-rs-linux-mips-musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Apply ring-only crypto patch (build-time only, drift-guarded)
         # Switches the crypto graph to ring-only for this MIPS build. Each edit
@@ -146,8 +153,11 @@ jobs:
               SYSLIB="${SYSROOT}/lib"
 
               "$CC_BIN" -dumpmachine
-              rustup toolchain install nightly --profile minimal
-              rustup component add rust-src --toolchain nightly
+              # Pinned: floating nightly 2026-12-28 (1.103.0-nightly) fails to
+              # compile asn1-rs 0.7.2 (E0308 in Oid::iter).
+              NIGHTLY=nightly-2026-12-22
+              rustup toolchain install "$NIGHTLY" --profile minimal
+              rustup component add rust-src --toolchain "$NIGHTLY"
 
               # libunwind.a -> libgcc_eh.a + libgcc.a (both implement the _Unwind_* ABI).
               printf "GROUP ( %s/libgcc_eh.a %s/libgcc.a )\n" "$GCCLIB" "$GCCLIB" > "$GCCLIB/libunwind.a"
@@ -163,7 +173,7 @@ jobs:
               export TARGET_CC="$CC_BIN"
               export TARGET_AR="$AR_BIN"
 
-              cargo +nightly build --release --target "$SCRIPT_TARGET" -Z build-std=std,panic_abort
+              cargo "+${NIGHTLY}" build --release --target "$SCRIPT_TARGET" -Z build-std=std,panic_abort
             '
 
       - name: Verify ELF (static, MIPS, soft-float, correct endianness)
@@ -202,7 +212,7 @@ jobs:
   release-mips:
     name: Attach MIPS binaries to Release
     needs: build-mips
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -223,6 +233,7 @@ jobs:
         # overwrites the notes/body owned by the main release.
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: |
             acme-client-rs-linux-mipsel-musl.tar.gz
             acme-client-rs-linux-mips-musl.tar.gz
