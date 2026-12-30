@@ -1103,6 +1103,15 @@ Global options can be placed before or after the subcommand.
 | `--profile <NAME>` | - | Certificate profile to request (draft-ietf-acme-profiles-01) |
 | `--force` | `false` | Overwrite the `--key-output` file even if there is no certificate at `--cert-output` (default: refuse to clobber an existing private key). A renewal replaces the key without this flag; use `--reuse-key` to keep the key. A key file that is itself a bind mount cannot be replaced: mount its directory instead |
 
+**Refused output locations (Linux).** No command writes to these places, and there is no option to change that. This includes `--challenge-dir`. Symlinks are followed first; reading is not restricted.
+
+- system filesystems wherever they are mounted: `proc`, `sysfs`, `cgroup`, `devpts`, `debugfs`, `tracefs`, `securityfs`, `bpf`, `selinuxfs`
+- `/dev` (except `/dev/shm`), `/boot`, `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`
+- `/etc/passwd`, `/etc/group`, `/etc/shadow`
+- any directory named `.ssh`
+
+This catches mistakes; it is not a sandbox. To print the certificate, use `--print-cert` instead of `--cert-output /dev/stdout`.
+
 ### Key Rollover (RFC 8555 §7.3.5)
 
 Rotate your account key without creating a new account. Both keys must be in the mounted volume:
