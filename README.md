@@ -1425,7 +1425,7 @@ acme-client-rs --directory https://acme-server/directory account --contact admin
 acme-client-rs --directory https://acme-server/directory run --contact admin@example.com --challenge-type http-01 --eab-kid my-key-id --eab-hmac-key aBase64urlEncodedHmacKey example.com
 ```
 
-> **Note:** `--eab-kid` and `--eab-hmac-key` must be provided together. The HMAC key must be base64url-encoded (as provided by the CA). EAB is only needed for the initial account registration - subsequent requests use the account key.
+> **Note:** `--eab-kid` and `--eab-hmac-key` must be provided together. The HMAC key must be base64url-encoded (as provided by the CA). If the CA requires EAB, `run` and `account` need both options every time, also for renewals. Other commands only need the registered account key; do not pass `--agree-tos` to them.
 
 ### Pre-Authorization (RFC 8555 Section 7.4.1)
 

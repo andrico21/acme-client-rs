@@ -1152,7 +1152,7 @@ docker run --rm -p 80:80 -v ./acme-data:/data andrico21/acme-client-rs \
     --cert-output /data/example.com.pem --key-output /data/example.com.key example.com
 ```
 
-> **Note:** `--eab-kid` and `--eab-hmac-key` must be provided together; the HMAC key must be base64url-encoded. EAB is only needed for the initial account registration.
+> **Note:** `--eab-kid` and `--eab-hmac-key` must be provided together; the HMAC key must be base64url-encoded. If the CA requires EAB, `run` and `account` need both options every time, also for renewals. Other commands only need the registered account key; do not pass `--agree-tos` to them.
 
 ### Pre-Authorization (RFC 8555 §7.4.1)
 
