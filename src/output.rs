@@ -211,9 +211,19 @@ mod tests {
     )]
     use super::{STDOUT_DEAD, is_silent, set_silent, stdout_dead};
     use core::sync::atomic::Ordering;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    /// The flags belong to the whole process, and tests run in parallel: every
+    /// test that changes one must hold this lock. One of them panics on
+    /// purpose, which must not stop the others.
+    fn lock_flags() -> MutexGuard<'static, ()> {
+        static FLAGS: Mutex<()> = Mutex::new(());
+        FLAGS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     #[test]
     fn m7_set_silent_toggles_global_suppression() {
+        let _guard = lock_flags();
         set_silent(true);
         assert!(is_silent());
         set_silent(false);
@@ -222,6 +232,7 @@ mod tests {
 
     #[test]
     fn w1_stdout_dead_latch_suppresses_writes_without_exiting() {
+        let _guard = lock_flags();
         assert!(!stdout_dead());
         STDOUT_DEAD.store(true, Ordering::Relaxed);
         assert!(stdout_dead());
@@ -237,6 +248,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "terminal-unsafe bytes reached the stdout sink")]
     fn e1_guard_rejects_unscrubbed_terminal_escapes() {
+        let _guard = lock_flags();
         set_silent(false);
         STDOUT_DEAD.store(false, Ordering::Relaxed);
         super::__write(format_args!("\u{1b}[2Jhostile\r"), true);
@@ -244,6 +256,7 @@ mod tests {
 
     #[test]
     fn e1_guard_accepts_legitimate_multiline_and_crlf_output() {
+        let _guard = lock_flags();
         set_silent(true);
         super::__write(format_args!("plain\nlines\twith tabs"), true);
         super::__write(format_args!("crlf\r\npem\r\n"), false);
