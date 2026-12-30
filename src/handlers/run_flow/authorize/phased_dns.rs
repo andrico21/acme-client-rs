@@ -29,8 +29,7 @@ use crate::outln;
 use crate::types::{AuthorizationStatus, ChallengeType, Order};
 
 use super::super::super::{
-    dns_txt_check, is_challenge_failed, run_dns_hook_cleanup_logged, run_dns_hook_cleanup_silent,
-    run_dns_hook_create, run_hook,
+    dns_txt_check, is_challenge_failed, run_dns_hook_cleanup_logged, run_dns_hook_create, run_hook,
 };
 use super::super::RunContext;
 use super::DnsPending;
@@ -53,9 +52,8 @@ use super::DnsPending;
 /// expiry).
 ///
 /// A create-hook failure, a propagation timeout or a polling failure cleans up
-/// the records published so far (propagation timeouts log cleanup failures; the
-/// others are silent). All other failures leave them to the caller's cleanup
-/// registry.
+/// the records published so far, logging any cleanup failure. All other
+/// failures leave them to the caller's cleanup registry.
 // NOT cancel-safe: creates DNS records via external hook in Phase 1 and
 // signals CAs in Phase 3. Drop mid-pipeline leaves published TXT records
 // behind: the registry is drained on SIGINT or the top-level error path, not
@@ -108,8 +106,8 @@ struct DnsRecordMaterial {
 ///
 /// Fails if an authorization cannot be fetched or offers no challenge of the
 /// configured type, its record cannot be derived, or the create hook fails
-/// (records created so far are then cleaned up silently; failures in the
-/// earlier steps leave them to the caller's cleanup registry).
+/// (records created so far are then cleaned up, with cleanup failures logged;
+/// failures in the earlier steps leave them to the caller's cleanup registry).
 // NOT cancel-safe: creates DNS records through an external hook; cancellation
 // during hook create or rollback can leave remote TXT records behind.
 async fn provision_records(
@@ -138,8 +136,8 @@ async fn provision_records(
 ///
 /// Fails if the authorization fetch fails, no challenge of the configured type
 /// is offered, the record cannot be derived, or the create hook fails (records
-/// in `pending` are then cleaned up silently; failures in the earlier steps
-/// leave them untouched).
+/// in `pending` are then cleaned up, with cleanup failures logged; failures in
+/// the earlier steps leave them untouched).
 // NOT cancel-safe: may create one DNS record and may run best-effort cleanup
 // for previously-created records if hook creation fails.
 async fn provision_record_for_authz(
@@ -194,7 +192,7 @@ async fn provision_record_for_authz(
     .await
     {
         // Clean up any records we already created
-        cleanup_pending_silent(hook, pending, ctx.cli.unsafe_hooks).await;
+        cleanup_pending_logged(hook, pending, ctx.cli.unsafe_hooks).await;
         return Err(error);
     }
     let cleanup_handle = ctx.cleanup_registry.register(CleanupAction::DnsRecord {
@@ -282,31 +280,12 @@ fn dns_record_material(
     })
 }
 
-/// Runs the cleanup hook for every pending record without logging hook failures.
+/// Runs the cleanup hook for every pending record, logging each hook failure as
+/// a warning that names the record that may remain.
 ///
 /// Each entry's cleanup handle is marked complete after its hook returns.
 // NOT cancel-safe: dropping during best-effort cleanup can leave DNS records
 // behind and cleanup handles incomplete.
-async fn cleanup_pending_silent(hook: &Path, pending: &mut [DnsPending], unsafe_hooks: bool) {
-    for record in pending {
-        run_dns_hook_cleanup_silent(
-            hook,
-            &record.domain,
-            &record.txt_name,
-            &record.txt_value,
-            unsafe_hooks,
-        )
-        .await;
-        if let Some(handle) = record.cleanup_handle.take() {
-            handle.complete();
-        }
-    }
-}
-
-/// Like [`cleanup_pending_silent`], but logs each hook failure as a warning.
-// NOT cancel-safe: same contract as `cleanup_pending_silent`, but surfaces
-// hook failures to the operator. Used where the run is about to abort for a
-// reason the operator needs to see.
 async fn cleanup_pending_logged(hook: &Path, pending: &mut [DnsPending], unsafe_hooks: bool) {
     for record in pending {
         run_dns_hook_cleanup_logged(
@@ -474,7 +453,8 @@ async fn run_hooks_and_respond(
 ///
 /// Fails if an authorization fetch fails, the challenge is `invalid`, an
 /// authorization reaches `invalid`/`deactivated`/`expired`/`revoked`, or
-/// `--challenge-timeout` expires; all pending records are then cleaned up silently.
+/// `--challenge-timeout` expires; all pending records are then cleaned up, with
+/// cleanup failures logged.
 // NOT cancel-safe: owns the failure-cleanup decision for the whole pending
 // set. Cancellation here skips the rollback of every published TXT record;
 // only the SIGINT registry remains.
@@ -494,7 +474,7 @@ async fn poll_authorizations_until_valid(
             poll_one_authorization_until_valid(ctx, client, &record.authz_url, &record.domain).await
         };
         if let Err(error) = outcome {
-            cleanup_pending_silent(hook, pending, ctx.cli.unsafe_hooks).await;
+            cleanup_pending_logged(hook, pending, ctx.cli.unsafe_hooks).await;
             return Err(error);
         }
     }

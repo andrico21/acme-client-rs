@@ -1,6 +1,7 @@
 //! Whole `run` flows against the in-process mock CA.
 //!
-//! The mock's authorization is already valid, so no challenge is served. It
+//! Unless a test asks for another state, the mock's authorization is already
+//! valid, so no challenge is served. It
 //! cannot sign the client's random key either, so `cert.pem` gets a fixed
 //! certificate that does not match `key.pem`; the Pebble suite checks the match.
 #![expect(
@@ -30,7 +31,11 @@ use super::finalize::{Issued, persist_pair, recovery_command};
 use super::{RunContext, cmd_run};
 use crate::cli::{Cli, Commands};
 use crate::run_dispatch::handle_simple_command;
+#[cfg(unix)]
+use crate::test_support::{CapturedLog, write_hook};
 use crate::test_support::{CapturedRequest, Route, collect_captured, spawn_mock};
+#[cfg(unix)]
+use tracing::subscriber;
 
 const OLD_KEY: &str = "old key, not a real one\n";
 
@@ -72,6 +77,15 @@ fn json_route(
     }
 }
 
+fn dns_challenge(base: &str, status: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "dns-01",
+        "url": format!("{base}/challenge/1"),
+        "status": status,
+        "token": "a-token-from-the-mock-ca",
+    })
+}
+
 /// One mock CA, one temporary directory, and the command line to run.
 struct Flow {
     tmp: tempfile::TempDir,
@@ -89,6 +103,16 @@ impl Flow {
     /// `newOrder` answers with these problem types first (HTTP 409), and only
     /// then accepts an order.
     async fn with_order_errors(problems: &[&str]) -> Result<Self> {
+        Self::build(problems, &["valid"]).await
+    }
+
+    /// `problems` as in [`Self::with_order_errors`]. The authorization and its
+    /// dns-01 challenge go through `authz_states`, one per request.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the mock CA route table is clearer in one place"
+    )]
+    async fn build(problems: &[&str], authz_states: &[&str]) -> Result<Self> {
         const OK: &str = "HTTP/1.1 200 OK";
         const CREATED: &str = "HTTP/1.1 201 Created";
         const CONFLICT: &str = "HTTP/1.1 409 Conflict";
@@ -159,14 +183,10 @@ impl Flow {
             ),
             json_route(
                 "POST",
-                "/authz/1",
+                "/challenge/1",
                 OK,
                 None,
-                &serde_json::json!({
-                    "status": "valid",
-                    "identifier": { "type": "dns", "value": "example.com" },
-                    "challenges": [],
-                }),
+                &dns_challenge(&base, "processing"),
             ),
             json_route("POST", "/finalize/1", OK, None, &order),
             Route {
@@ -177,6 +197,20 @@ impl Flow {
                 body: issued.clone().into_bytes(),
             },
         ]);
+
+        for state in authz_states {
+            routes.push(json_route(
+                "POST",
+                "/authz/1",
+                OK,
+                None,
+                &serde_json::json!({
+                    "status": state,
+                    "identifier": { "type": "dns", "value": "example.com" },
+                    "challenges": [dns_challenge(&base, state)],
+                }),
+            ));
+        }
 
         let flow = Self {
             tmp: tempfile::tempdir()?,
@@ -720,5 +754,34 @@ async fn download_cert_refuses_system_locations() -> Result<()> {
         collect_captured(&flow.requests)?.is_empty(),
         "the CA may not be contacted"
     );
+    Ok(())
+}
+
+// ── DNS records that a failing cleanup hook leaves behind ───────────────────
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failing_cleanup_hook_is_reported_after_failed_validation() -> Result<()> {
+    let flow = Flow::build(&[], &["pending", "invalid"]).await?;
+    let hook = flow.path("hook.sh");
+    write_hook(
+        &hook,
+        "#!/bin/sh\n[ \"$ACME_ACTION\" = cleanup ] && exit 3\nexit 0\n",
+    )?;
+    let hook_arg = hook.display().to_string();
+
+    let log = CapturedLog::default();
+    let guard = subscriber::set_default(log.subscriber());
+    let err = error_of(
+        flow.run(&["--challenge-type", "dns-01", "--dns-hook", &hook_arg])
+            .await,
+    );
+    drop(guard);
+
+    assert!(err.contains("validation failed"), "{err}");
+    let warnings = log.lines_with("exit status: 3")?;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = warnings.first().context("one warning")?;
+    assert!(warning.contains("_acme-challenge.example.com"), "{warning}");
     Ok(())
 }

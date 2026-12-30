@@ -45,6 +45,4 @@ use common::{
     advertised_profile_names, check_wildcard_compatible, dns_txt_check, emit_result,
     is_challenge_failed, parse_eab, wait_for_enter,
 };
-pub(super) use hooks::{
-    run_dns_hook_cleanup_logged, run_dns_hook_cleanup_silent, run_dns_hook_create, run_hook,
-};
+pub(super) use hooks::{run_dns_hook_cleanup_logged, run_dns_hook_create, run_hook};
