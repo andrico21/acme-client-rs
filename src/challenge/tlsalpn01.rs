@@ -17,6 +17,12 @@ pub(crate) const ACME_IDENTIFIER_OID: &[u64] = &[1, 3, 6, 1, 5, 5, 7, 1, 31];
 ///
 /// This is the SHA-256 hash of the key authorization wrapped in an ASN.1
 /// OCTET STRING (tag 0x04, length 0x20, 32 bytes of hash).
+///
+/// # Errors
+///
+/// Fails if the account key's JWK thumbprint cannot be computed while building
+/// the key authorization: for an EC key, when its verifying key's SEC1 point
+/// has no x or y coordinate.
 pub(crate) fn acme_identifier_value(
     token: &ChallengeToken,
     account_key: &AccountKey,
@@ -31,6 +37,11 @@ pub(crate) fn acme_identifier_value(
 }
 
 /// Print human-readable instructions for manual TLS-ALPN-01 setup.
+///
+/// # Errors
+///
+/// Fails if the `acmeIdentifier` extension value cannot be computed because the
+/// account key's JWK thumbprint cannot be computed (see [`acme_identifier_value`]).
 pub(crate) fn print_instructions(
     domain: &str,
     token: &ChallengeToken,

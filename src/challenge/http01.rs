@@ -18,6 +18,12 @@ use tokio::sync::Semaphore;
 use tracing::info;
 
 /// The key authorization value to serve as the response body.
+///
+/// # Errors
+///
+/// Fails if the account key's thumbprint cannot be computed: for an EC key
+/// (ES256, ES384, or ES512), when its verifying key's SEC1 point has no x or
+/// y coordinate. RSA and Ed25519 thumbprints cannot fail.
 pub(crate) fn response_body(token: &ChallengeToken, account_key: &AccountKey) -> Result<String> {
     key_authorization(token, account_key)
 }
@@ -44,6 +50,14 @@ pub(crate) fn challenge_file_path(challenge_dir: &Path, token: &ChallengeToken) 
 /// Blocking: callers on the async runtime must wrap this in
 /// `spawn_blocking`. The file is created with `O_NOFOLLOW` where supported
 /// to avoid following an attacker-planted symlink in a shared webroot.
+///
+/// # Errors
+///
+/// Fails if `file_path` has no parent; on Linux, `path_guard::check_blocking`
+/// rejects the path (invalid path, symlink loop, system filesystem, `.ssh`
+/// directory, or system location); a directory cannot be created; the file
+/// cannot be opened (on Unix, a symlink is refused under `O_NOFOLLOW`); or the
+/// write fails.
 pub(crate) fn write_challenge_file_blocking(file_path: &Path, auth: &str) -> Result<()> {
     use std::fs::OpenOptions;
     use std::io::Write as _;
@@ -103,6 +117,13 @@ pub(crate) fn cleanup_challenge_file(path: &Path) {
 /// On `AddrInUse`, suggests `--challenge-dir`. On `PermissionDenied`
 /// for a privileged port (<1024), suggests root/`CAP_NET_BIND_SERVICE`/
 /// reverse-proxy alternatives. Other errors propagate with context.
+///
+/// # Errors
+///
+/// Fails on any error binding `0.0.0.0:port`. `AddrInUse` and
+/// `PermissionDenied` on a privileged port (<1024) return the tailored
+/// messages above; `PermissionDenied` on a port >=1024 and all other errors
+/// propagate with context.
 // cancel-safe: TCP bind only. Drop releases the listener cleanly.
 pub(crate) async fn bind_or_suggest(port: u16) -> Result<TcpListener> {
     match TcpListener::bind(("0.0.0.0", port)).await {
@@ -186,6 +207,11 @@ const NOT_FOUND_RESPONSE: &[u8] = concat!(
 /// Stops at the request line rather than end-of-headers: the request
 /// line is the only thing matched, and waiting for the blank line would
 /// stall on a peer that sends a bare request line and nothing further.
+///
+/// # Errors
+///
+/// Returns the I/O error from `TcpStream::read` if reading from the socket
+/// fails (for example, the connection is reset).
 async fn read_request_line(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0_usize;
     while filled < buf.len() {
@@ -327,6 +353,11 @@ pub(crate) async fn serve_one_connection(
 ///
 /// Only returns if `accept` itself fails (a fatal
 /// listener error); per-connection errors are logged and swallowed.
+///
+/// # Errors
+///
+/// Fails with the I/O error from `listener.accept()`. Every accept error ends
+/// the loop, including transient ones such as `ECONNABORTED` or `EMFILE`.
 // NOT cancel-safe: infinite accept loop. Drop closes listener and aborts
 // any in-flight serve_one_connection. Designed for spawn + abort_handle.
 pub(crate) async fn run_accept_loop(
@@ -361,6 +392,11 @@ pub(crate) async fn run_accept_loop(
 /// requests until aborted. Multiple concurrent probes from a CA's
 /// multi-perspective validation are served in parallel.
 // NOT cancel-safe: top-level serve helper; binds + accepts indefinitely.
+///
+/// # Errors
+///
+/// Fails if the key authorization cannot be computed, if binding the port fails
+/// (see `bind_or_suggest`), or if the accept loop fails.
 pub(crate) async fn serve(
     token: &ChallengeToken,
     account_key: &AccountKey,
