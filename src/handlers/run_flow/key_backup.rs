@@ -6,7 +6,7 @@
 
 use core::fmt::Write as _;
 use core::str;
-use std::fs;
+use std::fs::{self, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -53,18 +53,70 @@ pub(super) fn exists(key: &Path) -> bool {
     fs::symlink_metadata(path_for(key)).is_ok()
 }
 
-/// Keep the private key at `key` under its backup name. Returns `false`
-/// without a change if there is no key, or if there is a backup already: that
-/// one is from a run that was cut off, see [`LastRun::CutOff`].
+/// Lock the old private key `file`, so that a second run does not take the
+/// backup of a running one for a leftover. The lock ends when the returned
+/// file is closed, also if the process is killed.
+///
+/// Returns `None` if the file cannot be locked: not every filesystem supports
+/// it, and on Windows a lock would keep other programs from reading the key.
 ///
 /// # Errors
 ///
-/// Fails if the key can neither be linked nor renamed.
-pub(super) fn create(key: &Path) -> Result<bool> {
-    if exists(key) || fs::symlink_metadata(key).is_err() {
-        return Ok(false);
+/// Fails if another run holds the lock.
+fn lock(file: &Path) -> Result<Option<fs::File>> {
+    let is_file = fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file());
+    if cfg!(windows) || !is_file {
+        return Ok(None);
     }
+    let Ok(handle) = fs::File::open(file) else {
+        return Ok(None);
+    };
+    match handle.try_lock() {
+        Ok(()) => Ok(Some(handle)),
+        Err(TryLockError::Error(_)) => Ok(None),
+        Err(TryLockError::WouldBlock) => bail!(
+            "another run is saving a certificate and its key right now, and it uses {}; try \
+             again when it is finished",
+            file.display()
+        ),
+    }
+}
+
+/// The old key while a run saves the new files.
+#[derive(Debug)]
+pub(super) struct OldKey {
+    /// Whether this run made the backup.
+    is_backed_up: bool,
+    /// Keeps other runs away from the backup.
+    _lock: Option<fs::File>,
+}
+
+impl OldKey {
+    /// Whether this run made the backup.
+    pub(super) const fn is_backed_up(&self) -> bool {
+        self.is_backed_up
+    }
+}
+
+/// Keep the private key at `key` under its backup name. Makes no backup if
+/// there is no key, or if there is a backup already: that one is from a run
+/// that was cut off, see [`LastRun::CutOff`].
+///
+/// # Errors
+///
+/// Fails if the key can neither be linked nor renamed, or if another run is
+/// saving its files.
+pub(super) fn create(key: &Path) -> Result<OldKey> {
     let backup = path_for(key);
+    let has_backup = exists(key);
+    // The lock belongs to the file, so it stays when the name changes.
+    let lock = lock(if has_backup { &backup } else { key })?;
+    if has_backup || fs::symlink_metadata(key).is_err() {
+        return Ok(OldKey {
+            is_backed_up: false,
+            _lock: lock,
+        });
+    }
     // A second name for the same file has the same owner and mode, and there
     // is a key at every moment. Not every filesystem allows it.
     if fs::hard_link(key, &backup).is_err() {
@@ -76,7 +128,10 @@ pub(super) fn create(key: &Path) -> Result<bool> {
             )
         })?;
     }
-    Ok(true)
+    Ok(OldKey {
+        is_backed_up: true,
+        _lock: lock,
+    })
 }
 
 /// Put the backup back at `key`.
@@ -119,8 +174,9 @@ pub(super) fn delete(key: &Path) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails if `force` is not set and it is not clear what the backup is for, or
-/// if the backup cannot be deleted or renamed.
+/// Fails if another run is saving its files right now, if `force` is not set
+/// and it is not clear what the backup is for, or if the backup cannot be
+/// deleted or renamed.
 ///
 /// # Panics
 ///
@@ -132,6 +188,7 @@ pub(super) fn settle(
     force: bool,
 ) -> Result<LastRun> {
     let backup = path_for(key);
+    let _lock = lock(&backup)?;
     match explain(&backup, key, cert, password) {
         Ok(Backup::CutOff) => {
             tracing::warn!(

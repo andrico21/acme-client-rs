@@ -13,7 +13,7 @@ use tokio::task;
 
 use super::RunContext;
 use super::finalize::{Issued, shell_quote};
-use super::key_backup;
+use super::key_backup::{self, OldKey};
 use super::key_file::KeyFile;
 use crate::fs_secure::{self, Overwrite};
 use crate::path_guard;
@@ -109,8 +109,9 @@ impl Save {
         let staged = self
             .stage(key_bytes)
             .context("no file was changed, but the new certificate is lost")?;
-        let has_backup = match self.back_up_key() {
-            Ok(created) => created,
+        // Holds a lock until this function returns.
+        let old_key = match self.back_up_key() {
+            Ok(old_key) => old_key,
             Err(error) => {
                 staged.delete();
                 return Err(error);
@@ -123,6 +124,7 @@ impl Save {
             }
             return Ok(());
         };
+        let has_backup = old_key.as_ref().is_some_and(OldKey::is_backed_up);
         match self.restore(old_cert.as_deref(), has_backup) {
             Ok(true) => {
                 staged.delete();
@@ -201,18 +203,15 @@ impl Save {
         Ok(None)
     }
 
-    /// Keep the old key as a backup, if it is going to be replaced. Returns
-    /// whether that was done now.
+    /// Keep the old key as a backup, if it is going to be replaced.
     ///
     /// # Errors
     ///
     /// Fails if there is an old key and no backup of it can be made.
-    fn back_up_key(&self) -> Result<bool> {
-        if self.key_file == KeyFile::Replace {
-            key_backup::create(&self.key)
-        } else {
-            Ok(false)
-        }
+    fn back_up_key(&self) -> Result<Option<OldKey>> {
+        (self.key_file == KeyFile::Replace)
+            .then(|| key_backup::create(&self.key))
+            .transpose()
     }
 
     /// Replace the key, then the certificate.

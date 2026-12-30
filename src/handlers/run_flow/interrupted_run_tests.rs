@@ -440,6 +440,44 @@ async fn error_after_the_key_was_replaced_restores_the_old_pair() -> Result<()> 
     Ok(())
 }
 
+/// A second run starts while the first one is between the two files.
+#[cfg(unix)]
+fn write_during_second_run(path: &Path, pem: &[u8]) -> io::Result<()> {
+    let key = path.with_file_name("key.pem");
+    for force in [false, true] {
+        let result = key_backup::settle(&key, path, None, force);
+        fs::write(
+            path.with_file_name(format!("second-{force}")),
+            format!("{result:?}"),
+        )?;
+    }
+    fs::write(path, pem)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn second_run_does_not_touch_the_backup_of_a_running_one() -> Result<()> {
+    // The backup is new, or from a run that was cut off.
+    for is_cut_off in [false, true] {
+        let flow = Flow::new().await?;
+        drop(flow.write_old_pair()?);
+        if is_cut_off {
+            fs::rename(flow.path("key.pem"), backup_of(&flow))?;
+            fs::write(flow.path("cert.pem"), "")?;
+        }
+        let (cert, key) = new_pair()?;
+        save_in(flow.folder(), &cert, &key, write_during_second_run).await?;
+        assert_eq!(flow.read("key.pem")?, key, "the key of the new certificate");
+        assert_eq!(flow.read("cert.pem")?, cert);
+        assert!(!backup_of(&flow).exists(), "the first run deleted it");
+        for force in [false, true] {
+            let result = flow.read(&format!("second-{force}"))?;
+            assert!(result.contains("another run"), "{result}");
+        }
+    }
+    Ok(())
+}
+
 /// Like a filesystem that becomes read-only: the old certificate stays, but
 /// cannot be written again either.
 fn refused_write(path: &Path, _pem: &[u8]) -> io::Result<()> {
