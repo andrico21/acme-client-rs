@@ -23,12 +23,12 @@ use crate::{build_client, outln};
 ///
 /// Fails if `build_client` fails (directory URL, account key/password, HTTP
 /// client setup, directory fetch/parse or advertised URLs, or invalid
-/// `--account-url`), if `lookup_account` fails (no account for the key,
+/// `--account-url`), if the server lacks `revokeCert`, if `lookup_account` fails (no account for the key,
 /// transport, CA rejection, invalid location, or invalid response JSON), if
 /// `create_account` fails (EAB required, transport, CA rejection, invalid
 /// location, or invalid response JSON), if the certificate file cannot be read
-/// or is not valid PEM, or if `revoke_certificate` fails (server lacks
-/// `revokeCert`, transport, or CA rejection).
+/// or is not valid PEM, or if `revoke_certificate` fails (transport or CA
+/// rejection).
 // NOT cancel-safe: revokes certificate on CA — irreversible side effect.
 pub(crate) async fn cmd_revoke(
     cli: &Cli,
@@ -37,6 +37,8 @@ pub(crate) async fn cmd_revoke(
     agree_tos: bool,
 ) -> Result<()> {
     let mut client = build_client(cli).await?;
+    // First, because the next step may register an account.
+    let _: &url::Url = client.revoke_url()?;
 
     // Revocation with an account key requires KID signing (RFC 8555 §7.6).
     // If no --account-url was provided, look up the existing account first.

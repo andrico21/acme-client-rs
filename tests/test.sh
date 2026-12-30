@@ -2428,6 +2428,41 @@ else
   fail "103" "A system location was accepted as output"
 fi
 
+# ── TC-104: blank passwords from the environment are refused ────────────────
+
+log_test "104" "Blank passwords from the environment are refused"
+BLANK_FILE="${WORK_DIR}/tc104-blank.txt"
+BLANK_KEY="${WORK_DIR}/tc104-out.key"
+printf '\n' > "${BLANK_FILE}"
+chmod 600 "${BLANK_FILE}"
+BLANK_OK=true
+blank_refused() { # <VARIABLE=value> <command...>
+  local setting="$1" err
+  shift
+  err=$(export "${setting?}"; acme "$@" 2>&1 || true)
+  if [[ "${err}" != *"is blank and would not protect the key"* ]] || [[ -e "${BLANK_KEY}" ]]; then
+    BLANK_OK=false
+    echo "  Accepted: ${setting%%=*}: ${err}"
+  fi
+}
+for SETTING in "ACME_ACCOUNT_KEY_PASSWORD=" "ACME_ACCOUNT_KEY_PASSWORD_FILE=${BLANK_FILE}"; do
+  blank_refused "${SETTING}" --account-key "${BLANK_KEY}" generate-key
+  blank_refused "${SETTING}" --account-key "${BLANK_KEY}" run --generate-account-key-if-missing \
+    --cert-output "${WORK_DIR}/tc104-cert.pem" --key-output "${WORK_DIR}/tc104-key.pem" "${SINGLE_DOMAIN}"
+done
+blank_refused "ACME_KEY_PASSWORD_FILE=${BLANK_FILE}" --account-key "${ACCT_KEY}" run \
+  --cert-output "${WORK_DIR}/tc104-cert.pem" --key-output "${BLANK_KEY}" "${SINGLE_DOMAIN}"
+blank_refused "ACME_KEY_PASSWORD_FILE=${BLANK_FILE}" --account-key "${ACCT_KEY}" finalize \
+  --finalize-url "https://localhost:14000/finalize/x" --key-output "${BLANK_KEY}" "${SINGLE_DOMAIN}"
+for SETTING in "ACME_NEW_KEY_PASSWORD=" "ACME_NEW_KEY_PASSWORD_FILE=${BLANK_FILE}"; do
+  blank_refused "${SETTING}" --account-key "${ACCT_KEY}" key-rollover --new-key "${RENEW_KEY}"
+done
+if ${BLANK_OK}; then
+  pass "Blank passwords refused, and no key was written"
+else
+  fail "104" "A blank password was accepted"
+fi
+
 # ═════════════════════════════════════════════════════════════════════════════
 # Summary
 # ═════════════════════════════════════════════════════════════════════════════

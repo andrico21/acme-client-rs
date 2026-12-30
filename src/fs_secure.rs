@@ -9,7 +9,6 @@
 //!   prevents accidental clobbering of an in-use account or private key.
 
 use crate::path_guard;
-use alloc::borrow::Cow;
 use anyhow::{Context as _, Result, bail};
 use std::fs;
 use std::fs::OpenOptions;
@@ -78,14 +77,14 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
         // Nothing is there, or it may be replaced.
     }
 
-    let (parent, file_name) = ensure_parent_dir(path)?;
+    let parent = ensure_parent_dir(path)?;
 
     // Create the temp file under an unpredictable, randomly-suffixed name with
     // `O_EXCL` (`create_new`) and never `remove_file` an existing temp first:
     // a deterministic name plus pre-removal lets an attacker in a shared parent
     // dir pre-plant or race the temp path (symlink attack / DoS). We retry on
     // the rare `AlreadyExists` collision rather than clobbering.
-    let tmp_path = write_unique_temp_file(parent, &file_name, contents)?;
+    let tmp_path = write_unique_temp_file(parent, contents)?;
 
     if let Err(error) = fs::rename(&tmp_path, path) {
         if let Err(rm_err) = fs::remove_file(&tmp_path) {
@@ -104,8 +103,7 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
     Ok(())
 }
 
-/// Create the parent directory of `path` if it is missing, and return it with
-/// the file name.
+/// Create the parent directory of `path` if it is missing, and return it.
 ///
 /// A missing or empty parent is treated as `.`; paths with no file name
 /// (such as `/`, `.` or `..`) fail instead of returning one.
@@ -114,7 +112,7 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
 ///
 /// Fails if creating the missing parent directories with `create_dir_all`
 /// fails, or if `path` has no file name (for example `/`).
-fn ensure_parent_dir(path: &Path) -> Result<(&Path, Cow<'_, str>)> {
+fn ensure_parent_dir(path: &Path) -> Result<&Path> {
     let parent = path
         .parent()
         .filter(|parent_path| !parent_path.as_os_str().is_empty())
@@ -123,15 +121,15 @@ fn ensure_parent_dir(path: &Path) -> Result<(&Path, Cow<'_, str>)> {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create parent directory {}", parent.display()))?;
     }
-    let file_name = path
-        .file_name()
-        .with_context(|| format!("invalid output path {}", path.display()))?
-        .to_string_lossy();
-    Ok((parent, file_name))
+    if path.file_name().is_none() {
+        bail!("invalid output path {}", path.display());
+    }
+    Ok(parent)
 }
 
 /// Check that a file can be created next to `path`, by creating and removing
-/// an empty temporary one. Creates a missing parent directory.
+/// an empty temporary one. Creates a missing parent directory. Does not check
+/// the file name of `path` itself.
 ///
 /// # Errors
 ///
@@ -144,8 +142,8 @@ fn ensure_parent_dir(path: &Path) -> Result<(&Path, Cow<'_, str>)> {
 /// Panics if the OS random number generator fails while generating the
 /// temporary file name.
 fn check_can_create(path: &Path) -> Result<()> {
-    let (parent, file_name) = ensure_parent_dir(path)?;
-    let tmp_path = write_unique_temp_file(parent, &file_name, b"")?;
+    let parent = ensure_parent_dir(path)?;
+    let tmp_path = write_unique_temp_file(parent, b"")?;
     fs::remove_file(&tmp_path)
         .with_context(|| format!("failed to remove temp file {}", tmp_path.display()))
 }
@@ -159,9 +157,11 @@ fn check_can_create(path: &Path) -> Result<()> {
 /// # Errors
 ///
 /// Fails if `path_guard::check_blocking` refuses `path`; if `path` exists and
-/// is a symlink, a directory or a mount point; or if [`check_can_create`] fails (for example,
-/// the parent directory cannot be created, `path` has no file name, or the
-/// temporary file cannot be created, written, or removed).
+/// is a symlink, a directory or a mount point; if `path` cannot be statted for
+/// a reason other than absence, such as a name that is too long; or if
+/// [`check_can_create`] fails (for example, the parent directory cannot be
+/// created, `path` has no file name, or the temporary file cannot be created,
+/// written, or removed).
 ///
 /// # Panics
 ///
@@ -169,25 +169,22 @@ fn check_can_create(path: &Path) -> Result<()> {
 /// temporary file name.
 pub(crate) fn check_secret_target(path: &Path) -> Result<()> {
     path_guard::check_blocking(path)?;
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            bail!(
-                "refusing to overwrite symlink {} (remove it manually)",
-                path.display()
-            );
-        }
-        if meta.is_dir() {
-            bail!("{} is a directory", path.display());
-        }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => bail!(
+            "refusing to overwrite symlink {} (remove it manually)",
+            path.display()
+        ),
+        Ok(meta) if meta.is_dir() => bail!("{} is a directory", path.display()),
         #[cfg(target_os = "linux")]
-        if is_mount_point(path) {
-            bail!(
-                "{} is a mount point, so it cannot be replaced; mount its directory instead",
-                path.display()
-            );
+        Ok(_) if is_mount_point(path) => bail!(
+            "{} is a mount point, so it cannot be replaced; mount its directory instead",
+            path.display()
+        ),
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("failed to stat {}", path.display()))
         }
+        Ok(_) | Err(_) => check_can_create(path),
     }
-    check_can_create(path)
 }
 
 /// Whether a filesystem or a single file is mounted at `path`, as with
@@ -227,14 +224,17 @@ fn is_in_mount_table(table: &str, real: &Path) -> bool {
 /// Check that `fs::write` could write `path`, without changing it.
 ///
 /// The target file itself is not changed; a missing parent directory is
-/// created and a temporary file is created and removed when `path` cannot be
-/// statted. An existing device or pipe is accepted without being opened.
+/// created and a temporary file is created and removed when `path` does not
+/// exist. If `path` is a link to a missing file, this happens in the folder of
+/// that file. An existing device or pipe is accepted without being opened.
 ///
 /// # Errors
 ///
 /// Fails if `path_guard::check_blocking` refuses `path`; if `path` is a
 /// directory; if `path` is an existing regular file that cannot be opened for
-/// writing; or, when `fs::metadata` fails, if [`check_can_create`] fails.
+/// writing; if `path` cannot be statted for a reason other than absence, such
+/// as a name that is too long; or, when `path` does not exist, if
+/// [`check_can_create`] fails.
 ///
 /// # Panics
 ///
@@ -251,7 +251,10 @@ pub(crate) fn check_plain_target(path: &Path) -> Result<()> {
             .with_context(|| format!("{} is not writable", path.display())),
         // A device or a pipe: opening it could block or have side effects.
         Ok(_) => Ok(()),
-        Err(_) => check_can_create(path),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            check_can_create(&path_guard::real_path(path)?)
+        }
+        Err(error) => Err(error).with_context(|| format!("failed to stat {}", path.display())),
     }
 }
 
@@ -259,7 +262,8 @@ pub(crate) fn check_plain_target(path: &Path) -> Result<()> {
 const TEMP_NAME_RETRIES: u32 = 8;
 
 /// Write `contents` to a freshly created, randomly named temp file in `parent`
-/// and return its path.
+/// and return its path. The name is short, because the name of the real file
+/// may already be as long as the filesystem allows.
 ///
 /// Each attempt uses `O_EXCL`/`create_new`; an
 /// `AlreadyExists` collision (random-name clash or attacker-planted path) is
@@ -274,11 +278,10 @@ const TEMP_NAME_RETRIES: u32 = 8;
 /// # Panics
 ///
 /// Panics if the OS random number generator fails while generating a suffix.
-fn write_unique_temp_file(parent: &Path, file_name: &str, contents: &[u8]) -> Result<PathBuf> {
+fn write_unique_temp_file(parent: &Path, contents: &[u8]) -> Result<PathBuf> {
     let mut last_err: Option<io::Error> = None;
     for _ in 0..TEMP_NAME_RETRIES {
-        let tmp_name = format!(".{file_name}.acme-tmp.{}", random_suffix());
-        let tmp_path = parent.join(tmp_name);
+        let tmp_path = parent.join(format!(".acme-tmp.{}", random_suffix()));
         match write_temp_file(&tmp_path, contents) {
             Ok(()) => return Ok(tmp_path),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {

@@ -893,6 +893,18 @@ impl AcmeClient {
         Ok((authz, authz_url))
     }
 
+    /// The URL for revocation requests, from the directory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the directory has none, because the server offers no revocation.
+    pub(crate) fn revoke_url(&self) -> Result<&Url> {
+        self.directory.revoke_cert.as_ref().context(
+            "this ACME server does not offer certificate revocation \
+             (its directory has no revokeCert URL)",
+        )
+    }
+
     /// Revoke a certificate (RFC 8555 §7.6).
     ///
     /// # Errors
@@ -906,10 +918,7 @@ impl AcmeClient {
         cert_der: &[u8],
         reason: Option<u8>,
     ) -> Result<()> {
-        let revoke_url = self.directory.revoke_cert.as_ref().context(
-            "this ACME server does not offer certificate revocation \
-             (its directory has no revokeCert URL)",
-        )?;
+        let revoke_url = self.revoke_url()?.clone();
         info!("Revoking certificate");
         let payload = serde_json::to_string(&RevokeCertRequest {
             certificate: URL_SAFE_NO_PAD.encode(cert_der),
@@ -917,7 +926,7 @@ impl AcmeClient {
         })?;
         let resp = self
             .transport
-            .signed_request(revoke_url, &self.directory.new_nonce, &payload)
+            .signed_request(&revoke_url, &self.directory.new_nonce, &payload)
             .await?;
         resp.ensure_success()?;
         Ok(())
