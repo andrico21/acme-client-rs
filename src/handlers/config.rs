@@ -5,7 +5,7 @@ use crate::config::AccountConfig;
 use crate::config::Config;
 use crate::config::GlobalConfig;
 use crate::config::RunConfig;
-use std::path::PathBuf;
+use std::path::Path;
 
 use anyhow::Result;
 use clap::parser::ValueSource;
@@ -16,6 +16,10 @@ use crate::cli::{Cli, OutputFormat};
 use crate::defaults;
 use crate::{out, outln};
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "every command handler returns a `Result`"
+)]
 pub(crate) fn cmd_generate_config(silent: bool) -> Result<()> {
     if !silent {
         out!("{}", config::generate_template());
@@ -47,16 +51,17 @@ pub(crate) fn cmd_show_config(
     if cli.output_format == OutputFormat::Json {
         render_json(&ctx, &ir)
     } else {
-        render_text(&ctx, &ir)
+        render_text(&ctx, &ir);
+        Ok(())
     }
 }
 
 // ─── Shared rendering context ─────────────────────────────────────────────────
 
-struct RenderContext<'a> {
-    cli: &'a Cli,
-    loaded_config: Option<&'a Config>,
-    matches: &'a clap::ArgMatches,
+struct RenderContext<'ctx> {
+    cli: &'ctx Cli,
+    loaded_config: Option<&'ctx Config>,
+    matches: &'ctx clap::ArgMatches,
     verbose: bool,
     show_secrets: bool,
     config_mode: bool,
@@ -96,14 +101,13 @@ impl RenderContext<'_> {
     }
 
     /// Source resolver for a `[run]` or `[account]` config-only field.
-    #[allow(clippy::unused_self)]
-    const fn cfg_source(&self, has_val: bool) -> &'static str {
+    const fn cfg_source(has_val: bool) -> &'static str {
         if has_val { "config" } else { "default" }
     }
 
     /// Render an optional secret, honoring `--show-secrets`.
     /// Returns `Some("[REDACTED]" | "<value>")` or `None`.
-    fn redact_secret(&self, v: &Option<SecretString>) -> Option<String> {
+    fn redact_secret(&self, v: Option<&SecretString>) -> Option<String> {
         match v {
             Some(_) if !self.show_secrets => Some("[REDACTED]".to_owned()),
             Some(s) => Some(s.expose_secret().to_owned()),
@@ -112,7 +116,7 @@ impl RenderContext<'_> {
     }
 
     /// Render an optional secret as a plain string for text output.
-    fn opt_secret_string(&self, v: &Option<SecretString>) -> String {
+    fn opt_secret_string(&self, v: Option<&SecretString>) -> String {
         match v {
             Some(_) if !self.show_secrets => "[REDACTED]".to_owned(),
             Some(s) => s.expose_secret().to_owned(),
@@ -131,21 +135,20 @@ impl RenderContext<'_> {
 }
 
 // Stateless display helpers (pure, no context needed).
-fn opt_str(v: &Option<String>) -> String {
-    v.as_deref().unwrap_or("(not set)").to_owned()
+fn opt_str(v: Option<&str>) -> String {
+    v.unwrap_or("(not set)").to_owned()
 }
-fn opt_path(v: &Option<PathBuf>) -> String {
-    v.as_ref()
-        .map_or("(not set)".to_owned(), |p| p.display().to_string())
+fn opt_path(v: Option<&Path>) -> String {
+    v.map_or_else(|| "(not set)".to_owned(), |p| p.display().to_string())
 }
 fn opt_u64(v: Option<u64>) -> String {
-    v.map_or("(not set)".to_owned(), |v| v.to_string())
+    v.map_or_else(|| "(not set)".to_owned(), |n| n.to_string())
 }
 fn opt_u32(v: Option<u32>) -> String {
-    v.map_or("(not set)".to_owned(), |v| v.to_string())
+    v.map_or_else(|| "(not set)".to_owned(), |n| n.to_string())
 }
 fn opt_u16(v: Option<u16>) -> String {
-    v.map_or_else(|| defaults::run::HTTP_PORT.to_string(), |v| v.to_string())
+    v.map_or_else(|| defaults::run::HTTP_PORT.to_string(), |n| n.to_string())
 }
 fn opt_bool(v: Option<bool>) -> String {
     v.unwrap_or(false).to_string()
@@ -198,12 +201,11 @@ where
 {
     JsonValue::String(s.into())
 }
-fn jopt_str(s: &Option<String>) -> JsonValue {
-    s.as_ref().map_or(JsonValue::Null, |v| jstr(v.clone()))
+fn jopt_str(s: Option<&str>) -> JsonValue {
+    s.map_or(JsonValue::Null, jstr)
 }
-fn jopt_path(p: &Option<PathBuf>) -> JsonValue {
-    p.as_ref()
-        .map_or(JsonValue::Null, |v| jstr(v.display().to_string()))
+fn jopt_path(p: Option<&Path>) -> JsonValue {
+    p.map_or(JsonValue::Null, |v| jstr(v.display().to_string()))
 }
 fn jopt_u64(v: Option<u64>) -> JsonValue {
     v.map_or(JsonValue::Null, |n| JsonValue::Number(n.into()))
@@ -277,8 +279,8 @@ fn global_push_identity(out: &mut Vec<FieldEntry>, ctx: &RenderContext<'_>) {
         out,
         "account_url",
         "  account_url     = ",
-        jopt_str(&cli.account_url),
-        opt_str(&cli.account_url),
+        jopt_str(cli.account_url.as_deref()),
+        opt_str(cli.account_url.as_deref()),
         src("account_url", url_has),
         src("account_url", url_has)
     );
@@ -303,7 +305,7 @@ fn global_push_network(out: &mut Vec<FieldEntry>, ctx: &RenderContext<'_>) {
     let ct_has = cfg_g.and_then(|c| c.connect_timeout).is_some();
     let apn_has = cfg_g.and_then(|c| c.allow_private_network).is_some();
     let dcm_has = cfg_g.and_then(|c| c.dns_check_mode.as_ref()).is_some();
-    let dcd_has = cfg_g.and_then(|c| c.dns_check_dnssec).is_some();
+    let dnssec_has = cfg_g.and_then(|c| c.dns_check_dnssec).is_some();
     let uh_has = cfg_g.and_then(|c| c.unsafe_hooks).is_some();
 
     // Text mode renders Debug form ("Authoritative") — kept verbatim per byte-identity.
@@ -352,8 +354,8 @@ fn global_push_network(out: &mut Vec<FieldEntry>, ctx: &RenderContext<'_>) {
         "  dns_check_dnssec = ",
         JsonValue::Bool(cli.dns_check_dnssec),
         cli.dns_check_dnssec.to_string(),
-        src("dns_check_dnssec", dcd_has),
-        src("dns_check_dnssec", dcd_has)
+        src("dns_check_dnssec", dnssec_has),
+        src("dns_check_dnssec", dnssec_has)
     );
     field!(
         out,
@@ -381,8 +383,8 @@ fn build_run(ctx: &RenderContext<'_>, r: &RunConfig) -> Vec<FieldEntry> {
                         has_cfg_text: bool| {
             let json_source = ctx
                 .verbose
-                .then(|| ctx.cfg_source(json_value_has_non_default(&json_value)));
-            let text_source = ctx.verbose.then(|| ctx.cfg_source(has_cfg_text));
+                .then(|| RenderContext::cfg_source(json_value_has_non_default(&json_value)));
+            let text_source = ctx.verbose.then(|| RenderContext::cfg_source(has_cfg_text));
             out.push(FieldEntry {
                 key,
                 text_label,
@@ -401,7 +403,7 @@ fn build_run(ctx: &RenderContext<'_>, r: &RunConfig) -> Vec<FieldEntry> {
     out
 }
 
-type RunPush<'a> = dyn FnMut(&'static str, &'static str, JsonValue, String, bool) + 'a;
+type RunPush<'ctx> = dyn FnMut(&'static str, &'static str, JsonValue, String, bool) + 'ctx;
 
 /// Certificate subject fields, in render order.
 fn run_push_identifiers(push: &mut RunPush<'_>, r: &RunConfig) {
@@ -420,8 +422,8 @@ fn run_push_identifiers(push: &mut RunPush<'_>, r: &RunConfig) {
     push(
         "contact",
         "  contact            = ",
-        jopt_str(&r.contact),
-        opt_str(&r.contact),
+        jopt_str(r.contact.as_deref()),
+        opt_str(r.contact.as_deref()),
         r.contact.is_some(),
     );
     let challenge_type = r
@@ -450,15 +452,15 @@ fn run_push_challenge_settings(push: &mut RunPush<'_>, r: &RunConfig) {
     push(
         "challenge_dir",
         "  challenge_dir      = ",
-        jopt_path(&r.challenge_dir),
-        opt_path(&r.challenge_dir),
+        jopt_path(r.challenge_dir.as_deref()),
+        opt_path(r.challenge_dir.as_deref()),
         r.challenge_dir.is_some(),
     );
     push(
         "dns_hook",
         "  dns_hook           = ",
-        jopt_path(&r.dns_hook),
-        opt_path(&r.dns_hook),
+        jopt_path(r.dns_hook.as_deref()),
+        opt_path(r.dns_hook.as_deref()),
         r.dns_hook.is_some(),
     );
     push(
@@ -527,37 +529,37 @@ fn run_push_io_and_eab(push: &mut RunPush<'_>, ctx: &RenderContext<'_>, r: &RunC
     push(
         "key_password_file",
         "  key_password_file  = ",
-        jopt_path(&r.key_password_file),
-        opt_path(&r.key_password_file),
+        jopt_path(r.key_password_file.as_deref()),
+        opt_path(r.key_password_file.as_deref()),
         r.key_password_file.is_some(),
     );
     push(
         "on_challenge_ready",
         "  on_challenge_ready = ",
-        jopt_path(&r.on_challenge_ready),
-        opt_path(&r.on_challenge_ready),
+        jopt_path(r.on_challenge_ready.as_deref()),
+        opt_path(r.on_challenge_ready.as_deref()),
         r.on_challenge_ready.is_some(),
     );
     push(
         "on_cert_issued",
         "  on_cert_issued     = ",
-        jopt_path(&r.on_cert_issued),
-        opt_path(&r.on_cert_issued),
+        jopt_path(r.on_cert_issued.as_deref()),
+        opt_path(r.on_cert_issued.as_deref()),
         r.on_cert_issued.is_some(),
     );
     push(
         "eab_kid",
         "  eab_kid            = ",
-        jopt_str(&r.eab_kid),
-        opt_str(&r.eab_kid),
+        jopt_str(r.eab_kid.as_deref()),
+        opt_str(r.eab_kid.as_deref()),
         r.eab_kid.is_some(),
     );
     push(
         "eab_hmac_key",
         "  eab_hmac_key       = ",
-        ctx.redact_secret(&r.eab_hmac_key)
+        ctx.redact_secret(r.eab_hmac_key.as_ref())
             .map_or(JsonValue::Null, JsonValue::String),
-        ctx.opt_secret_string(&r.eab_hmac_key),
+        ctx.opt_secret_string(r.eab_hmac_key.as_ref()),
         r.eab_hmac_key.is_some(),
     );
 }
@@ -595,8 +597,8 @@ fn run_push_misc(push: &mut RunPush<'_>, r: &RunConfig) {
     push(
         "persist_policy",
         "  persist_policy     = ",
-        jopt_str(&r.persist_policy),
-        opt_str(&r.persist_policy),
+        jopt_str(r.persist_policy.as_deref()),
+        opt_str(r.persist_policy.as_deref()),
         r.persist_policy.is_some(),
     );
     push(
@@ -621,8 +623,8 @@ fn run_push_misc(push: &mut RunPush<'_>, r: &RunConfig) {
     push(
         "profile",
         "  profile            = ",
-        jopt_str(&r.profile),
-        opt_str(&r.profile),
+        jopt_str(r.profile.as_deref()),
+        opt_str(r.profile.as_deref()),
         r.profile.is_some(),
     );
 }
@@ -653,7 +655,7 @@ fn build_account(ctx: &RenderContext<'_>, a: &AccountConfig) -> Vec<FieldEntry> 
                     json_value: JsonValue,
                     text_value: String,
                     has_cfg: bool| {
-        let src = ctx.verbose.then(|| ctx.cfg_source(has_cfg));
+        let src = ctx.verbose.then(|| RenderContext::cfg_source(has_cfg));
         out.push(FieldEntry {
             key,
             text_label,
@@ -676,16 +678,16 @@ fn build_account(ctx: &RenderContext<'_>, a: &AccountConfig) -> Vec<FieldEntry> 
     push(
         "eab_kid",
         "  eab_kid      = ",
-        jopt_str(&a.eab_kid),
-        opt_str(&a.eab_kid),
+        jopt_str(a.eab_kid.as_deref()),
+        opt_str(a.eab_kid.as_deref()),
         a.eab_kid.is_some(),
     );
     push(
         "eab_hmac_key",
         "  eab_hmac_key = ",
-        ctx.redact_secret(&a.eab_hmac_key)
+        ctx.redact_secret(a.eab_hmac_key.as_ref())
             .map_or(JsonValue::Null, JsonValue::String),
-        ctx.opt_secret_string(&a.eab_hmac_key),
+        ctx.opt_secret_string(a.eab_hmac_key.as_ref()),
         a.eab_hmac_key.is_some(),
     );
 
@@ -733,7 +735,7 @@ fn render_json(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
 
 // ─── Text renderer ────────────────────────────────────────────────────────────
 
-fn render_text(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
+fn render_text(ctx: &RenderContext<'_>, ir: &Ir) {
     outln!("# Effective configuration");
     if ctx.config_mode {
         outln!("# Mode: config file (env vars ignored except secrets)");
@@ -767,6 +769,8 @@ fn render_text(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
         outln!();
         outln!("[run]");
         outln!("  (no config file loaded - all values from defaults)");
+    } else {
+        // The file has no `[run]` section.
     }
 
     if let Some(account) = &ir.account {
@@ -774,12 +778,15 @@ fn render_text(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
         outln!("[account]");
         emit_section(account);
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::panic)]
+    #![expect(
+        clippy::expect_used,
+        clippy::panic,
+        reason = "a test fails by panicking"
+    )]
 
     use crate::cli::Commands;
     use clap::FromArgMatches as _;
@@ -841,8 +848,8 @@ mod tests {
     /// `run` and `show-config` must agree on the default certificate key.
     #[test]
     fn default_cert_key_is_p384() {
-        let (_, cli) = parse_cli(&["acme-client-rs", "run", "example.com"]);
-        let Commands::Run(args) = &cli.command else {
+        let (_, run_cli) = parse_cli(&["acme-client-rs", "run", "example.com"]);
+        let Commands::Run(args) = &run_cli.command else {
             panic!("not a `run` command");
         };
         assert_eq!(args.cert_key_algorithm.to_string(), "ec-p384");

@@ -99,17 +99,17 @@ const _: fn() = || {
 /// Exactly one of `jwk` (pre-account requests such as `newAccount`) or
 /// `kid` (all requests after account creation) must be present; the enum
 /// makes the both-set / neither-set states unrepresentable.
-enum HeaderAuth<'a> {
+enum HeaderAuth<'req> {
     Jwk(serde_json::Value),
-    Kid(&'a str),
+    Kid(&'req str),
 }
 
 /// JWS Protected Header (RFC 8555 §6.2).
-struct ProtectedHeader<'a> {
-    alg: &'a str,
-    auth: HeaderAuth<'a>,
-    nonce: &'a str,
-    url: &'a str,
+struct ProtectedHeader<'req> {
+    alg: &'req str,
+    auth: HeaderAuth<'req>,
+    nonce: &'req str,
+    url: &'req str,
 }
 
 impl Serialize for ProtectedHeader<'_> {
@@ -189,7 +189,7 @@ impl AccountKey {
         let is_encrypted = parsed.tag() == "ENCRYPTED PRIVATE KEY";
 
         if is_encrypted {
-            let password = password.ok_or_else(|| {
+            let secret = password.ok_or_else(|| {
                 anyhow::anyhow!(
                     "account key is encrypted PKCS#8 but no password supplied; \
                      pass --account-key-password or --account-key-password-file"
@@ -197,9 +197,9 @@ impl AccountKey {
             })?;
             let enc = pkcs8::EncryptedPrivateKeyInfoRef::try_from(parsed.contents())
                 .map_err(|e| anyhow::anyhow!("failed to parse encrypted PKCS#8: {e}"))?;
-            let decrypted = enc
-                .decrypt(password.as_bytes())
-                .map_err(|_| anyhow::anyhow!("failed to decrypt account key (wrong password?)"))?;
+            let decrypted = enc.decrypt(secret.as_bytes()).map_err(|_reason| {
+                anyhow::anyhow!("failed to decrypt account key (wrong password?)")
+            })?;
             return Self::from_pkcs8_der_unencrypted(decrypted.as_bytes());
         }
 
@@ -590,7 +590,12 @@ impl AccountKey {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
+#[expect(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "a test fails by panicking"
+)]
 mod tests {
     use super::*;
     use hmac::{Hmac, KeyInit as _, Mac as _};

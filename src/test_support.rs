@@ -34,12 +34,12 @@ fn build_response(route: &Route, nonce: &str) -> Vec<u8> {
     let mut headers = String::new();
     headers.push_str(route.status_line);
     headers.push_str("\r\n");
-    let _ = writeln!(headers, "Replay-Nonce: {nonce}\r");
+    writeln!(headers, "Replay-Nonce: {nonce}\r").unwrap_or_default();
     headers.push_str("connection: close\r\n");
     for (k, v) in &route.extra_headers {
-        let _ = writeln!(headers, "{k}: {v}\r");
+        writeln!(headers, "{k}: {v}\r").unwrap_or_default();
     }
-    let _ = writeln!(headers, "content-length: {}\r", route.body.len());
+    writeln!(headers, "content-length: {}\r", route.body.len()).unwrap_or_default();
     headers.push_str("\r\n");
     let mut out = headers.into_bytes();
     out.extend_from_slice(&route.body);
@@ -59,7 +59,7 @@ pub(crate) fn spawn_mock(
 ) -> Arc<Mutex<Vec<CapturedRequest>>> {
     let captured: Arc<Mutex<Vec<CapturedRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_clone = Arc::clone(&captured);
-    let routes = Arc::new(routes);
+    let shared_routes = Arc::new(routes);
     let nonce_counter = Arc::new(Mutex::new(0_u64));
 
     drop(tokio::spawn(async move {
@@ -67,14 +67,15 @@ pub(crate) fn spawn_mock(
             let Ok((socket, _)) = listener.accept().await else {
                 return;
             };
-            let captured = Arc::clone(&captured_clone);
-            let routes = Arc::clone(&routes);
-            let nonce_counter = Arc::clone(&nonce_counter);
+            let task_captured = Arc::clone(&captured_clone);
+            let task_routes = Arc::clone(&shared_routes);
+            let task_counter = Arc::clone(&nonce_counter);
             drop(tokio::spawn(async move {
                 // Fire-and-forget: any I/O failure simply drops the
                 // connection. The test will fail loudly via missing
                 // captured requests if the mock can't talk.
-                let _unused = handle_connection(socket, &captured, &routes, &nonce_counter).await;
+                let _unused =
+                    handle_connection(socket, &task_captured, &task_routes, &task_counter).await;
             }));
         }
     }));
@@ -103,7 +104,7 @@ async fn handle_connection(
         }
         buf.extend_from_slice(chunk.get(..n).ok_or_else(|| anyhow!("range"))?);
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
+            break pos.saturating_add(4);
         }
         if buf.len() > 64 * 1024 {
             bail!("headers too large");
@@ -145,7 +146,7 @@ async fn handle_connection(
         .iter()
         .find(|r| r.method.eq_ignore_ascii_case(&method) && path.starts_with(r.path_prefix));
     let earlier_hits = {
-        let mut lock = captured.lock().map_err(|_| anyhow!("poisoned"))?;
+        let mut lock = captured.lock().map_err(|_guard| anyhow!("poisoned"))?;
         let earlier_hits = first_match.map_or(0, |r| {
             lock.iter()
                 .filter(|c| {
@@ -166,12 +167,15 @@ async fn handle_connection(
             first_match.is_some_and(|f| r.method == f.method && r.path_prefix == f.path_prefix)
         })
         .collect();
-    let route = sequence.get(earlier_hits).or(sequence.last()).copied();
+    let route = sequence
+        .get(earlier_hits)
+        .or_else(|| sequence.last())
+        .copied();
     let response = match route {
         Some(r) => {
             let counter_value = {
-                let mut ctr = nonce_counter.lock().map_err(|_| anyhow!("poisoned"))?;
-                *ctr += 1;
+                let mut ctr = nonce_counter.lock().map_err(|_guard| anyhow!("poisoned"))?;
+                *ctr = ctr.saturating_add(1);
                 *ctr
             };
             let nonce = format!("nonce-{counter_value:08}");
@@ -189,5 +193,8 @@ async fn handle_connection(
 pub(crate) fn collect_captured(
     captured: &Mutex<Vec<CapturedRequest>>,
 ) -> Result<Vec<CapturedRequest>> {
-    Ok(captured.lock().map_err(|_| anyhow!("poisoned"))?.clone())
+    Ok(captured
+        .lock()
+        .map_err(|_guard| anyhow!("poisoned"))?
+        .clone())
 }

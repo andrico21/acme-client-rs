@@ -107,14 +107,11 @@ pub(super) fn parse_eab(
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     match (kid, hmac_key_b64) {
-        (Some(kid), Some(key_b64)) => {
+        (Some(id), Some(key_b64)) => {
             let key_bytes = URL_SAFE_NO_PAD
                 .decode(key_b64)
                 .context("--eab-hmac-key is not valid base64url")?;
-            Ok(Some((
-                kid.to_owned(),
-                secrecy::SecretSlice::from(key_bytes),
-            )))
+            Ok(Some((id.to_owned(), secrecy::SecretSlice::from(key_bytes))))
         }
         (None, None) => Ok(None),
         _ => anyhow::bail!("--eab-kid and --eab-hmac-key must both be provided"),

@@ -86,7 +86,7 @@ pub(crate) async fn cmd_serve_http01(
 
 // cancel-safe: prints DNS-01 setup instructions; pure compute + stdout.
 pub(crate) async fn cmd_show_dns01(cli: &Cli, domain: &str, token: &ChallengeToken) -> Result<()> {
-    let domain = DnsName::parse(domain).context("invalid --domain for show-dns-01")?;
+    let dns = DnsName::parse(domain).context("invalid --domain for show-dns-01")?;
     let pw = resolve_account_key_password(
         cli.account_key_password
             .as_ref()
@@ -99,14 +99,14 @@ pub(crate) async fn cmd_show_dns01(cli: &Cli, domain: &str, token: &ChallengeTok
         pw.as_ref().map(secrecy::ExposeSecret::expose_secret),
     )
     .await?;
-    let name = dns01::record_name(&domain)?;
+    let name = dns01::record_name(&dns)?;
     let value = dns01::txt_record_value(token, &key)?;
     super::emit_result(
         cli,
         || {
             serde_json::json!({
                 "command": "show-dns-01",
-                "domain": domain,
+                "domain": dns,
                 "record_name": name,
                 "record_type": "TXT",
                 "record_value": value,
@@ -136,7 +136,7 @@ pub(crate) async fn cmd_show_dns_persist01(
 ) -> Result<()> {
     use crate::cli::OutputFormat;
 
-    let domain = DnsName::parse(domain).context("invalid --domain for show-dns-persist-01")?;
+    let dns = DnsName::parse(domain).context("invalid --domain for show-dns-persist-01")?;
     let _issuer_check = client::validate_issuer_domain_name(issuer_domain_name)
         .context("invalid --issuer-domain-name for show-dns-persist-01")?;
     if let Some(p) = persist_policy {
@@ -158,7 +158,7 @@ pub(crate) async fn cmd_show_dns_persist01(
         .context("account URL not known")?
         .to_owned();
 
-    let name = dns_persist01::record_name(&domain)?;
+    let name = dns_persist01::record_name(&dns)?;
     let value = dns_persist01::txt_record_value(
         issuer_domain_name,
         &account_uri,
@@ -172,7 +172,7 @@ pub(crate) async fn cmd_show_dns_persist01(
                 "{}",
                 serde_json::json!({
                     "command": "show-dns-persist-01",
-                    "domain": domain,
+                    "domain": dns,
                     "record_name": name,
                     "record_type": "TXT",
                     "record_value": value,
@@ -185,7 +185,7 @@ pub(crate) async fn cmd_show_dns_persist01(
         } else {
             let issuer_names = vec![issuer_domain_name.to_owned()];
             dns_persist01::print_instructions(
-                &domain,
+                &dns,
                 &issuer_names,
                 &account_uri,
                 persist_policy,
@@ -203,8 +203,8 @@ pub(crate) async fn cmd_pre_authorize(
     challenge_type: &str,
     agree_tos: bool,
 ) -> Result<()> {
-    let challenge_type = ChallengeType::parse_strict(challenge_type)?;
-    check_wildcard_compatible(&[domain], &challenge_type)?;
+    let wanted = ChallengeType::parse_strict(challenge_type)?;
+    check_wildcard_compatible(&[domain], &wanted)?;
     let identifier = Identifier::from_str_auto(domain)?;
 
     let mut client = build_client(cli).await?;
@@ -225,7 +225,7 @@ pub(crate) async fn cmd_pre_authorize(
     let key_auths: Vec<(String, String)> = authz
         .challenges
         .iter()
-        .filter(|ch| ch.challenge_type == challenge_type)
+        .filter(|ch| ch.challenge_type == wanted)
         .filter_map(|ch| ch.token.as_ref().map(|t| (t.to_string(), t.clone())))
         .map(|(s, t)| challenge::key_authorization(&t, client.account_key()).map(|ka| (s, ka)))
         .collect::<Result<_>>()?;
@@ -256,11 +256,11 @@ pub(crate) async fn cmd_pre_authorize(
             );
             outln!("Status:      {}", authz.status);
             for ch in &authz.challenges {
-                if ch.challenge_type == challenge_type {
+                if ch.challenge_type == wanted {
                     outln!("Challenge ({}):", ch.challenge_type);
                     outln!("  URL:   {}", ch.url);
                     outln!("  Status: {}", ch.status);
-                    if let Some(ref t) = ch.token {
+                    if let Some(t) = &ch.token {
                         outln!("  Token: {t}");
                         if let Some((_, key_auth)) =
                             key_auths.iter().find(|(tok, _)| tok == t.as_str())

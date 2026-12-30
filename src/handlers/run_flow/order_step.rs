@@ -28,7 +28,7 @@ pub(super) async fn place(
 
     let profile_owned = ctx.profile.map(String::from);
     // Validate profile against advertised list (draft-ietf-acme-profiles-01 §4)
-    if let Some(ref p) = profile_owned
+    if let Some(p) = &profile_owned
         && let Some(available) = client.available_profiles()
         && !available.contains_key(p)
     {
@@ -49,8 +49,8 @@ pub(super) async fn place(
         let placed = client
             .new_order_replacing(ids.clone(), cert_id, profile_owned.clone())
             .await?;
-        if let Some(placed) = placed {
-            placed
+        if let Some(created) = placed {
+            created
         } else {
             // An earlier run got a replacement but could not save it. Without
             // this, every --ari run fails until the old certificate expires.
@@ -66,7 +66,7 @@ pub(super) async fn place(
 
     if !ctx.json && !ctx.silent {
         outln!("Order URL:  {order_url}");
-        if let Some(ref p) = order.profile {
+        if let Some(p) = &order.profile {
             outln!("Profile:    {}", sanitize::untrusted_inline(p));
         }
         outln!("Order status: {}", order.status);

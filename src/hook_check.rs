@@ -68,6 +68,10 @@ use std::path::Path;
 /// Outcome of validating a hook path. Callers decide how to act (fail vs warn).
 pub(crate) enum HookCheck {
     Ok,
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "only the Unix check can find violations")
+    )]
     Violations(Vec<String>),
 }
 
@@ -75,6 +79,13 @@ pub(crate) enum HookCheck {
 ///
 /// On non-Unix targets, returns [`HookCheck::Ok`] after emitting a one-shot
 /// stderr advisory.
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "only the Unix version does real work"
+    )
+)]
 pub(crate) fn check_hook_path(path: &Path) -> Result<HookCheck> {
     #[cfg(unix)]
     {
@@ -83,7 +94,7 @@ pub(crate) fn check_hook_path(path: &Path) -> Result<HookCheck> {
     #[cfg(not(unix))]
     {
         windows_advisory_once();
-        let _ = path;
+        let _: &Path = path;
         Ok(HookCheck::Ok)
     }
 }
@@ -287,8 +298,9 @@ pub(crate) fn validate_all_hooks(
     );
 }
 
-#[cfg(all(test, unix))]
-#[allow(clippy::panic)]
+#[cfg(test)]
+#[cfg(unix)]
+#[expect(clippy::panic, reason = "a test fails by panicking")]
 mod tests {
     use super::*;
     use std::fs::{File, Permissions, set_permissions};
@@ -381,12 +393,12 @@ mod tests {
         let tmp = tempdir()?;
 
         let real_dir = tmp.path().join("real");
-        fs::create_dir(&real_dir)?;
+        fs::create_dir_all(&real_dir)?;
         let real_hook = real_dir.join("hook.sh");
         write_hook(&real_hook, 0o755)?;
 
         let link_dir = tmp.path().join("link");
-        fs::create_dir(&link_dir)?;
+        fs::create_dir_all(&link_dir)?;
         set_permissions(&link_dir, Permissions::from_mode(0o755))?;
         let link_hook = link_dir.join("hook.sh");
         symlink(&real_hook, &link_hook)?;
@@ -431,13 +443,13 @@ mod tests {
         let tmp = tempdir()?;
 
         let real_dir = tmp.path().join("real");
-        fs::create_dir(&real_dir)?;
+        fs::create_dir_all(&real_dir)?;
         set_permissions(&real_dir, Permissions::from_mode(0o755))?;
         let real_hook = real_dir.join("hook.sh");
         write_hook(&real_hook, 0o755)?;
 
         let link_dir = tmp.path().join("link");
-        fs::create_dir(&link_dir)?;
+        fs::create_dir_all(&link_dir)?;
         let link_hook = link_dir.join("hook.sh");
         symlink(&real_hook, &link_hook)?;
 
@@ -467,9 +479,16 @@ mod tests {
     // filesystem (no root needed).
     #[test]
     fn ancestor_faults_predicate_covers_each_boundary() {
+        /// The usual ID of the `nobody` user.
+        const NOBODY: u32 = 0xfffe;
+
         let euid = geteuid();
         let root = Uid::from_raw(0);
-        let foreign = Uid::from_raw(if euid.as_raw() == 65534 { 65533 } else { 65534 });
+        let foreign = Uid::from_raw(if euid.as_raw() == NOBODY {
+            0xfffd
+        } else {
+            NOBODY
+        });
         let safe_mode: mode_t = 0o755;
         let world_writable_non_sticky: mode_t = 0o777;
         let world_writable_sticky: mode_t = 0o1777;

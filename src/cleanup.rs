@@ -203,8 +203,8 @@ fn run_hook_bounded(cmd: &mut Command, timeout: Duration) {
             Ok(None) => {
                 if started.elapsed() >= timeout {
                     tracing::warn!("cleanup hook exceeded timeout {timeout:?}; killing child");
-                    let _unused = child.kill();
-                    let _unused = child.wait();
+                    drop(child.kill());
+                    drop(child.wait());
                     return;
                 }
                 thread::sleep(Duration::from_millis(100));
@@ -219,7 +219,11 @@ fn run_hook_bounded(cmd: &mut Command, timeout: Duration) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::panic)]
+    #![expect(
+        clippy::expect_used,
+        clippy::panic,
+        reason = "a test fails by panicking"
+    )]
 
     use super::*;
     use core::panic::AssertUnwindSafe;

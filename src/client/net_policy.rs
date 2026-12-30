@@ -84,13 +84,12 @@ const fn is_private_or_special_ipv6(ip: Ipv6Addr) -> bool {
     false
 }
 
-const fn embedded_ipv4(s: [u16; 8]) -> Ipv4Addr {
-    Ipv4Addr::new(
-        (s[6] >> 8) as u8,
-        (s[6] & 0xff) as u8,
-        (s[7] >> 8) as u8,
-        (s[7] & 0xff) as u8,
-    )
+/// The IPv4 address in the last two groups of an IPv6 address.
+const fn embedded_ipv4(segments: [u16; 8]) -> Ipv4Addr {
+    let [_, _, _, _, _, _, high, low] = segments;
+    let [first, second] = high.to_be_bytes();
+    let [third, fourth] = low.to_be_bytes();
+    Ipv4Addr::new(first, second, third, fourth)
 }
 
 /// TLS policy for ACME URL validation. Distinct enum (not `bool`) so it cannot
@@ -214,18 +213,18 @@ mod tests {
         assert_eq!(tls, TlsPolicy::AllowHttpLoopback);
         assert_eq!(net, NetworkPolicy::AllowPrivate);
 
-        let (tls, net) = policies_from_cli_flags(NetFlags {
+        let (default_tls, default_net) = policies_from_cli_flags(NetFlags {
             insecure: false,
             allow_private_network: false,
         });
-        assert_eq!(tls, TlsPolicy::RequireHttps);
-        assert_eq!(net, NetworkPolicy::PublicOnly);
+        assert_eq!(default_tls, TlsPolicy::RequireHttps);
+        assert_eq!(default_net, NetworkPolicy::PublicOnly);
 
-        let (tls, net) = policies_from_cli_flags(NetFlags {
+        let (opt_in_tls, opt_in_net) = policies_from_cli_flags(NetFlags {
             insecure: false,
             allow_private_network: true,
         });
-        assert_eq!(tls, TlsPolicy::RequireHttps);
-        assert_eq!(net, NetworkPolicy::AllowPrivate);
+        assert_eq!(opt_in_tls, TlsPolicy::RequireHttps);
+        assert_eq!(opt_in_net, NetworkPolicy::AllowPrivate);
     }
 }

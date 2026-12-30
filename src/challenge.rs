@@ -349,8 +349,8 @@ pub(crate) mod http01 {
         auth: String,
         path: String,
     ) -> Result<()> {
-        let auth: Arc<str> = Arc::from(auth);
-        let path: Arc<str> = Arc::from(path);
+        let shared_auth: Arc<str> = Arc::from(auth);
+        let shared_path: Arc<str> = Arc::from(path);
         // Cap concurrent in-flight connections to bound FD/task usage during
         // the validation window. 256 is far above the 3-5 parallel probes a
         // CA's multi-perspective validation actually performs.
@@ -358,15 +358,15 @@ pub(crate) mod http01 {
         loop {
             let (stream, addr) = listener.accept().await?;
             tracing::debug!("HTTP-01: connection from {addr}");
-            let auth = Arc::clone(&auth);
-            let path = Arc::clone(&path);
+            let task_auth = Arc::clone(&shared_auth);
+            let task_path = Arc::clone(&shared_path);
             let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
                 tracing::debug!("HTTP-01: dropping {addr}, connection cap reached");
                 drop(stream);
                 continue;
             };
             drop(tokio::spawn(async move {
-                serve_one_connection(stream, addr, &auth, &path).await;
+                serve_one_connection(stream, addr, &task_auth, &task_path).await;
                 drop(permit);
             }));
         }
@@ -477,9 +477,9 @@ pub(crate) mod dns_persist01 {
         let issuer = client::validate_issuer_domain_name(issuer_domain_name)?;
         let uri = client::validate_account_uri(account_uri)?;
         let mut value = format!("{issuer}; accounturi={uri}");
-        if let Some(p) = policy {
-            let p = client::validate_caa_parameter_value(p)?;
-            write!(&mut value, "; policy={p}")?;
+        if let Some(raw) = policy {
+            let valid = client::validate_caa_parameter_value(raw)?;
+            write!(&mut value, "; policy={valid}")?;
         }
         if let Some(ts) = persist_until {
             write!(&mut value, "; persistUntil={ts}")?;
@@ -566,15 +566,14 @@ pub(crate) mod tlsalpn01 {
         token: &ChallengeToken,
         account_key: &AccountKey,
     ) -> anyhow::Result<()> {
+        use core::fmt::Write as _;
+
         let value = acme_identifier_value(token, account_key)?;
-        let hex: String =
-            value
-                .iter()
-                .fold(String::with_capacity(value.len() * 2), |mut acc, b| {
-                    use core::fmt::Write as _;
-                    let _ = write!(&mut acc, "{b:02x}");
-                    acc
-                });
+        let mut hex = String::with_capacity(value.len().saturating_mul(2));
+        for byte in &value {
+            // Writing to a `String` cannot fail.
+            write!(hex, "{byte:02x}").unwrap_or_default();
+        }
         let alpn = String::from_utf8_lossy(ACME_TLS_ALPN_PROTOCOL);
         let oid = ACME_IDENTIFIER_OID
             .iter()
@@ -596,7 +595,7 @@ pub(crate) mod tlsalpn01 {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)]
+    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
     use crate::types::DnsName;
     use core::time::Duration;
@@ -672,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn dns_persist01_txt_value_rejects_issuer_injection() -> anyhow::Result<()> {
+    fn dns_persist01_txt_value_rejects_issuer_injection() {
         let err = super::dns_persist01::txt_record_value(
             "evil.com; rogue=x",
             "https://acme.example/acct/1",
@@ -680,11 +679,10 @@ mod tests {
             None,
         );
         assert!(err.is_err(), "must fail");
-        Ok(())
     }
 
     #[test]
-    fn dns_persist01_txt_value_rejects_uri_injection() -> anyhow::Result<()> {
+    fn dns_persist01_txt_value_rejects_uri_injection() {
         let err = super::dns_persist01::txt_record_value(
             "letsencrypt.org",
             "https://acme.example/acct/1;rogue",
@@ -692,11 +690,10 @@ mod tests {
             None,
         );
         assert!(err.is_err(), "must fail");
-        Ok(())
     }
 
     #[test]
-    fn dns_persist01_txt_value_rejects_policy_injection() -> anyhow::Result<()> {
+    fn dns_persist01_txt_value_rejects_policy_injection() {
         let err = super::dns_persist01::txt_record_value(
             "letsencrypt.org",
             "https://acme.example/acct/1",
@@ -704,7 +701,6 @@ mod tests {
             None,
         );
         assert!(err.is_err(), "must fail");
-        Ok(())
     }
 
     #[test]
@@ -740,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn i4_tlsalpn_constants_render_the_documented_values() -> anyhow::Result<()> {
+    fn i4_tlsalpn_constants_render_the_documented_values() {
         use super::tlsalpn01::{ACME_IDENTIFIER_OID, ACME_TLS_ALPN_PROTOCOL};
 
         assert_eq!(
@@ -754,7 +750,6 @@ mod tests {
             .collect::<Vec<_>>()
             .join(".");
         assert_eq!(oid, "1.3.6.1.5.5.7.1.31", "acmeIdentifier extension OID");
-        Ok(())
     }
 
     async fn http01_roundtrip(request: &str) -> anyhow::Result<String> {

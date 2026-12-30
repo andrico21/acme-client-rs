@@ -126,7 +126,11 @@ pub(crate) fn encrypt_private_key(key_pem: &str, password: &str) -> Result<Strin
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    #![expect(
+        clippy::expect_used,
+        clippy::unwrap_used,
+        reason = "a test fails by panicking"
+    )]
 
     use super::*;
 
@@ -169,9 +173,10 @@ mod tests {
     fn csr_names(domains: &[&str]) -> Result<(Vec<String>, usize)> {
         use x509_parser::prelude::*;
 
-        let domains: Vec<String> = domains.iter().map(|d| (*d).to_owned()).collect();
-        let (der, _) = generate_csr(&domains, CertKeyAlgorithm::EcP384)?;
-        let (_, csr) = X509CertificationRequest::from_der(&der).expect("parse CSR DER");
+        let owned: Vec<String> = domains.iter().map(|d| (*d).to_owned()).collect();
+        let (der, _) = generate_csr(&owned, CertKeyAlgorithm::EcP384)?;
+        let (_, csr) = X509CertificationRequest::from_der(&der)
+            .map_err(|e| anyhow::anyhow!("parse CSR: {e}"))?;
         let common_names = csr
             .certification_request_info
             .subject
@@ -254,7 +259,8 @@ mod tests {
             (CertKeyAlgorithm::Ed25519, "1.3.101.112", None),
         ] {
             let (der, _) = generate_csr(&["example.com".to_owned()], alg)?;
-            let (_, csr) = X509CertificationRequest::from_der(&der).expect("parse CSR DER");
+            let (_, csr) = X509CertificationRequest::from_der(&der)
+                .map_err(|e| anyhow::anyhow!("parse CSR: {e}"))?;
             let key_alg = &csr.certification_request_info.subject_pki.algorithm;
             let curve = key_alg
                 .parameters

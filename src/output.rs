@@ -17,8 +17,6 @@
 //!
 //! Use `tracing::{warn, error}` for stderr — this module is stdout-only.
 
-#![allow(clippy::print_stdout)]
-
 use core::fmt::Arguments;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::io;

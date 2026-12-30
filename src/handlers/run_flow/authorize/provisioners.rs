@@ -54,7 +54,7 @@ pub(super) struct ProvisionResult {
 // HTTP-01 file cleanup is registered before the file is written, so a
 // cancellation in that window cannot leak a token file.
 pub(super) async fn provision_http01(
-    ctx: &mut RunContext<'_>,
+    ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     authz: &Authorization,
     token: &ChallengeToken,
@@ -117,7 +117,7 @@ pub(super) async fn provision_http01(
     task::yield_now().await;
 
     let ch_resp = client.respond_to_challenge(challenge_url).await?;
-    if let Some(ref err) = ch_resp.error {
+    if let Some(err) = &ch_resp.error {
         // Some CAs (e.g. step-ca) validate synchronously during the
         // challenge POST and may return an error on a still-pending
         // challenge. Per RFC 8555 §7.5.1 this is just a failed
@@ -136,7 +136,7 @@ pub(super) async fn provision_http01(
 // and signal CA. Drop between hook success and respond_to_challenge leaves
 // the TXT record published with no cleanup. Caller must run to completion.
 pub(super) async fn provision_dns01(
-    ctx: &mut RunContext<'_>,
+    ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     authz: &Authorization,
     token: &ChallengeToken,
@@ -168,6 +168,8 @@ pub(super) async fn provision_dns01(
         // Interactive: wait for Enter
         outln!("Press Enter once the record has propagated...");
         wait_for_enter().await?;
+    } else {
+        // Silent mode: nobody is there to press Enter.
     }
 
     if let Some(script) = ctx.on_challenge_ready {
@@ -194,7 +196,7 @@ pub(super) async fn provision_dns01(
 // NOT cancel-safe: identical contract to provision_dns01 — external DNS
 // hook + CA signal. dns-persist-01 record is intentionally long-lived.
 pub(super) async fn provision_dns_persist01(
-    ctx: &mut RunContext<'_>,
+    ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     authz: &Authorization,
     ch: &Challenge,
@@ -248,6 +250,8 @@ pub(super) async fn provision_dns_persist01(
     } else if !ctx.silent {
         outln!("Press Enter once the record has propagated...");
         wait_for_enter().await?;
+    } else {
+        // Silent mode: nobody is there to press Enter.
     }
 
     if let Some(script) = ctx.on_challenge_ready {
@@ -271,7 +275,7 @@ pub(super) async fn provision_dns_persist01(
 // NOT cancel-safe: invokes on_challenge_ready hook (remote side effect)
 // then signals CA. User must keep TLS-ALPN server alive externally.
 pub(super) async fn provision_tlsalpn01(
-    ctx: &mut RunContext<'_>,
+    ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     authz: &Authorization,
     token: &ChallengeToken,

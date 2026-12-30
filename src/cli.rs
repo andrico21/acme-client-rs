@@ -82,6 +82,10 @@ Examples:
   export ACME_ACCOUNT_KEY_FILE=/etc/acme/account.key
   acme-client-rs run --contact you@example.com your.domain.com"
 )]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one command-line switch"
+)]
 pub(crate) struct Cli {
     /// Path to a TOML config file.
     #[arg(long, global = true, env = "ACME_CONFIG")]
@@ -616,6 +620,10 @@ Examples:
 /// vars, conflicts, requires) are preserved verbatim from the original
 /// inline-variant form — clap derive behaviour is unchanged.
 #[derive(Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one command-line switch"
+)]
 pub(crate) struct RunArgs {
     /// Domain names (can also be set in the config file as `run.domains`).
     pub(crate) domains: Vec<String>,
@@ -723,6 +731,10 @@ pub(crate) struct RunArgs {
 
 /// clap value parser that wraps a password argument in [`secrecy::SecretString`]
 /// so it is zeroized on drop and cannot be accidentally logged in full.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "clap value parsers return a `Result`"
+)]
 fn parse_secret_string(raw: &str) -> Result<secrecy::SecretString, Infallible> {
     Ok(secrecy::SecretString::from(raw.to_owned()))
 }
@@ -813,7 +825,11 @@ impl Debug for RunArgs {
 }
 
 #[cfg(test)]
-#[allow(clippy::panic, clippy::expect_used)]
+#[expect(
+    clippy::panic,
+    clippy::expect_used,
+    reason = "a test fails by panicking"
+)]
 mod tests {
     use super::*;
     use crate::defaults::global;

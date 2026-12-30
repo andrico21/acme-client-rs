@@ -207,7 +207,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_non_http_schemes() -> Result<()> {
+    fn rejects_non_http_schemes() {
         for url in [
             "file:///etc/passwd",
             "data:text/plain,x",
@@ -224,11 +224,10 @@ mod tests {
                 "{url} should be rejected"
             );
         }
-        Ok(())
     }
 
     #[test]
-    fn https_public_host_ok() -> Result<()> {
+    fn https_public_host_ok() {
         assert!(
             validate_acme_url(
                 "https://acme-v02.api.letsencrypt.org/directory",
@@ -238,11 +237,10 @@ mod tests {
             .is_ok(),
             "must succeed"
         );
-        Ok(())
     }
 
     #[test]
-    fn http_rejected_without_insecure() -> Result<()> {
+    fn http_rejected_without_insecure() {
         assert!(
             validate_acme_url(
                 "http://localhost:14000/dir",
@@ -251,11 +249,10 @@ mod tests {
             )
             .is_err()
         );
-        Ok(())
     }
 
     #[test]
-    fn http_loopback_ok_with_insecure() -> Result<()> {
+    fn http_loopback_ok_with_insecure() {
         for url in [
             "http://localhost/dir",
             "http://127.0.0.1:14000/dir",
@@ -267,11 +264,10 @@ mod tests {
                 "{url} should pass"
             );
         }
-        Ok(())
     }
 
     #[test]
-    fn http_non_loopback_rejected_even_with_insecure() -> Result<()> {
+    fn http_non_loopback_rejected_even_with_insecure() {
         assert!(
             validate_acme_url(
                 "http://10.0.0.5/dir",
@@ -280,11 +276,10 @@ mod tests {
             )
             .is_err()
         );
-        Ok(())
     }
 
     #[test]
-    fn private_ipv4_literal_rejected_by_default() -> Result<()> {
+    fn private_ipv4_literal_rejected_by_default() {
         for url in [
             "https://10.0.0.5/dir",
             "https://192.168.1.1/dir",
@@ -297,11 +292,10 @@ mod tests {
                 "{url} should be rejected"
             );
         }
-        Ok(())
     }
 
     #[test]
-    fn private_ipv4_literal_allowed_with_opt_in() -> Result<()> {
+    fn private_ipv4_literal_allowed_with_opt_in() {
         assert!(
             validate_acme_url(
                 "https://10.0.0.5/dir",
@@ -311,11 +305,10 @@ mod tests {
             .is_ok(),
             "must succeed"
         );
-        Ok(())
     }
 
     #[test]
-    fn private_ipv6_literal_rejected() -> Result<()> {
+    fn private_ipv6_literal_rejected() {
         for url in [
             "https://[::1]/dir",
             "https://[fc00::1]/dir",
@@ -326,11 +319,10 @@ mod tests {
                 "{url} should be rejected"
             );
         }
-        Ok(())
     }
 
     #[test]
-    fn ipv4_mapped_ipv6_blocked_as_ipv4() -> Result<()> {
+    fn ipv4_mapped_ipv6_blocked_as_ipv4() {
         assert!(
             validate_acme_url(
                 "https://[::ffff:10.0.0.5]/dir",
@@ -348,22 +340,20 @@ mod tests {
             .is_ok(),
             "must succeed"
         );
-        Ok(())
     }
 
     #[test]
-    fn zone_id_urls_are_rejected_at_parse() -> Result<()> {
+    fn zone_id_urls_are_rejected_at_parse() {
         for url in ["https://[fe80::1%25eth0]/dir", "https://[fe80::1%eth0]/dir"] {
             assert!(
                 validate_acme_url(url, TlsPolicy::RequireHttps, NetworkPolicy::PublicOnly).is_err(),
                 "{url} should be rejected at Url::parse"
             );
         }
-        Ok(())
     }
 
     #[test]
-    fn validate_acme_url_rejects_userinfo() -> Result<()> {
+    fn validate_acme_url_rejects_userinfo() {
         for url in [
             "https://attacker@trusted-ca.example/dir",
             "https://user:pass@trusted-ca.example/dir",
@@ -374,11 +364,10 @@ mod tests {
                 "{url} should be rejected"
             );
         }
-        Ok(())
     }
 
     #[test]
-    fn validate_acme_url_enforces_8000_octet_cap() -> Result<()> {
+    fn validate_acme_url_enforces_8000_octet_cap() {
         let host = "https://ca.example/";
         let pad_len = MAX_ACME_URL_LEN - host.len();
         let just_ok = format!("{host}{}", "a".repeat(pad_len));
@@ -396,15 +385,13 @@ mod tests {
             )
             .is_err()
         );
-        Ok(())
     }
 
     #[test]
-    fn validate_issuer_domain_name_accepts_canonical() -> Result<()> {
+    fn validate_issuer_domain_name_accepts_canonical() {
         for d in ["example.com", "letsencrypt.org", "sub.example.co.uk"] {
             assert!(validate_issuer_domain_name(d).is_ok(), "{d}");
         }
-        Ok(())
     }
 
     #[test]
@@ -415,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_issuer_domain_name_rejects_injection_attempts() -> Result<()> {
+    fn validate_issuer_domain_name_rejects_injection_attempts() {
         for d in [
             "evil.com; rogue=x",
             "evil.com;rogue",
@@ -432,11 +419,10 @@ mod tests {
                 "{d:?} must be rejected"
             );
         }
-        Ok(())
     }
 
     #[test]
-    fn validate_issuer_domain_name_enforces_length() -> Result<()> {
+    fn validate_issuer_domain_name_enforces_length() {
         let too_long = format!("{}.example", "a".repeat(250));
         assert!(validate_issuer_domain_name(&too_long).is_err(), "must fail");
         let too_long_label = format!("{}.example", "a".repeat(64));
@@ -444,11 +430,10 @@ mod tests {
             validate_issuer_domain_name(&too_long_label).is_err(),
             "must fail"
         );
-        Ok(())
     }
 
     #[test]
-    fn validate_account_uri_accepts_https_and_http() -> Result<()> {
+    fn validate_account_uri_accepts_https_and_http() {
         assert!(
             validate_account_uri("https://acme.example/acct/123").is_ok(),
             "must succeed"
@@ -457,11 +442,10 @@ mod tests {
             validate_account_uri("http://acme.example/acct/123").is_ok(),
             "must succeed"
         );
-        Ok(())
     }
 
     #[test]
-    fn validate_account_uri_rejects_injection_attempts() -> Result<()> {
+    fn validate_account_uri_rejects_injection_attempts() {
         for u in [
             "https://acme.example/acct;rogue=x",
             "https://acme.example/acct/1\n",
@@ -475,29 +459,26 @@ mod tests {
         ] {
             assert!(validate_account_uri(u).is_err(), "{u:?} must be rejected");
         }
-        Ok(())
     }
 
     #[test]
-    fn validate_account_uri_accepts_percent_encoded_semicolon() -> Result<()> {
+    fn validate_account_uri_accepts_percent_encoded_semicolon() {
         // DNS TXT parsers split on literal `;`, not on `%3B`.
         assert!(
             validate_account_uri("https://acme.example/acct/1%3Bx").is_ok(),
             "must succeed"
         );
-        Ok(())
     }
 
     #[test]
-    fn validate_caa_parameter_value_accepts_canonical() -> Result<()> {
+    fn validate_caa_parameter_value_accepts_canonical() {
         for v in ["wildcard", "non-wildcard", "foo-bar", "v=1"] {
             assert!(validate_caa_parameter_value(v).is_ok(), "{v}");
         }
-        Ok(())
     }
 
     #[test]
-    fn validate_caa_parameter_value_rejects_injection_attempts() -> Result<()> {
+    fn validate_caa_parameter_value_rejects_injection_attempts() {
         for v in [
             "wildcard; rogue=x",
             "wild card",
@@ -511,6 +492,5 @@ mod tests {
                 "{v:?} must be rejected"
             );
         }
-        Ok(())
     }
 }

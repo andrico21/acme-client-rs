@@ -230,15 +230,14 @@ where
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)]
+    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
     use super::*;
     use core::slice;
 
     #[test]
-    fn dns_check_mode_variants_are_distinct() -> Result<()> {
+    fn dns_check_mode_variants_are_distinct() {
         assert_ne!(DnsCheckMode::Authoritative, DnsCheckMode::Cached);
         assert_ne!(DnsCheckMode::Cached, DnsCheckMode::System);
-        Ok(())
     }
 
     #[test]
@@ -247,9 +246,7 @@ mod tests {
         assert!(joined_txt_matches(slice::from_ref(&single), b"short-token"));
         assert!(!joined_txt_matches(&[single], b"short"));
 
-        let long: Vec<u8> = (0_i32..600_i32)
-            .map(|i| b'a' + u8::try_from(i % 26_i32).unwrap_or(0))
-            .collect();
+        let long: Vec<u8> = (b'a'..=b'z').cycle().take(600).collect();
         let split: Vec<Vec<u8>> = long.chunks(255).map(<[u8]>::to_vec).collect();
         assert!(split.len() >= 3, "value should span multiple chunks");
         assert!(

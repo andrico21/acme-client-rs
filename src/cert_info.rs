@@ -1,8 +1,6 @@
 use alloc::collections::BTreeSet;
 use anyhow::{Context as _, Result};
 use core::net::IpAddr;
-use core::net::Ipv4Addr;
-use core::net::Ipv6Addr;
 use std::path::Path;
 use tokio::fs;
 
@@ -18,8 +16,10 @@ pub(crate) async fn cert_days_remaining(path: &Path) -> Result<i64> {
         .map_err(|e| anyhow::anyhow!("failed to parse X.509 certificate: {e}"))?;
     let not_after = cert.validity().not_after.to_datetime();
     let now = time::OffsetDateTime::now_utc();
-    let remaining = not_after - now;
-    Ok(remaining.whole_days())
+    let left = not_after
+        .unix_timestamp()
+        .saturating_sub(now.unix_timestamp());
+    Ok(time::Duration::seconds(left).whole_days())
 }
 
 /// Parse a PEM certificate and return the set of SAN identifiers (DNS names + IPs).
@@ -80,12 +80,10 @@ pub(crate) async fn cert_san_identifiers(path: &Path) -> Result<BTreeSet<String>
 /// Per RFC 5280 §4.2.1.6, SAN iPAddress is exactly 4 octets (IPv4) or 16 octets
 /// (IPv6). Anything else is malformed and ignored.
 fn decode_san_ip(bytes: &[u8]) -> Option<IpAddr> {
-    if let Ok(octets) = <[u8; 4]>::try_from(bytes) {
-        Some(IpAddr::V4(Ipv4Addr::from(octets)))
-    } else if let Ok(octets) = <[u8; 16]>::try_from(bytes) {
-        Some(IpAddr::V6(Ipv6Addr::from(octets)))
-    } else {
-        None
+    match bytes.len() {
+        4 => <[u8; 4]>::try_from(bytes).ok().map(IpAddr::from),
+        16 => <[u8; 16]>::try_from(bytes).ok().map(IpAddr::from),
+        _ => None,
     }
 }
 
@@ -95,11 +93,9 @@ pub(crate) fn normalize_identifier(value: &str) -> String {
     // not used: an unbalanced bracket is not an IP, falls through to the DNS
     // branch, and compares unequal — a malformed SAN must not abort a renewal.
     let candidate = value.strip_circumfix("[", "]").unwrap_or(value);
-    if let Ok(ip) = candidate.parse::<IpAddr>() {
-        ip.to_string()
-    } else {
-        value.to_lowercase()
-    }
+    candidate
+        .parse::<IpAddr>()
+        .map_or_else(|_not_an_ip| value.to_lowercase(), |ip| ip.to_string())
 }
 
 #[cfg(test)]
@@ -128,13 +124,12 @@ mod tests {
     }
 
     #[test]
-    fn decode_san_ip_rejects_other_lengths() -> anyhow::Result<()> {
+    fn decode_san_ip_rejects_other_lengths() {
         assert!(decode_san_ip(&[]).is_none());
         assert!(decode_san_ip(&[1, 2, 3]).is_none());
         assert!(decode_san_ip(&[0; 5]).is_none());
         assert!(decode_san_ip(&[0; 15]).is_none());
         assert!(decode_san_ip(&[0; 17]).is_none());
-        Ok(())
     }
 
     #[test]

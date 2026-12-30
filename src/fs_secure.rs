@@ -52,6 +52,8 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
             "refusing to overwrite symlink {} (remove it manually)",
             path.display()
         );
+    } else {
+        // Nothing is there, or it may be replaced.
     }
 
     let (parent, file_name) = ensure_parent_dir(path)?;
@@ -184,7 +186,7 @@ fn random_suffix() -> String {
     let mut s = String::with_capacity(16);
     for b in bytes {
         use core::fmt::Write as _;
-        let _ = write!(s, "{b:02x}");
+        write!(s, "{b:02x}").unwrap_or_default();
     }
     s
 }
@@ -223,6 +225,13 @@ fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
 /// cannot refuse to read — the user may have intentionally relaxed perms —
 /// but where lax modes likely indicate a misconfiguration. No-op on non-Unix
 /// and silently ignores stat failures (the caller will surface read errors).
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "only the Unix version does real work"
+    )
+)]
 pub(crate) fn warn_if_world_readable(path: &Path, kind: &str) {
     #[cfg(unix)]
     {
@@ -238,7 +247,7 @@ pub(crate) fn warn_if_world_readable(path: &Path, kind: &str) {
     }
     #[cfg(not(unix))]
     {
-        let _ = (path, kind);
+        let _: (&Path, &str) = (path, kind);
     }
 }
 
@@ -249,9 +258,10 @@ pub(crate) fn warn_if_world_readable(path: &Path, kind: &str) {
 // cancel-safe: the only side effect is a `tracing::warn!`, and dropping the
 // future at the await point merely skips the advisory.
 pub(crate) async fn warn_if_world_readable_async(path: &Path, kind: &str) {
-    let path = path.to_path_buf();
-    let kind = kind.to_owned();
-    let _unused = task::spawn_blocking(move || warn_if_world_readable(&path, &kind)).await;
+    let owned_path = path.to_path_buf();
+    let owned_kind = kind.to_owned();
+    let _unused =
+        task::spawn_blocking(move || warn_if_world_readable(&owned_path, &owned_kind)).await;
 }
 
 /// Async `Path::exists()`, keeping the blocking `stat(2)` off a runtime worker.
@@ -279,7 +289,11 @@ fn fsync_dir(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn fsync_dir(_dir: &Path) -> io::Result<()> {
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as the Unix version"
+)]
+const fn fsync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
@@ -292,6 +306,14 @@ fn fsync_dir(_dir: &Path) -> io::Result<()> {
 ///
 /// On non-Unix platforms this is a documented no-op (Windows ACLs are
 /// out of scope for this client, mirroring `write_secret_file`).
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::missing_const_for_fn,
+        clippy::unnecessary_wraps,
+        reason = "only the Unix version does real work"
+    )
+)]
 pub(crate) fn ensure_secret_perms(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -301,13 +323,13 @@ pub(crate) fn ensure_secret_perms(path: &Path) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _: &Path = path;
     }
     Ok(())
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[expect(clippy::panic, reason = "a test fails by panicking")]
 mod tests {
     use super::*;
     use core::result;

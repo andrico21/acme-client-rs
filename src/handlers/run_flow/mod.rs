@@ -43,39 +43,43 @@ use super::check_wildcard_compatible;
 /// Built once in `cmd_run` from CLI args and normalized inputs; each phase
 /// module borrows it mutably. Mutable fields (`ari_cert_id`, `early_client`)
 /// are set by the renewal phase and consumed by later phases.
-pub(super) struct RunContext<'a> {
-    pub cli: &'a Cli,
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one command-line switch"
+)]
+pub(super) struct RunContext<'ctx> {
+    pub cli: &'ctx Cli,
     pub challenge_type: ChallengeType,
     pub http_port: u16,
-    pub challenge_dir: Option<&'a Path>,
-    pub dns_hook: Option<&'a Path>,
+    pub challenge_dir: Option<&'ctx Path>,
+    pub dns_hook: Option<&'ctx Path>,
     pub dns_wait: Option<u64>,
     pub dns_propagation_concurrency: NonZeroUsize,
     pub challenge_timeout: u64,
-    pub cert_output: &'a Path,
-    pub key_output: &'a Path,
-    pub reuse_key: Option<&'a Path>,
+    pub cert_output: &'ctx Path,
+    pub key_output: &'ctx Path,
+    pub reuse_key: Option<&'ctx Path>,
     pub days: Option<u32>,
     pub key_password: Option<secrecy::SecretString>,
-    pub key_password_file: Option<&'a Path>,
-    pub on_challenge_ready: Option<&'a Path>,
-    pub on_cert_issued: Option<&'a Path>,
-    pub eab_kid: Option<&'a str>,
+    pub key_password_file: Option<&'ctx Path>,
+    pub on_challenge_ready: Option<&'ctx Path>,
+    pub on_cert_issued: Option<&'ctx Path>,
+    pub eab_kid: Option<&'ctx str>,
     pub eab_hmac_key: Option<secrecy::SecretString>,
     pub pre_authorize: bool,
     pub ari: bool,
     pub reissue_on_mismatch: bool,
     pub print_cert: bool,
-    pub persist_policy: Option<&'a str>,
+    pub persist_policy: Option<&'ctx str>,
     pub persist_until: Option<u64>,
     pub cert_key_alg: CertKeyAlgorithm,
-    pub profile: Option<&'a str>,
+    pub profile: Option<&'ctx str>,
     pub force: bool,
     /// `cert_output` existed when the run started, so this run replaces that
     /// certificate and may overwrite its key. Set in `cmd_run`.
     pub replacing_existing: bool,
-    pub contact: Option<&'a str>,
-    pub cleanup_registry: &'a CleanupRegistry,
+    pub contact: Option<&'ctx str>,
+    pub cleanup_registry: &'ctx CleanupRegistry,
 
     pub domains: Vec<String>,
     pub dns_checker_cell: OnceCell<Arc<DnsChecker>>,
@@ -86,7 +90,7 @@ pub(super) struct RunContext<'a> {
     pub early_client: Option<AcmeClient>,
 }
 
-impl<'a> RunContext<'a> {
+impl<'ctx> RunContext<'ctx> {
     /// Build the shared run-flow context from CLI inputs.
     ///
     /// Sync (no I/O). The DNS resolver is constructed lazily on first
@@ -95,10 +99,10 @@ impl<'a> RunContext<'a> {
     /// already parsed `challenge_type` and run preflight validation /
     /// auto-generate-key side effects.
     pub(super) fn build(
-        cli: &'a Cli,
-        args: &'a RunArgs,
+        cli: &'ctx Cli,
+        args: &'ctx RunArgs,
         challenge_type: ChallengeType,
-        cleanup_registry: &'a CleanupRegistry,
+        cleanup_registry: &'ctx CleanupRegistry,
     ) -> Result<Self> {
         let domains: Vec<String> = args
             .domains
@@ -223,12 +227,12 @@ pub(crate) async fn cmd_run(
     let mut client = account_step::create_or_lookup(&mut ctx).await?;
 
     if ctx.pre_authorize {
-        preauth::preauthorize(&mut ctx, &mut client).await?;
+        preauth::preauthorize(&ctx, &mut client).await?;
     }
 
     let (order, order_url) = order_step::place(&mut ctx, &mut client).await?;
 
-    authorize::authorize(&mut ctx, &mut client, &order).await?;
+    authorize::authorize(&ctx, &mut client, &order).await?;
 
     finalize::finalize(&mut ctx, &mut client, order, &order_url).await?;
 

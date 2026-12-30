@@ -39,7 +39,7 @@ pub(super) struct DnsPending {
 // NOT cancel-safe: thin dispatcher to run_phased_dns / run_sequential.
 // Inherits NOT-cancel-safe contract from both pipelines.
 pub(super) async fn authorize(
-    ctx: &mut RunContext<'_>,
+    ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     order: &Order,
 ) -> Result<()> {
