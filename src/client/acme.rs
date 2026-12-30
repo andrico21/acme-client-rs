@@ -499,31 +499,46 @@ impl AcmeClient {
         identifiers: Vec<Identifier>,
         profile: Option<impl Into<String>>,
     ) -> Result<(Order, Url)> {
-        self.new_order_inner(identifiers, None, profile.map(Into::into))
-            .await
+        let resp = self
+            .post_new_order(identifiers, None, profile.map(Into::into))
+            .await?;
+        self.read_new_order(&resp)
     }
 
     /// Submit a replacement order (ARI, RFC 9773 §5).
     ///
-    /// `replaces` is the ARI certID of the certificate being replaced.
+    /// `replaces` is the ARI certID of the certificate being replaced. Returns
+    /// `None` if the CA answers `alreadyReplaced`: it has issued, or is
+    /// issuing, a replacement, so only an order without `replaces` can succeed.
     // NOT cancel-safe: creates a new (replaces) order on the CA per RFC 9773.
     pub(crate) async fn new_order_replacing(
         &mut self,
         identifiers: Vec<Identifier>,
         replaces: impl Into<String>,
         profile: Option<impl Into<String>>,
-    ) -> Result<(Order, Url)> {
-        self.new_order_inner(identifiers, Some(replaces.into()), profile.map(Into::into))
-            .await
+    ) -> Result<Option<(Order, Url)>> {
+        let resp = self
+            .post_new_order(identifiers, Some(replaces.into()), profile.map(Into::into))
+            .await?;
+        // Must run before `ensure_success`, which flattens the typed problem
+        // document into an opaque string and loses the variant we key on.
+        if resp.status.is_client_error()
+            && let Ok(err) = serde_json::from_slice::<AcmeError>(&resp.body)
+            && err.error_type == Some(AcmeErrorType::AlreadyReplaced)
+        {
+            warn!("The CA refused the replacement order: {err}");
+            return Ok(None);
+        }
+        self.read_new_order(&resp).map(Some)
     }
 
     // NOT cancel-safe: inner POST newOrder; same semantics as new_order.
-    async fn new_order_inner(
+    async fn post_new_order(
         &mut self,
         identifiers: Vec<Identifier>,
         replaces: Option<String>,
         profile: Option<String>,
-    ) -> Result<(Order, Url)> {
+    ) -> Result<AcmeResponse> {
         if replaces.is_some() {
             info!("Creating replacement order (ARI)");
         } else {
@@ -536,14 +551,16 @@ impl AcmeClient {
             replaces,
             profile,
         })?;
-        let resp = self
-            .transport
+        self.transport
             .signed_request(
                 &self.directory.new_order,
                 &self.directory.new_nonce,
                 &payload,
             )
-            .await?;
+            .await
+    }
+
+    fn read_new_order(&self, resp: &AcmeResponse) -> Result<(Order, Url)> {
         resp.ensure_success()?;
 
         let order_url = {
