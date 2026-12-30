@@ -7,7 +7,9 @@
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Classify an IP as "must not be reached by an ACME client" unless the
-/// operator explicitly opted in. Covers loopback, RFC1918, link-local
+/// operator explicitly opted in.
+///
+/// Covers loopback, RFC1918, link-local
 /// (incl. cloud metadata at 169.254.169.254), CGNAT, multicast, broadcast,
 /// reserved/documentation ranges, IPv6 loopback/ULA/link-local/multicast,
 /// and IPv4-mapped IPv6 (a common SSRF bypass).
@@ -148,7 +150,9 @@ pub(crate) struct NetFlags {
     pub allow_private_network: bool,
 }
 
-/// Build (tls, network) policy pair from the CLI flags as a single call. The
+/// Build (tls, network) policy pair from the CLI flags as a single call.
+///
+/// The
 /// canonical conversion used by every handler — keeps the bool→enum hop in one
 /// place so call sites read `let (tls, net) = policies_from_cli_flags(...)`.
 pub(crate) const fn policies_from_cli_flags(flags: NetFlags) -> (TlsPolicy, NetworkPolicy) {

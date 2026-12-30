@@ -135,8 +135,8 @@ async fn poll_until_issued(
 
 /// The issued certificate, and the command that downloads it again.
 pub(super) struct Issued {
-    pub(super) pem: String,
-    pub(super) recovery: String,
+    pub pem: String,
+    pub recovery: String,
 }
 
 /// Quote `value` for a POSIX shell. The certificate URL comes from the server.

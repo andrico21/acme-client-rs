@@ -1,53 +1,16 @@
-//! Subcommand handler implementations.
-//!
-//! Each `cmd_*` function corresponds to one variant of [`crate::cli::Commands`]
-//! and is invoked by the dispatch logic in `main::run`. Handlers are grouped
-//! into thematic submodules:
-//!
-//!   - [`account`]   account-key + ACME account lifecycle
-//!   - [`cert`]      post-issuance cert operations (revoke, renewal-info)
-//!   - [`challenge`] challenge-helper subcommands (serve, show, pre-authorize)
-//!   - [`config`]    config-file generation and inspection
-//!   - [`order`]     order placement, authorization, and finalization
-//!   - [`run_flow`]      the full end-to-end issuance/renewal flow
-//!
-//! Helpers used by more than one submodule (DNS TXT propagation check, EAB
-//! parsing, hook invocation, the DNS-01 cleanup hook entry-point, wildcard
-//! compatibility check, and the RFC 8555 §7.5.1 challenge-terminality check)
-//! live in this file and are re-exported to siblings via `pub(super)`.
-
-use crate::output;
-use crate::sanitize;
-use crate::types::DnsName;
-use std::collections::HashMap;
-use std::io;
-use tokio::task;
-pub(crate) mod account;
-pub(crate) mod cert;
-pub(crate) mod challenge;
-pub(crate) mod config;
-pub(crate) mod order;
-pub(crate) mod run_flow;
-
-// Re-export every cmd_* so main.rs can keep `use crate::handlers::*;`.
-pub(crate) use account::{cmd_account, cmd_deactivate, cmd_generate_key, cmd_key_rollover};
-pub(crate) use cert::{cmd_renewal_info, cmd_revoke};
-pub(crate) use challenge::{
-    cmd_pre_authorize, cmd_serve_http01, cmd_show_dns_persist01, cmd_show_dns01,
-};
-pub(crate) use config::{cmd_generate_config, cmd_show_config};
-pub(crate) use order::{
-    cmd_download_cert, cmd_finalize, cmd_get_authz, cmd_list_profiles, cmd_order, cmd_poll_order,
-    cmd_respond_challenge,
-};
-pub(crate) use run_flow::cmd_run;
-
-use anyhow::{Context as _, Result};
+//! Helpers used by more than one command.
 
 use crate::cli::{Cli, OutputFormat};
 use crate::dns_check::DnsChecker;
 use crate::outln;
+use crate::output;
+use crate::sanitize;
+use crate::types::DnsName;
 use crate::types::{Challenge, ChallengeStatus, ChallengeType};
+use anyhow::{Context as _, Result};
+use std::collections::HashMap;
+use std::io;
+use tokio::task;
 
 // ── Result emission (JSON or text, respects --silent) ──────────────────────
 
@@ -55,7 +18,7 @@ use crate::types::{Challenge, ChallengeStatus, ChallengeType};
 ///
 /// The `json` closure is only invoked on the JSON path, so callers can build
 /// `serde_json::Value` lazily without paying for it in text or silent mode.
-pub(super) fn emit_result(
+pub(crate) fn emit_result(
     cli: &Cli,
     json: impl FnOnce() -> serde_json::Value,
     text: impl FnOnce(),
@@ -71,7 +34,7 @@ pub(super) fn emit_result(
 }
 
 /// Scrubbed, comma-joined list of the profile names a CA advertises.
-pub(super) fn advertised_profile_names(available: &HashMap<String, String>) -> String {
+pub(crate) fn advertised_profile_names(available: &HashMap<String, String>) -> String {
     available
         .keys()
         .map(|name| sanitize::untrusted_inline(name))
@@ -84,7 +47,7 @@ pub(super) fn advertised_profile_names(available: &HashMap<String, String>) -> S
 /// Check whether a DNS TXT record with the expected value exists, using the
 /// configured [`DnsChecker`]. Comparison is byte-exact (no substring match).
 // cancel-safe: single DNS lookup; pure read.
-pub(super) async fn dns_txt_check(
+pub(crate) async fn dns_txt_check(
     checker: &DnsChecker,
     name: &DnsName,
     expected: &str,
@@ -99,7 +62,7 @@ pub(super) async fn dns_txt_check(
 /// The decoded HMAC bytes are wrapped in [`secrecy::SecretSlice`] immediately
 /// after base64url decode so callers never hold a plain `Vec<u8>`; the only
 /// sanctioned exposure point is [`crate::jws::AccountKey::sign_eab`].
-pub(super) fn parse_eab(
+pub(crate) fn parse_eab(
     kid: Option<&str>,
     hmac_key_b64: Option<&str>,
 ) -> Result<Option<(String, secrecy::SecretSlice<u8>)>> {
@@ -118,20 +81,13 @@ pub(super) fn parse_eab(
     }
 }
 
-// ── Hook helpers ────────────────────────────────────────────────────────────
-
-pub(crate) mod hooks;
-pub(super) use hooks::{
-    run_dns_hook_cleanup_logged, run_dns_hook_cleanup_silent, run_dns_hook_create, run_hook,
-};
-
 /// Reject wildcard identifiers paired with a non-DNS challenge type.
 ///
 /// RFC 8555 §7.1.3 / §8.4: wildcard certificates can only be validated via
 /// DNS-based challenges. dns-persist-01 (the persistent-DNS draft) is also
 /// accepted because it publishes to the same zone. http-01 and tls-alpn-01
 /// must hit a literal hostname and cannot satisfy `*.example.com`.
-pub(super) fn check_wildcard_compatible<S>(
+pub(crate) fn check_wildcard_compatible<S>(
     domains: &[S],
     challenge_type: &ChallengeType,
 ) -> Result<()>
@@ -163,7 +119,7 @@ where
 /// retry. Some CAs (e.g. step-ca) validate synchronously and attach errors to
 /// still-pending challenges. This is distinct from `valid`, which is also
 /// terminal but represents success — callers handle those paths separately.
-pub(super) fn is_challenge_failed(ch: &Challenge) -> bool {
+pub(crate) fn is_challenge_failed(ch: &Challenge) -> bool {
     ch.status == ChallengeStatus::Invalid
 }
 
@@ -174,7 +130,7 @@ pub(super) fn is_challenge_failed(ch: &Challenge) -> bool {
 /// with nothing on screen explaining why. Fail with a directive error instead.
 // NOT cancel-safe: parks on a blocking stdin read; cancellation abandons the
 // spawn_blocking task, which stays parked until the process exits.
-pub(super) async fn wait_for_enter() -> Result<()> {
+pub(crate) async fn wait_for_enter() -> Result<()> {
     anyhow::ensure!(
         !output::stdout_dead(),
         "stdout closed, so the interactive prompt could not be shown; \

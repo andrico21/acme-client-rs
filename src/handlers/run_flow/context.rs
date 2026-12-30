@@ -1,42 +1,16 @@
-//! Full end-to-end issuance/renewal flow (the 'run' subcommand).
-//!
-//! This is the largest handler — it orchestrates account lookup, ARI-driven
-//! renewal decisions, order placement, challenge fulfillment (HTTP-01,
-//! DNS-01, DNS-PERSIST-01, TLS-ALPN-01), CSR generation, finalization,
-//! and post-issuance hook invocation.
-//!
-//! `cmd_run` is a thin dispatcher: preflight → context build → renewal
-//! check → account → optional preauth → order → authorize → finalize.
-//! Each phase lives in a sibling module and borrows the shared `RunContext`.
+//! State shared by the phases of `run`.
 
 use crate::cleanup::CleanupRegistry;
-use crate::defaults::polling;
-use crate::dns_check::Dnssec;
-use crate::fs_secure;
-use alloc::sync::Arc;
-use core::num::NonZeroUsize;
-use core::time::Duration;
-use std::path::Path;
-mod account_step;
-mod authorize;
-mod deadline;
-mod finalize;
-#[cfg(test)]
-mod flow_tests;
-mod order_step;
-mod preauth;
-mod preflight;
-mod renewal;
-
-use anyhow::{Context as _, Result};
-
 use crate::cli::{CertKeyAlgorithm, Cli, OutputFormat, RunArgs};
 use crate::client::AcmeClient;
 use crate::dns_check::DnsChecker;
+use crate::dns_check::Dnssec;
 use crate::types::{ChallengeType, Identifier};
+use alloc::sync::Arc;
+use anyhow::{Context as _, Result};
+use core::num::NonZeroUsize;
+use std::path::Path;
 use tokio::sync::OnceCell;
-
-use super::check_wildcard_compatible;
 
 /// Shared state for every phase of the run subcommand.
 ///
@@ -176,107 +150,5 @@ impl<'ctx> RunContext<'ctx> {
                 ))
             })
             .await
-    }
-}
-
-/// Sleep length before the next ACME resource re-poll.
-///
-/// Honors the server's `Retry-After` (RFC 8555 §7.5.1) but bounds it twice:
-/// by `ACME_RESOURCE_POLL_MAX`, so a misconfigured or hostile CA cannot stall
-/// a renewal job for hours, and by the caller's remaining challenge-timeout
-/// budget, so honoring the header can never overshoot `--challenge-timeout`.
-/// Unlike order polling there is no outer `timeout` wrapper here to catch an
-/// overshoot, which is why the remaining-budget term is load-bearing.
-fn next_poll_delay(retry_after: Option<Duration>, remaining: Duration) -> Duration {
-    retry_after
-        .unwrap_or(polling::ACME_RESOURCE_POLL)
-        .min(polling::ACME_RESOURCE_POLL_MAX)
-        .min(remaining)
-}
-
-// ── Full automated flow ─────────────────────────────────────────────────────
-
-// NOT cancel-safe: top-level end-to-end flow. Inherits NOT-cancel-safe
-// contract from authorize, finalize, and hook calls. Rollback of challenge
-// files, DNS records and the server task runs on the explicit error branches,
-// on SIGINT via the cleanup registry, and on the top-level error path in
-// `main`; there is no `Drop` impl. An issued certificate (if finalize
-// completed) is still lost.
-pub(crate) async fn cmd_run(
-    cli: &Cli,
-    args: &RunArgs,
-    cleanup_registry: &CleanupRegistry,
-) -> Result<()> {
-    let challenge_type = ChallengeType::parse_strict(&args.challenge_type)?;
-    // Wildcard / challenge-type compatibility runs BEFORE preflight so that
-    // wildcard rejection happens before any side effect (account-key gen).
-    check_wildcard_compatible(&args.domains, &challenge_type)?;
-
-    preflight::run(cli, args).await?;
-
-    let mut ctx = RunContext::build(cli, args, challenge_type, cleanup_registry)?;
-    ctx.replacing_existing = fs_secure::path_exists(ctx.cert_output).await;
-
-    match renewal::check(&mut ctx).await? {
-        renewal::RenewalDecision::Skip => return Ok(()),
-        renewal::RenewalDecision::Reissue | renewal::RenewalDecision::Renew => {}
-    }
-
-    finalize::check_outputs(&ctx).await?;
-
-    let mut client = account_step::create_or_lookup(&mut ctx).await?;
-
-    if ctx.pre_authorize {
-        preauth::preauthorize(&ctx, &mut client).await?;
-    }
-
-    let (order, order_url) = order_step::place(&mut ctx, &mut client).await?;
-
-    authorize::authorize(&ctx, &mut client, &order).await?;
-
-    finalize::finalize(&mut ctx, &mut client, order, &order_url).await?;
-
-    Ok(())
-}
-
-#[cfg(test)]
-mod poll_delay_tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test fails by panicking and has no published docs"
-    )]
-    use super::next_poll_delay;
-    use crate::defaults::polling::{ACME_RESOURCE_POLL, ACME_RESOURCE_POLL_MAX};
-    use core::time::Duration;
-
-    #[test]
-    fn w2_absent_retry_after_falls_back_to_default_cadence() {
-        let remaining = Duration::from_secs(300);
-        assert_eq!(next_poll_delay(None, remaining), ACME_RESOURCE_POLL);
-    }
-
-    #[test]
-    fn w2_server_retry_after_is_honored_when_within_bounds() {
-        let remaining = Duration::from_secs(300);
-        let got = next_poll_delay(Some(Duration::from_secs(30)), remaining);
-        assert_eq!(got, Duration::from_secs(30));
-    }
-
-    #[test]
-    fn w2_absurd_retry_after_is_capped() {
-        let remaining = Duration::from_hours(24);
-        let got = next_poll_delay(Some(Duration::from_secs(99_999)), remaining);
-        assert_eq!(got, ACME_RESOURCE_POLL_MAX);
-    }
-
-    #[test]
-    fn w2_sleep_never_overshoots_the_remaining_challenge_timeout() {
-        let remaining = Duration::from_secs(7);
-        let got = next_poll_delay(Some(Duration::from_secs(30)), remaining);
-        assert_eq!(
-            got, remaining,
-            "honoring Retry-After must not exceed --challenge-timeout"
-        );
-        assert!(got < ACME_RESOURCE_POLL_MAX);
     }
 }

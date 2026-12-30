@@ -365,6 +365,7 @@ fn parse_ari_window(
 }
 
 /// Uniform random instant in `[start, end]` per RFC 9773 §4.2 step 2.
+///
 /// `random_u64` is caller-supplied (`SysRng` in production) to keep this pure
 /// and unit-testable. Saturates on duration overflow (only possible for
 /// windows over 292 years, irrelevant for ARI, where windows span days).
@@ -534,7 +535,9 @@ mod tests {
     use crate::cli::{Cli, Commands, RunArgs};
 
     /// Owns everything `RunContext` borrows, so a context can be handed out
-    /// with `ctx(&self)`. `RunArgs` is borrowed back out of `cli.command`
+    /// with `ctx(&self)`.
+    ///
+    /// `RunArgs` is borrowed back out of `cli.command`
     /// rather than stored alongside it, which would duplicate the state clap
     /// already parsed.
     struct TestCtx {

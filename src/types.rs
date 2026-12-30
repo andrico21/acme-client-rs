@@ -329,7 +329,9 @@ enum UnderscorePolicy {
 
 /// Validate and normalize a certificate DNS identifier (LDH-only) per
 /// RFC 8555 §7.1.3 / §9.7.5 and RFC 5280 §7 (RFC 1034 preferred name
-/// syntax). Rejects `_`; use [`validate_and_normalize_record_name`] for
+/// syntax).
+///
+/// Rejects `_`; use [`validate_and_normalize_record_name`] for
 /// ACME challenge record names that need a leading `_` service label.
 pub(crate) fn validate_and_normalize_dns(input: &str) -> Result<String> {
     validate_and_normalize_dns_with(input, UnderscorePolicy::Reject)
@@ -337,7 +339,9 @@ pub(crate) fn validate_and_normalize_dns(input: &str) -> Result<String> {
 
 /// Validate and normalize an ACME challenge **record name**, permitting
 /// the leading `_` service label (`_acme-challenge.<host>`,
-/// `_validation-persist.<host>`). Same label/length/IDN rules as
+/// `_validation-persist.<host>`).
+///
+/// Same label/length/IDN rules as
 /// [`validate_and_normalize_dns`]; only the underscore is additionally
 /// allowed. NOT for certificate identifiers.
 pub(crate) fn validate_and_normalize_record_name(input: &str) -> Result<String> {

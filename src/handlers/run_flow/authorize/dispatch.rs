@@ -1,25 +1,13 @@
-//! Per-domain authorization phase.
-//!
-//! Drives every authorization on the order to `valid`. Two sub-paths:
-//!
-//! - **Phased DNS** (used when `--dns-hook` is set with dns-01 / dns-persist-01):
-//!   provision all TXT records first, run propagation checks concurrently, then
-//!   respond to challenges serially.
-//! - **Sequential** (HTTP-01, TLS-ALPN-01, manual DNS): provision + validate
-//!   one identifier at a time.
+//! Chooses how the challenges are answered.
 
 use crate::cleanup::CleanupHandle;
+use crate::client::AcmeClient;
+use crate::types::{ChallengeToken, ChallengeType, DnsName, Order};
 use anyhow::Result;
 use tracing::info;
 
-use crate::client::AcmeClient;
-use crate::types::{ChallengeToken, ChallengeType, DnsName, Order};
-
-use super::RunContext;
-
-mod phased_dns;
-mod provisioners;
-mod sequential;
+use super::super::RunContext;
+use super::{phased_dns, sequential};
 
 /// Per-domain state carried through the phased-DNS pipeline.
 ///
@@ -38,7 +26,7 @@ pub(super) struct DnsPending {
 
 // NOT cancel-safe: thin dispatcher to run_phased_dns / run_sequential.
 // Inherits NOT-cancel-safe contract from both pipelines.
-pub(super) async fn authorize(
+pub(crate) async fn authorize(
     ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     order: &Order,

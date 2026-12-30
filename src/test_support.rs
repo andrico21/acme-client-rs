@@ -19,18 +19,18 @@ use tokio::net::TcpStream;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CapturedRequest {
-    pub(crate) method: String,
-    pub(crate) path: String,
-    pub(crate) body: Vec<u8>,
+    pub method: String,
+    pub path: String,
+    pub body: Vec<u8>,
 }
 
 #[derive(Clone)]
 pub(crate) struct Route {
-    pub(crate) method: &'static str,
-    pub(crate) path_prefix: &'static str,
-    pub(crate) status_line: &'static str,
-    pub(crate) extra_headers: Vec<(String, String)>,
-    pub(crate) body: Vec<u8>,
+    pub method: &'static str,
+    pub path_prefix: &'static str,
+    pub status_line: &'static str,
+    pub extra_headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
 }
 
 fn build_response(route: &Route, nonce: &str) -> Vec<u8> {

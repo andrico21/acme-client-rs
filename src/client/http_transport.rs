@@ -29,6 +29,7 @@ const USER_AGENT_VALUE: &str = concat!("acme-client-rs/", env!("CARGO_PKG_VERSIO
 
 /// reqwest DNS resolver that rejects hostnames resolving to private,
 /// loopback, link-local, multicast or other special-purpose addresses.
+///
 /// This is the connect-time half of SSRF defense and closes the
 /// DNS-rebinding race that a synchronous pre-check cannot.
 pub(super) struct SsrfSafeResolver {
@@ -84,7 +85,9 @@ fn install_tls_provider() {
 }
 
 /// Build a `reqwest::Client` with the project's standard headers, timeouts,
-/// redirect policy and TLS settings. Centralizing this prevents drift
+/// redirect policy and TLS settings.
+///
+/// Centralizing this prevents drift
 /// between `AcmeClient::new` and ad-hoc HTTP calls (e.g. `list-profiles`).
 ///
 /// `connect_timeout_secs` caps TCP + TLS handshake. The whole-request
@@ -114,9 +117,9 @@ pub(crate) fn build_http_client(
 
 /// Parsed ACME response (status + headers + body bytes).
 pub(crate) struct AcmeResponse {
-    pub(crate) status: reqwest::StatusCode,
-    pub(crate) headers: HeaderMap,
-    pub(crate) body: Vec<u8>,
+    pub status: reqwest::StatusCode,
+    pub headers: HeaderMap,
+    pub body: Vec<u8>,
 }
 
 impl AcmeResponse {

@@ -89,7 +89,9 @@ pub(crate) fn validate_acme_url(url: &str, tls: TlsPolicy, net: NetworkPolicy) -
 }
 
 /// Validate an ACME directory URL against RFC 8555 §6.1 ("Use of HTTPS is
-/// REQUIRED"). Thin wrapper over `validate_acme_url` that also emits the
+/// REQUIRED").
+///
+/// Thin wrapper over `validate_acme_url` that also emits the
 /// loopback-testing warning when `http://` is permitted via `--insecure`.
 pub(crate) fn validate_directory_url(url: &str, tls: TlsPolicy, net: NetworkPolicy) -> Result<()> {
     validate_acme_url(url, tls, net).with_context(|| format!("invalid directory URL {url:?}"))?;
