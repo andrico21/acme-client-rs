@@ -303,23 +303,23 @@ mod tests {
     #![expect(clippy::panic, reason = "a test fails by panicking")]
 
     use super::*;
+    use crate::test_support::{hook_dir, write_hook};
     use core::time::Duration;
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt as _;
 
     #[tokio::test]
     async fn scrub_async_removes_secret_env_set_on_command() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
+        let tmp = hook_dir()?;
         let log = tmp.path().join("env.log");
         let script = tmp.path().join("scrub.sh");
-        fs::write(
+        write_hook(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf 'kid=%s pw=%s hmac=%s safe=%s\\n' \"${{ACME_EAB_KID-}}\" \"${{ACME_ACCOUNT_KEY_PASSWORD-}}\" \"${{ACME_EAB_HMAC_KEY-}}\" \"${{ACME_DOMAIN-}}\" > {}\n",
                 log.display()
             ),
         )?;
-        fs::set_permissions(&script, Permissions::from_mode(0o755))?;
 
         let mut cmd = Command::new(&script);
         let _: &mut Command = cmd
@@ -341,10 +341,9 @@ mod tests {
 
     #[tokio::test]
     async fn run_hook_times_out_on_hung_script() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
+        let tmp = hook_dir()?;
         let script = tmp.path().join("hang.sh");
-        fs::write(&script, "#!/bin/sh\nexec sleep 600\n")?;
-        fs::set_permissions(&script, Permissions::from_mode(0o755))?;
+        write_hook(&script, "#!/bin/sh\nexec sleep 600\n")?;
 
         let mut cmd = Command::new(&script);
         let _: &mut Command = cmd.kill_on_drop(true);
@@ -364,11 +363,9 @@ mod tests {
     // this and refuse to execute in default mode.
     #[tokio::test]
     async fn w8_revalidation_rejects_post_preflight_chmod_in_default_mode() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        fs::set_permissions(tmp.path(), Permissions::from_mode(0o755))?;
+        let tmp = hook_dir()?;
         let hook = tmp.path().join("hook.sh");
-        fs::write(&hook, "#!/bin/sh\nexit 0\n")?;
-        fs::set_permissions(&hook, Permissions::from_mode(0o755))?;
+        write_hook(&hook, "#!/bin/sh\nexit 0\n")?;
 
         match check_hook_path(&hook)? {
             HookCheck::Ok => {}
@@ -394,15 +391,13 @@ mod tests {
     // warn and still execute the hook (preserving the documented opt-out).
     #[tokio::test]
     async fn w8_revalidation_warns_and_proceeds_in_unsafe_mode() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        fs::set_permissions(tmp.path(), Permissions::from_mode(0o755))?;
+        let tmp = hook_dir()?;
         let log = tmp.path().join("ran.log");
         let hook = tmp.path().join("hook.sh");
-        fs::write(
+        write_hook(
             &hook,
-            format!("#!/bin/sh\necho ran > {}\nexit 0\n", log.display()),
+            &format!("#!/bin/sh\necho ran > {}\nexit 0\n", log.display()),
         )?;
-        fs::set_permissions(&hook, Permissions::from_mode(0o755))?;
 
         fs::set_permissions(&hook, Permissions::from_mode(0o777))?;
 

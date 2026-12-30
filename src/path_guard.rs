@@ -192,6 +192,7 @@ mod tests {
     #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
     use super::*;
+    use alloc::collections::BTreeSet;
     use std::os::unix::fs::symlink;
 
     fn assert_refused(location: impl AsRef<Path>) {
@@ -274,6 +275,43 @@ mod tests {
             "/opt/etc/x.pem",
             "/no/such/dir/x.pem",
         ] {
+            assert_allowed(path);
+        }
+    }
+
+    /// Every certificate, key and web root path in the examples of the
+    /// README files and of the configuration file.
+    #[test]
+    fn paths_from_the_readme_examples_are_allowed() {
+        let documents = [
+            include_str!("../README.md"),
+            include_str!("../README-IMAGE.md"),
+            include_str!("../README.RUS.md"),
+            include_str!("../acme-client-rs.toml.example"),
+        ];
+        let paths: BTreeSet<&str> = documents
+            .iter()
+            .flat_map(|text| {
+                text.split(|ch: char| ch.is_whitespace() || "\"'`()<>|,;=:".contains(ch))
+            })
+            .filter(|word| word.starts_with('/') && !word.starts_with("//"))
+            .filter(|word| {
+                [".pem", ".key", ".crt"]
+                    .iter()
+                    .any(|end| word.ends_with(end))
+                    || word.starts_with("/var/www")
+            })
+            .collect();
+        for expected in [
+            "/etc/ssl/certs/example.com.pem",
+            "/etc/ssl/private/example.com.key",
+            "/etc/acme/account.key",
+            "/data/account.key",
+            "/var/www/acme",
+        ] {
+            assert!(paths.contains(expected), "{expected} not in {paths:?}");
+        }
+        for path in paths {
             assert_allowed(path);
         }
     }

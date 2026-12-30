@@ -18,10 +18,14 @@ use std::io;
 use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
+#[cfg(unix)]
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+#[cfg(unix)]
+use tracing::Dispatch;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CapturedRequest {
@@ -56,6 +60,10 @@ fn build_response(route: &Route, nonce: &str) -> Vec<u8> {
     out
 }
 
+/// Makes a response body from the requests seen so far, for the route with
+/// this path prefix.
+pub(crate) type Responder = (&'static str, fn(&[CapturedRequest]) -> Result<Vec<u8>>);
+
 /// Serve `routes` on `listener`, matching by method + path-prefix.
 ///
 /// Several routes with the same method and prefix form a sequence: the first
@@ -66,6 +74,15 @@ fn build_response(route: &Route, nonce: &str) -> Vec<u8> {
 pub(crate) fn spawn_mock(
     listener: TcpListener,
     routes: Vec<Route>,
+) -> Arc<Mutex<Vec<CapturedRequest>>> {
+    spawn_mock_with(listener, routes, None)
+}
+
+/// [`spawn_mock`], with one route whose body depends on earlier requests.
+pub(crate) fn spawn_mock_with(
+    listener: TcpListener,
+    routes: Vec<Route>,
+    responder: Option<Responder>,
 ) -> Arc<Mutex<Vec<CapturedRequest>>> {
     let captured: Arc<Mutex<Vec<CapturedRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_clone = Arc::clone(&captured);
@@ -84,8 +101,14 @@ pub(crate) fn spawn_mock(
                 // Fire-and-forget: any I/O failure simply drops the
                 // connection. The test will fail loudly via missing
                 // captured requests if the mock can't talk.
-                let _unused =
-                    handle_connection(socket, &task_captured, &task_routes, &task_counter).await;
+                let _unused = handle_connection(
+                    socket,
+                    &task_captured,
+                    &task_routes,
+                    &task_counter,
+                    responder,
+                )
+                .await;
             }));
         }
     }));
@@ -103,6 +126,7 @@ async fn handle_connection(
     captured: &Mutex<Vec<CapturedRequest>>,
     routes: &[Route],
     nonce_counter: &Mutex<u64>,
+    responder: Option<Responder>,
 ) -> Result<()> {
     // Read until we have full headers (\r\n\r\n), then body by Content-Length.
     let mut buf = Vec::with_capacity(4096);
@@ -172,6 +196,29 @@ async fn handle_connection(
         });
         earlier_hits
     };
+    let response = answer(
+        captured,
+        routes,
+        nonce_counter,
+        responder,
+        first_match,
+        earlier_hits,
+    )?;
+    socket.write_all(&response).await?;
+    socket.shutdown().await?;
+    Ok(())
+}
+
+/// The response to a request that matches `first_match`, after `earlier_hits`
+/// requests to the same route.
+fn answer(
+    captured: &Mutex<Vec<CapturedRequest>>,
+    routes: &[Route],
+    nonce_counter: &Mutex<u64>,
+    responder: Option<Responder>,
+    first_match: Option<&Route>,
+    earlier_hits: usize,
+) -> Result<Vec<u8>> {
     let sequence: Vec<&Route> = routes
         .iter()
         .filter(|candidate| {
@@ -184,7 +231,7 @@ async fn handle_connection(
         .get(earlier_hits)
         .or_else(|| sequence.last())
         .copied();
-    let response = match route {
+    Ok(match route {
         Some(candidate) => {
             let counter_value = {
                 let mut ctr = nonce_counter.lock().map_err(|_guard| anyhow!("poisoned"))?;
@@ -192,15 +239,19 @@ async fn handle_connection(
                 *ctr
             };
             let nonce = format!("nonce-{counter_value:08}");
-            build_response(candidate, &nonce)
+            match responder {
+                Some((prefix, respond)) if prefix == candidate.path_prefix => {
+                    let mut answer = candidate.clone();
+                    answer.body = respond(&collect_captured(captured)?)?;
+                    build_response(&answer, &nonce)
+                }
+                _ => build_response(candidate, &nonce),
+            }
         }
         None => {
             b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec()
         }
-    };
-    socket.write_all(&response).await?;
-    socket.shutdown().await?;
-    Ok(())
+    })
 }
 
 pub(crate) fn collect_captured(
@@ -212,6 +263,16 @@ pub(crate) fn collect_captured(
         .clone())
 }
 
+/// A subscriber that is never the default one, so it receives nothing.
+///
+/// `tracing` caches for each log line whether anyone wants it. While only one
+/// subscriber exists, the thread that reaches the line first decides, and a
+/// test thread without a subscriber switches the line off for every thread.
+/// With a second subscriber alive, `tracing` asks all of them instead.
+#[cfg(unix)]
+static SECOND_SUBSCRIBER: LazyLock<Dispatch> =
+    LazyLock::new(|| Dispatch::new(tracing_subscriber::fmt().with_writer(io::sink).finish()));
+
 /// The log lines that a test produces on its own thread.
 #[cfg(unix)]
 #[derive(Clone, Default)]
@@ -220,6 +281,7 @@ pub(crate) struct CapturedLog(Arc<Mutex<Vec<u8>>>);
 #[cfg(unix)]
 impl CapturedLog {
     pub(crate) fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + use<> {
+        let _: &Dispatch = LazyLock::force(&SECOND_SUBSCRIBER);
         let log = self.clone();
         tracing_subscriber::fmt()
             .with_ansi(false)
@@ -251,6 +313,18 @@ impl io::Write for CapturedLog {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// A temporary directory that the hook checks accept, whatever the umask is.
+pub(crate) fn hook_dir() -> Result<tempfile::TempDir> {
+    let dir = tempfile::tempdir()?;
+    #[cfg(unix)]
+    {
+        use std::fs::{Permissions, set_permissions};
+        use std::os::unix::fs::PermissionsExt as _;
+        set_permissions(dir.path(), Permissions::from_mode(0o755))?;
+    }
+    Ok(dir)
 }
 
 /// Write an executable hook script.
