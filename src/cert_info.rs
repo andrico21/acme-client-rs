@@ -1,8 +1,9 @@
 use alloc::collections::BTreeSet;
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use core::net::IpAddr;
 use std::path::Path;
-use tokio::fs;
+
+use crate::public_key::read_first_certificate;
 
 /// Parse a PEM certificate and return the number of days until expiry.
 ///
@@ -11,16 +12,13 @@ use tokio::fs;
 ///
 /// # Errors
 ///
-/// Fails if the file cannot be read, the PEM block cannot be parsed, or its
-/// contents are not a valid X.509 certificate.
+/// Fails if the file cannot be read, or if it holds no valid certificate. Other
+/// PEM blocks before the certificate, such as its private key, are skipped.
 // cancel-safe: reads cert from disk + parses. Pure read.
 pub(crate) async fn cert_days_remaining(path: &Path) -> Result<i64> {
-    let pem_data = fs::read_to_string(path)
-        .await
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    // Parse the first PEM block (the end-entity cert) to extract notAfter
-    let parsed = pem::parse(&pem_data).context("failed to parse certificate PEM")?;
-    let (_, cert) = x509_parser::parse_x509_certificate(parsed.contents())
+    // The first certificate is the end-entity certificate.
+    let der = read_first_certificate(path).await?;
+    let (_, cert) = x509_parser::parse_x509_certificate(&der)
         .map_err(|error| anyhow::anyhow!("failed to parse X.509 certificate: {error}"))?;
     let not_after = cert.validity().not_after.to_datetime();
     let now = time::OffsetDateTime::now_utc();
@@ -40,19 +38,16 @@ pub(crate) async fn cert_days_remaining(path: &Path) -> Result<i64> {
 ///
 /// # Errors
 ///
-/// Fails if the file cannot be read, the PEM block cannot be parsed, or its
-/// contents are not a valid X.509 certificate.
+/// Fails if the file cannot be read, or if it holds no valid certificate. Other
+/// PEM blocks before the certificate, such as its private key, are skipped.
 // cancel-safe: reads cert from disk + parses SAN list. Pure read.
 pub(crate) async fn cert_san_identifiers(path: &Path) -> Result<BTreeSet<String>> {
     use x509_parser::prelude::{
         FromDer as _, GeneralName, ParsedExtension, X509Certificate, oid_registry,
     };
 
-    let pem_data = fs::read_to_string(path)
-        .await
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    let parsed = ::pem::parse(&pem_data).context("failed to parse certificate PEM")?;
-    let (_, cert) = X509Certificate::from_der(parsed.contents())
+    let der = read_first_certificate(path).await?;
+    let (_, cert) = X509Certificate::from_der(&der)
         .map_err(|error| anyhow::anyhow!("failed to parse X.509 certificate: {error}"))?;
 
     let mut ids = BTreeSet::new();
@@ -209,6 +204,24 @@ mod tests {
         write_cert(&path, &["a.example"], &[], not_after)?;
 
         assert_eq!(super::cert_days_remaining(&path).await?, 30);
+        Ok(())
+    }
+
+    /// For example a file that a hook made for a server that wants one file.
+    #[tokio::test]
+    async fn private_key_before_the_certificate_is_skipped() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("combined.pem");
+        let not_after =
+            time::OffsetDateTime::now_utc() + time::Duration::days(30) + time::Duration::hours(12);
+        write_cert(&path, &["a.example"], &[], not_after)?;
+        let cert = fs::read_to_string(&path)?;
+        let key = rcgen::KeyPair::generate()?.serialize_pem();
+        fs::write(&path, format!("{key}{cert}"))?;
+
+        assert_eq!(super::cert_days_remaining(&path).await?, 30);
+        let ids = super::cert_san_identifiers(&path).await?;
+        assert!(ids.contains("a.example"), "got {ids:?}");
         Ok(())
     }
 

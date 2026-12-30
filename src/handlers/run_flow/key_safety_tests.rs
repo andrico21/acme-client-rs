@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 
-use super::flow_tests::{Flow, error_of, is_pair, new_pair};
+use super::flow_tests::{Flow, error_of, is_pair, json_route, new_pair};
 use crate::csr::encrypt_private_key;
 use crate::jws::{AccountKey, KeyAlgorithm};
 #[cfg(unix)]
@@ -760,6 +760,25 @@ async fn revoke_cert_registers_no_account_if_the_ca_cannot_revoke() -> Result<()
         );
     }
     assert_eq!(flow.requested_paths()?, ["/directory", "/directory"]);
+    Ok(())
+}
+
+/// The renewal window is not open, but the certificate lacks a domain.
+#[tokio::test]
+async fn new_domain_is_noticed_if_the_certificate_file_starts_with_a_key() -> Result<()> {
+    let window = serde_json::json!({ "suggestedWindow": {
+        "start": "2999-01-01T00:00:00Z", "end": "2999-01-02T00:00:00Z",
+    }});
+    let route = json_route("GET", "/renewal-info", "HTTP/1.1 200 OK", None, &window);
+    let flow = Flow::with_routes(vec![route]).await?;
+    let (cert, key) = flow.write_old_pair()?;
+    fs::write(flow.path("cert.pem"), format!("{key}{cert}"))?;
+    let args = ["--ari", "--reissue-on-mismatch", "--force"];
+    flow.run(&args).await?;
+    assert!(flow.orders()?.is_empty(), "not due, and the same domain");
+    flow.run(&[args.as_slice(), &["www.example.com"]].concat())
+        .await?;
+    assert_eq!(flow.orders()?.len(), 1, "a certificate for both domains");
     Ok(())
 }
 
