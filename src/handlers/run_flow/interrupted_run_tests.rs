@@ -27,7 +27,6 @@ use super::key_safety_tests::assert_ca_not_contacted;
 #[cfg(target_os = "linux")]
 use super::save::overwrite;
 use crate::csr::encrypt_private_key;
-use crate::fs_secure;
 
 /// The backup of `key.pem`.
 fn backup_of(flow: &Flow) -> PathBuf {
@@ -134,9 +133,15 @@ async fn kill_while_saving(flow: &Flow, cert_bytes: Option<usize>) -> Result<()>
     kill(start_saving(flow, cert_bytes).await?)
 }
 
+/// A part of a new private key.
+fn random_password() -> Result<String> {
+    let key = new_pair()?.1;
+    key.lines().nth(2).map(str::to_owned).context("three lines")
+}
+
 #[tokio::test]
 async fn run_killed_between_the_two_files_is_repaired_by_the_next_run() -> Result<()> {
-    let random = fs_secure::random_suffix();
+    let random = random_password()?;
     for password in [None, Some(random.as_str())] {
         let flow = Flow::new().await?;
         let (old_cert, plain_key) = flow.write_old_pair()?;
@@ -398,7 +403,7 @@ fn read_files(flow: &Flow) -> Files {
 fn unclear_states() -> Result<Vec<Files>> {
     let (cert, key) = new_pair()?;
     let other = || new_pair().map(|pair| pair.1);
-    let locked = encrypt_private_key(&key, &fs_secure::random_suffix())?;
+    let locked = encrypt_private_key(&key, &random_password()?)?;
     let complete_junk = "placeholder\n".to_owned();
     Ok(vec![
         [Some(cert.clone()), Some(other()?), Some(other()?)],
@@ -479,7 +484,7 @@ async fn backup_that_is_a_link_stops_the_run() -> Result<()> {
 async fn encrypted_backup_needs_the_key_password() -> Result<()> {
     let flow = Flow::new().await?;
     let (_, plain_key) = flow.write_old_pair()?;
-    let password = fs_secure::random_suffix();
+    let password = random_password()?;
     let locked = encrypt_private_key(&plain_key, &password)?;
     fs::write(backup_of(&flow), &locked)?;
     let new_key = encrypt_private_key(&new_pair()?.1, &password)?;
