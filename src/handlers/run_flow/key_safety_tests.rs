@@ -15,7 +15,7 @@ use std::io::{PipeReader, Write as _, pipe};
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
 use super::flow_tests::{Flow, error_of, is_pair, new_pair};
 use crate::csr::encrypt_private_key;
@@ -381,11 +381,28 @@ async fn unencrypted_account_key_warning_recommends_a_new_key() -> Result<()> {
     Ok(())
 }
 
+/// The project's own documents. The folder can also hold local notes, which
+/// are nobody's advice to users.
+const DOCUMENTS: [&str; 12] = [
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "PARAMETER-FLOW.md",
+    "PATH-GUARD.md",
+    "PQC-PHASE-0.md",
+    "PQC-PLAN.md",
+    "README-IMAGE.md",
+    "README.RUS.md",
+    "README.md",
+    "RUST_GUIDELINES.md",
+    "TESTING.md",
+    "acme-client-rs.toml.example",
+];
+
 /// The same advice must not come back in a document, a message or a help text.
 #[test]
 fn nothing_recommends_openssl_to_encrypt_a_key() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
+    let mut files = DOCUMENTS.map(|name| root.join(name)).to_vec();
     let mut folders = vec![root.join("src")];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {
@@ -397,19 +414,10 @@ fn nothing_recommends_openssl_to_encrypt_a_key() -> Result<()> {
             }
         }
     }
-    for entry in fs::read_dir(root)? {
-        let path = entry?.path();
-        if path
-            .extension()
-            .is_some_and(|end| end == "md" || end == "example")
-        {
-            files.push(path);
-        }
-    }
-    assert!(files.contains(&root.join("README.md")), "{files:?}");
     assert!(files.contains(&root.join("src/account_key.rs")));
     for file in files {
-        let text = fs::read_to_string(&file)?;
+        let text = fs::read_to_string(&file)
+            .with_context(|| format!("failed to read {}", file.display()))?;
         // Split, so that this file does not match.
         for advice in [concat!("openssl ", "pkcs8"), concat!("-top", "k8")] {
             assert!(!text.contains(advice), "{advice} in {}", file.display());
