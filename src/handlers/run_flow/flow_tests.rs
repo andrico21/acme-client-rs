@@ -381,6 +381,55 @@ async fn symlinked_key_refused_before_order() -> Result<()> {
 }
 
 #[tokio::test]
+async fn generated_account_key_with_password_file_is_encrypted() -> Result<()> {
+    use crate::account_key::load_account_key_with_password;
+
+    let flow = Flow::new().await?;
+    fs::remove_file(flow.path("account.key"))?;
+    let password_file = flow.path("account-password.txt");
+    fs::write(&password_file, "hunter2\n")?;
+    let password_file_arg = password_file.display().to_string();
+    flow.run(&[
+        "--generate-account-key-if-missing",
+        "--account-key-password-file",
+        &password_file_arg,
+    ])
+    .await?;
+    let pem = flow.read("account.key")?;
+    assert!(
+        pem.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----"),
+        "generated account key must be encrypted: {pem}"
+    );
+    let key = load_account_key_with_password(&flow.path("account.key"), Some("hunter2")).await?;
+    assert!(key.jwk()?.get("kty").is_some(), "key must load");
+    Ok(())
+}
+
+#[tokio::test]
+async fn generated_account_key_refuses_blank_password_file() -> Result<()> {
+    let flow = Flow::new().await?;
+    fs::remove_file(flow.path("account.key"))?;
+    let password_file = flow.path("account-password.txt");
+    fs::write(&password_file, "\n")?;
+    let password_file_arg = password_file.display().to_string();
+    let err = error_of(
+        flow.run(&[
+            "--generate-account-key-if-missing",
+            "--account-key-password-file",
+            &password_file_arg,
+        ])
+        .await,
+    );
+    assert!(err.contains("password"), "{err}");
+    assert!(
+        !flow.path("account.key").exists(),
+        "no account key may be written"
+    );
+    assert!(flow.orders()?.is_empty(), "no order may be placed");
+    Ok(())
+}
+
+#[tokio::test]
 async fn account_key_as_key_output_refused() -> Result<()> {
     let flow = Flow::new().await?;
     drop(flow.write_old_pair()?);

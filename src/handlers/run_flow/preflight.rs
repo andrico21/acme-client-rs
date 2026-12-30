@@ -15,6 +15,7 @@ use crate::path_guard;
 use anyhow::{Context as _, Result};
 use tracing::info;
 
+use crate::account_key::resolve_account_key_password;
 use crate::cli::{Cli, RunArgs};
 use crate::handlers::account::cmd_generate_key;
 
@@ -66,13 +67,29 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
             cli.account_key.display(),
             args.account_key_algorithm,
         );
+        let password = resolve_account_key_password(
+            cli.account_key_password
+                .as_ref()
+                .map(secrecy::ExposeSecret::expose_secret),
+            cli.account_key_password_file.as_deref(),
+        )
+        .await
+        .context("failed to auto-generate account key")?;
+        if password.is_none()
+            && let Some(path) = cli.account_key_password_file.as_deref()
+        {
+            anyhow::bail!(
+                "failed to auto-generate account key: --account-key-password-file {} has no password on its first line",
+                path.display()
+            );
+        }
         cmd_generate_key(
             &cli.account_key,
             args.account_key_algorithm,
             false,
             cli.output_format,
             cli.silent,
-            cli.account_key_password.as_ref(),
+            password.as_ref(),
         )
         .await
         .context("failed to auto-generate account key")?;

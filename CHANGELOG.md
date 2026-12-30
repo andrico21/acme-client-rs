@@ -29,6 +29,13 @@ are documented only in git history and GitHub releases.
 
 ### Fixed
 
+- **`run --generate-account-key-if-missing` wrote the account key unencrypted
+  when the password was given with `--account-key-password-file`.** The key is
+  now encrypted with that password, and a password file with a blank first
+  line is refused before anything is written. Account keys generated this way
+  before are unencrypted on disk even if a password file was configured; check
+  whether the file starts with `BEGIN ENCRYPTED PRIVATE KEY` and re-encrypt it
+  if not.
 - A very large `--challenge-timeout` or `--dns-wait` no longer makes the client
   panic.
 - **MIPS binaries crashed on first network use** with "No rustls crypto provider
