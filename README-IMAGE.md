@@ -1033,7 +1033,7 @@ docker run --rm --network <compose-network> -v ./acme-data:/data andrico21/acme-
 | `--directory <URL>` | `-d` | `ACME_DIRECTORY_URL` | `https://localhost:14000/dir` | ACME server directory URL |
 | `--account-key <PATH>` | `-k` | `ACME_ACCOUNT_KEY_FILE` | `account.key` | Path to the account key (PKCS#8 PEM) |
 | `--account-key-password <PW>` | | `ACME_ACCOUNT_KEY_PASSWORD` | - | Password to decrypt the account key (visible in process list — prefer the file variant). Conflicts with `--account-key-password-file`. |
-| `--account-key-password-file <PATH>` | | `ACME_ACCOUNT_KEY_PASSWORD_FILE` | - | Read the account key decryption password from a file (first non-empty line). Conflicts with `--account-key-password`. |
+| `--account-key-password-file <PATH>` | | `ACME_ACCOUNT_KEY_PASSWORD_FILE` | - | Read the account key password from a file (first line). A blank password is an error when a key is created and a warning when one is loaded. Conflicts with `--account-key-password`. |
 | `--account-url <URL>` | `-a` | `ACME_ACCOUNT_URL` | - | Account URL (required after account creation) |
 | `--output-format <FMT>` | | `ACME_OUTPUT_FORMAT` | `text` | Output format: `text` or `json` |
 | `--insecure` | | `ACME_INSECURE` | `false` | Disable TLS certificate verification (self-signed CAs like Pebble). Implies `--allow-private-network`. |
@@ -1088,7 +1088,7 @@ Global options can be placed before or after the subcommand.
 | `--reuse-key <PATH>` | - | Reuse an existing unencrypted PKCS#8 PEM key for the CSR instead of generating one. Algorithm auto-detected; `--cert-key-algorithm` ignored. |
 | `--days <N>` | - | **Renewal mode:** skip issuance if existing `--cert-output` has more than N days remaining. |
 | `--key-password <PW>` | - | Encrypt the private key (PKCS#8, AES-256-CBC + scrypt KDF) |
-| `--key-password-file <PATH>` | - | Read the key encryption password from a file (first line) |
+| `--key-password-file <PATH>` | - | Read the key encryption password from a file (first line). A blank password is an error |
 | `--on-challenge-ready <SCRIPT>` | - | Run a script after each challenge is ready (dns-01, dns-persist-01, tls-alpn-01; not http-01) |
 | `--on-cert-issued <SCRIPT>` | - | Run a script after the certificate is issued and saved |
 | `--eab-kid <KID>` | - | EAB Key ID from the CA |
@@ -1101,7 +1101,7 @@ Global options can be placed before or after the subcommand.
 | `--reissue-on-mismatch` | `false` | Allow reissuance when requested domains differ from the existing cert's SANs |
 | `--print-cert` | `false` | Print the issued certificate PEM to stdout after saving |
 | `--profile <NAME>` | - | Certificate profile to request (draft-ietf-acme-profiles-01) |
-| `--force` | `false` | Overwrite the `--key-output` file even if there is no certificate at `--cert-output` (default: refuse to clobber an existing private key). A renewal replaces the key without this flag; use `--reuse-key` to keep the key. A key file that is itself a bind mount cannot be replaced: mount its directory instead |
+| `--force` | `false` | Replace the `--key-output` file even if it is not known to be the key of the certificate at `--cert-output`. Without this flag, `run` replaces an existing key only if the two belong together, and otherwise stops before it contacts the CA. An encrypted key is compared with the help of the key password. Use `--reuse-key` to keep the key. A key file that is itself a bind mount cannot be replaced: mount its directory instead |
 
 **Refused output locations (Linux).** No command writes to these places, and there is no option to change that. This includes `--challenge-dir`. Symlinks are followed first; reading is not restricted.
 
@@ -1111,6 +1111,8 @@ Global options can be placed before or after the subcommand.
 - any directory named `.ssh`
 
 This catches mistakes; it is not a sandbox. To print the certificate, use `--print-cert` instead of `--cert-output /dev/stdout`.
+
+The account key, `--cert-output` and `--key-output` must be three different files, also through symlinks and hard links (hard links are not detected on Windows). `run`, `finalize` and `download-cert` check this, and `--force` does not change it.
 
 ### Key Rollover (RFC 8555 §7.3.5)
 

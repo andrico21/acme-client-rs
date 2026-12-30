@@ -10,60 +10,77 @@ are documented only in git history and GitHub releases.
 
 ## [2.5.5] - 2026-12-30
 
-### Changed
-
-- `list-profiles` prints the profiles sorted by name.
-- **The default certificate key is now ECDSA P-384** (`ec-p384`). Some old
-  devices support only P-256; pass `--cert-key-algorithm ec-p256` for them.
-  Users of 2.5.4 already got P-384 keys by default, see below.
-- A renewal replaces the private key without `--force`. Fresh issuance still
-  refuses to overwrite an existing key.
-- `run` checks that both output files can be written before it orders a
-  certificate, and refuses `--key-output` paths that are a symlink or the
-  account key.
-- On Linux, no command writes to system locations any more: kernel filesystems
-  such as `/proc` and `/sys`, `/dev` except `/dev/shm`, `/boot`, the system
-  `bin` and `sbin` directories, `/etc/passwd`, `/etc/group`, `/etc/shadow` and
-  `.ssh` directories. There is no override. `--cert-output /dev/stdout` is
-  refused too; use `--print-cert`.
-
 ### Fixed
 
-- **A failing DNS cleanup hook was not reported** when validation failed, a
-  later record could not be created, or the run was interrupted. The client now
-  warns and names the TXT record that may still exist.
+- **Renewals without `--force` failed after the CA had issued the
+  certificate.** `run` ordered a new certificate, refused to replace the
+  existing key file and discarded the certificate, so every attempt used up
+  rate limit. Affected: 2.0.0 to 2.5.4. Workaround for these versions: add
+  `--force`; `--days` still applies.
+- **A renewal now replaces the private key, and the new key is ECDSA P-384**
+  unless `--cert-key-algorithm` says otherwise. 2.5.4 already created P-384
+  keys, even with `--cert-key-algorithm ec-p256`, but its documentation said
+  P-256. Some old devices support only P-256: pass `ec-p256` for them. To keep
+  the key, use `--reuse-key`.
+- **Some account keys were stored without encryption although a password was
+  given.** Upgrading does not change a key that is already on disk. Affected
+  are account keys created with:
+  - `run --generate-account-key-if-missing` and `--account-key-password-file`
+    or `ACME_ACCOUNT_KEY_PASSWORD_FILE` (2.2.1 to 2.5.4);
+  - `generate-key` with a password file whose first line is blank (2.0.0 to
+    2.5.4). `key-rollover` accepted such a file for an unencrypted new key;
+  - an empty `--account-key-password` or `ACME_ACCOUNT_KEY_PASSWORD`. This key
+    is encrypted, but it opens without a password.
+
+  Look at the first line of the key file. `BEGIN PRIVATE KEY` means that the
+  key is not encrypted. `BEGIN ENCRYPTED PRIVATE KEY` proves nothing if the
+  password could have been empty. The client now warns when it loads a key that
+  the given password does not protect.
+
+  Replace an affected key, because others may have read it. The account stays
+  the same. Add the global options that you normally use, such as
+  `--directory`:
+
+  ```
+  acme-client-rs generate-key --account-key new.key --account-key-password-file password.txt
+  acme-client-rs key-rollover --account-key account.key --new-key new.key --new-key-password-file password.txt
+  ```
+
+  Then use `new.key` and its password file instead of the old key.
+- **A blank key password was accepted.** With a blank first line in
+  `--key-password-file`, the certificate key was stored unencrypted. A blank
+  password from any source is now an error when a key is created, for account
+  keys and certificate keys, before the CA is contacted for an order.
+- **`run`, `finalize` and `download-cert` could overwrite the account key**,
+  and `run` could overwrite the new private key with the certificate. The
+  account key, `--cert-output` and `--key-output` must now be three different
+  files, also through symlinks and hard links. `--force` does not change that.
+- **A download that was not a certificate replaced a working certificate and
+  key.** `run` and `download-cert` now check it first and leave the existing
+  files alone if it is not a valid certificate; `run` also checks that it
+  belongs to the new key.
+- A password file is read only once, so it can be a pipe such as
+  `<(pass show acme)`. `run` reads `--key-password-file` before it orders a
+  certificate; a wrong path no longer wastes one.
+- **A failing DNS cleanup hook was not reported.** The client now warns and
+  names the TXT record that may still exist when validation fails or a later
+  record cannot be created. After Ctrl-C it does so if the client was waiting
+  for DNS or for the CA. It can still miss records if Ctrl-C arrives while an
+  `--on-challenge-ready` hook runs or while a failed run is cleaning up, and
+  SIGTERM, for example from `docker stop`, starts no cleanup at all.
 - When a CA requires External Account Binding, the error no longer recommends
   `--eab-kid` and `--eab-hmac-key` to commands that do not have these options.
   It now explains what works for each command. The README no longer says that
   `run` needs EAB only once.
-- Commands that load an unencrypted account key with a password now warn that
-  the key is NOT encrypted and the password is ignored, and show how to
-  encrypt it in place without changing the account:
-  `openssl pkcs8 -topk8 -v2 aes-256-cbc`.
-- **`generate-key` wrote an unencrypted account key when
-  `--account-key-password-file` had a blank first line, and `key-rollover`
-  accepted a blank `--new-key-password-file`.** Both now refuse it before
-  writing the key or contacting the CA.
 - `--cert-key-algorithm` in `--help` now marks `ec-p384` as the default
   instead of `ec-p256`.
 - **`--reuse-key` pointing at the account key was accepted and used as the
   certificate key.** It is now refused before anything is ordered, as
   RFC 8555 §11.1 requires; reuse a separate key file instead.
-- **`run --generate-account-key-if-missing` wrote the account key unencrypted
-  when the password was given with `--account-key-password-file`.** The key is
-  now encrypted with that password, and a password file with a blank first
-  line is refused before anything is written. Account keys generated this way
-  before are unencrypted on disk even if a password file was configured; check
-  whether the file starts with `BEGIN ENCRYPTED PRIVATE KEY` and re-encrypt it
-  if not.
 - A very large `--challenge-timeout` or `--dns-wait` no longer makes the client
   panic.
 - **MIPS binaries crashed on first network use** with "No rustls crypto provider
   is configured". They are now built with the new `tls-ring` Cargo feature.
-- **`--cert-key-algorithm ec-p256` created P-384 keys in 2.5.4.** Only 2.5.4 is
-  affected.
-- **Renewal without `--force` ordered a certificate and then discarded it**
-  because the old key file existed.
 - With `--ari`, a renewal no longer keeps failing with `alreadyReplaced` after
   an earlier run lost its certificate; it orders once more without `replaces`.
 - If the certificate cannot be saved, the old certificate and key are restored.
@@ -72,6 +89,29 @@ are documented only in git history and GitHub releases.
 - IP addresses and names longer than 64 bytes are no longer put in the CSR
   common name. Let's Encrypt rejects an IP address there.
 - ACME servers whose directory has no `revokeCert` now work.
+
+### Changed
+
+- `list-profiles` prints the profiles sorted by name.
+- Without `--force`, `run` replaces an existing key only if it belongs to the
+  certificate at `--cert-output`. It compares an encrypted key with the help of
+  the key password. If the two do not belong together or cannot be compared, it
+  stops before it contacts the CA, even if no renewal is due yet.
+- `run` checks that both output files can be written before it orders a
+  certificate. A symlink as `--key-output` was refused before too, but only
+  after the certificate was issued. A key file that is itself a bind mount is
+  now refused as well, because it cannot be replaced: mount its directory.
+- On Linux, no command writes to system locations any more: kernel filesystems
+  such as `/proc` and `/sys`, `/dev` except `/dev/shm`, `/boot`, the system
+  `bin` and `sbin` directories, `/etc/passwd`, `/etc/group`, `/etc/shadow` and
+  `.ssh` directories. There is no override. This includes
+  `--cert-output /dev/stdout`, unless stdout is redirected to a file; use
+  `--print-cert`.
+- Building from source with `--no-default-features` now needs a TLS feature:
+  `tls-aws-lc` (the default) or `tls-ring`.
+- Building from a source checkout now stops at compiler warnings. If a newer
+  compiler adds one, set `CARGO_BUILD_WARNINGS=allow` and
+  `RUSTFLAGS="--cap-lints warn"`.
 
 ## [2.5.4] - 2026-12-29
 
