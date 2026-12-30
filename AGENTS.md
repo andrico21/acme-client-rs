@@ -12,4 +12,5 @@
 ## Rust code
 - Before you write or review Rust code, read the guidelines that `RUST_GUIDELINES.md` points to (https://github.com/andrico21/rust-guidelines): the core, then the two overlays it names.
 - New code follows them even where older code here does not. Do not add `#[allow]`; use `#[expect(lint, reason = "...")]` on the narrowest item.
-- The lint profile in `Cargo.toml` is still weaker than the one in the guidelines. Migrating it is a separate task.
+- `Cargo.toml` and `clippy.toml` hold the complete lint profile of the guidelines. Never weaken it, and never add an exception there.
+- Rust is pinned to one version in CI and in `Containerfile`. To move to a new one, update all pins together and run the completeness check from the guidelines.

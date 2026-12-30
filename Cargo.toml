@@ -148,7 +148,7 @@ unused_macro_rules = "deny"
 unused_qualifications = "deny"
 variant_size_differences = "deny"
 
-# lint-migration: temporary exceptions, see LINT-MIGRATION.md
+# The rest of the group, one lint per line.
 closure_returning_async_block = "deny"
 let_underscore_drop = "deny"
 redundant_imports = "deny"
@@ -247,7 +247,7 @@ wildcard_enum_match_arm = "deny"
 # `redundant_pub_crate` give opposite advice on `pub(crate)`; rustc's wins.
 redundant_pub_crate = "allow"
 
-# lint-migration: temporary exceptions, see LINT-MIGRATION.md
+# The rest of the group, one lint per line.
 absolute_paths = "deny"
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"

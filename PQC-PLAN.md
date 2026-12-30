@@ -9,7 +9,7 @@ This replaces earlier revisions and merges the Deepseek readiness note after che
 
 - Read `AGENTS.md` first, then the universal Rust guidelines that `RUST_GUIDELINES.md` points to (https://github.com/andrico21/rust-guidelines): the core and both overlays. They apply to all new code. Where a code sample in this plan differs from them, the guidelines win. One branch and PR per phase. Commit, push and tag only when the user asks.
 - Clippy denies `unwrap`, `expect`, `panic`, slice indexing and wildcard enum arms. Print with `outln!`. Pass CA-supplied text through `sanitize`. Annotate each async fn `// cancel-safe:` or `// NOT cancel-safe:` as existing code does.
-- The guidelines' lint profile is stricter than the one in `Cargo.toml`, and older code does not meet it. Do not fix older code in these phases, and do not change the lint tables. Every PR must pass the guideline check below. Use `#[expect(lint, reason = "...")]` on the narrowest item, never `#[allow]`.
+- `Cargo.toml` holds the complete lint profile of the guidelines. Do not change the lint tables. Use `#[expect(lint, reason = "...")]` on the narrowest item, never `#[allow]`.
 - Apply [`PQC-PHASE-0.md`](PQC-PHASE-0.md) and [`PATH-GUARD.md`](PATH-GUARD.md) before phase 1. From then on, every path the client writes to goes through `path_guard`, including the new files of phase 3.
 - Write the failing test first for every item marked **regression**.
 - Never print or log private keys or seeds.
@@ -23,71 +23,9 @@ cargo test
 cargo deny check && cargo vet --locked
 tests/lint-output-safety.sh && python3 tests/lint-docs.py
 bash tests/test-podman.sh
-bash .git/guide-check.sh "$(git merge-base origin/master HEAD)"   # from phase 1 on
+cargo clippy --release -- -D warnings
 ```
 Also update README.md, README.RUS.md, README-IMAGE.md, PARAMETER-FLOW.md, TESTING.md, `acme-client-rs.toml.example` and CHANGELOG.md where behaviour changes. New integration tests start at TC-89; TC-103 belongs to the path guard.
-
-**Guideline check.** It counts violations of the guidelines' lint profile before and after your commits. It fails if the total grows, or if a new file has any. Create it once per clone; it lives in `.git/`, so it is never committed. A run takes about a minute. [ran]
-```sh
-cat > .git/guide-check.sh <<'SCRIPT'
-# usage: guide-check.sh <base commit>   Compares the committed code with <base>.
-set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
-git diff --quiet HEAD -- src tests Cargo.toml Cargo.lock || { echo 'commit your changes first'; exit 1; }
-rules=.git/rust-guidelines
-[ -d $rules ] || git clone -q https://github.com/andrico21/rust-guidelines $rules
-out=$PWD/target/guide; mkdir -p "$out"
-for side in base head; do
-  if [ $side = base ]; then rev=$1; else rev=HEAD; fi
-  rm -rf "${out:?}/$side"; mkdir "$out/$side"
-  git archive "$rev" | tar -x -C "$out/$side"
-  python3 - "$out/$side" "$rules/RUST_GUIDELINES.md" <<'PY'
-import re, sys
-crate, rules = sys.argv[1], open(sys.argv[2]).read()
-block = lambda start: rules[rules.index(start):].split("```")[0]
-manifest = open(crate + "/Cargo.toml").read()
-manifest = re.sub(r"(?ms)^\[lints\..*?(?=^\[(?!lints)|\Z)", "", manifest)
-profile = block("[workspace.lints.rust]").replace("workspace.lints", "lints")
-open(crate + "/Cargo.toml", "w").write(manifest + "\n" + profile)
-# Off until the lint migration: the exceptions it needs would fail the normal clippy run.
-settings = block("avoid-breaking-exported-api").replace("check-private-items = true", "check-private-items = false")
-open(crate + "/clippy.toml", "w").write(settings)
-PY
-  (cd "$out/$side" && CARGO_TARGET_DIR="$out/build" cargo clippy --locked --all-targets \
-    --message-format=json >"$out/$side.json" 2>"$out/$side.log") || true
-done
-python3 - "$out" <<'PY'
-import collections, json, os, sys
-out = sys.argv[1]
-def load(side):
-    found = {}
-    lines = [json.loads(l) for l in open(f"{out}/{side}.json")]
-    if not any(m["reason"] in ("compiler-message", "build-finished") for m in lines):
-        sys.exit(f"cargo did not run, see {out}/{side}.log")
-    for m in lines:
-        if m["reason"] != "compiler-message" or "acme-client-rs" not in m["package_id"]: continue
-        msg = m["message"]; code = (msg.get("code") or {}).get("code")
-        spot = next((s for s in msg["spans"] if s["is_primary"]), None)
-        if not code or not spot: continue
-        if code[0] == "E" and code[1:].isdigit(): sys.exit(f"{side} does not compile: {msg['message']}")
-        path = spot["file_name"]
-        if path.startswith("/"): path = os.path.basename(path)  # a lint about the whole crate
-        found[code, path, spot["line_start"], spot["column_start"]] = msg["message"]
-    return found
-base, head = load("base"), load("head")
-if not base: sys.exit("no lints reported for the base: the check itself is broken")
-count = lambda found: collections.Counter(k[0] for k in found)
-more = count(head) - count(base)
-new = [k for k in head if not os.path.exists(f"{out}/base/{k[1]}")]
-print(f"guideline violations: {len(base)} before, {len(head)} now; {len(new)} in new files")
-for lint, n in more.most_common(): print(f"  +{n} {lint}")
-for lint, path, line, _ in sorted(new, key=lambda k: k[1:3]): print(f"  {path}:{line} {lint}")
-if len(head) > len(base) or new: sys.exit("GUIDELINE CHECK FAILED")
-print("GUIDELINE CHECK PASSED")
-PY
-SCRIPT
-```
-It leaves out one setting of the profile, `check-private-items`: the exceptions that setting needs would fail the normal clippy run. Remove the check when the lint migration is done. Phase 0 and the path guard are exempt: they add violations that the migration removes.
 
 ## 1. Decisions
 
