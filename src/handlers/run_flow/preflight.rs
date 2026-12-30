@@ -2,8 +2,8 @@
 //!
 //! Runs *before* `RunContext` is built. Validates hooks, optionally
 //! auto-generates the account key on first use (`--generate-account-key-if-missing`),
-//! and refuses to start fresh issuance when `--key-output` already points at
-//! a file but neither `--reuse-key` nor `--force` is set.
+//! and refuses to replace a key that is not known to belong to the certificate
+//! at `--cert-output`, unless `--force` is set.
 //!
 //! Wildcard / challenge-type compatibility is checked by the caller *before*
 //! invoking this module so that wildcard rejection happens before any
@@ -15,31 +15,32 @@ use crate::path_guard;
 use anyhow::{Context as _, Result};
 use tracing::info;
 
-use crate::account_key::{refuse_blank_password_file, resolve_account_key_password};
+use crate::account_key::account_key_password;
 use crate::cli::{Cli, RunArgs};
 use crate::handlers::account::cmd_generate_key;
+
+use super::key_file::{self, KeyFile};
 
 /// Runs preflight checks and side effects for `run` before `RunContext` is built.
 ///
 /// Guards `--cert-output`, `--key-output`, and `--challenge-dir` with
-/// `path_guard::check`, validates hooks, optionally generates the account key
-/// at `--account-key` when `--generate-account-key-if-missing` is set and the
-/// key is missing, and refuses an existing `--key-output` when `--cert-output`
-/// does not exist unless `--reuse-key` or `--force` is set.
+/// `path_guard::check`, checks that both outputs and the account key are
+/// different files, validates hooks, decides what may happen to the file at
+/// `--key-output`, and optionally generates the account key at `--account-key`
+/// when `--generate-account-key-if-missing` is set and the key is missing.
+/// Never contacts the CA.
 ///
 /// # Errors
 ///
 /// Fails if `path_guard::check` refuses `--cert-output`, `--key-output`, or
 /// `--challenge-dir` (system location, system filesystem such as `/proc` or
 /// `/sys`, a `.ssh` component, an empty path, or a symlink loop; Linux only),
-/// if a configured hook cannot be resolved or inspected (Unix only), if hook
-/// violations are found without `--unsafe-hooks`, if auto-generating the
-/// account key is refused for a blank password file or fails to generate,
-/// encrypt, or write it, or if `--cert-output`
-/// does not exist while `--key-output` does and neither `--reuse-key` nor
-/// `--force` is set.
+/// if two of the three files are the same, if a configured hook cannot be resolved or inspected (Unix only), if hook
+/// violations are found without `--unsafe-hooks`, if `key_file::check` refuses
+/// to replace the existing key, or if auto-generating the account key is
+/// refused for a blank password or fails to generate, encrypt, or write it.
 // NOT cancel-safe: writes account-key file via cmd_generate_key.
-pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
+pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<KeyFile> {
     // First, so that not even an account key is created before a refusal.
     for (option, path) in [
         ("--cert-output", Some(&args.cert_output)),
@@ -52,6 +53,14 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
                 .with_context(|| format!("cannot use {option}"))?;
         }
     }
+    path_guard::check_distinct(
+        &cli.account_key,
+        &[
+            ("--cert-output", &args.cert_output),
+            ("--key-output", &args.key_output),
+        ],
+    )
+    .await?;
 
     hook_check::validate_all_hooks(
         &[
@@ -62,26 +71,17 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
         cli.unsafe_hooks,
     )?;
 
+    let key_file = key_file::check(cli, args).await?;
+
     if args.generate_account_key_if_missing && !fs_secure::path_exists(&cli.account_key).await {
         info!(
             "--generate-account-key-if-missing set and {} does not exist: generating {} account key",
             cli.account_key.display(),
             args.account_key_algorithm,
         );
-        let password = resolve_account_key_password(
-            cli.account_key_password
-                .as_ref()
-                .map(secrecy::ExposeSecret::expose_secret),
-            cli.account_key_password_file.as_deref(),
-        )
-        .await
-        .context("failed to auto-generate account key")?;
-        refuse_blank_password_file(
-            password.as_ref(),
-            cli.account_key_password_file.as_deref(),
-            "--account-key-password-file",
-        )
-        .context("failed to auto-generate account key")?;
+        let password = account_key_password(cli)
+            .await
+            .context("failed to auto-generate account key")?;
         cmd_generate_key(
             &cli.account_key,
             args.account_key_algorithm,
@@ -94,26 +94,5 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
         .context("failed to auto-generate account key")?;
     }
 
-    // Pre-flight: on fresh issuance (no existing cert), refuse to start
-    // when --key-output already points at a file but neither --reuse-key
-    // nor --force is set. Catches the footgun where the CA issues a cert
-    // and then fs_secure rejects the key write, orphaning the cert.
-    // Renewal paths (cert_output exists) bypass this: renewal::check may
-    // decide Skip (no write), and Renew/Reissue replace the existing key
-    // without --force (`RunContext::replacing_existing`).
-    if !args.force
-        && args.reuse_key.is_none()
-        && !fs_secure::path_exists(&args.cert_output).await
-        && fs_secure::path_exists(&args.key_output).await
-    {
-        anyhow::bail!(
-            "private key already exists at {} but no certificate found at {}: \
-             pass --reuse-key {} to reuse the key, or --force to overwrite",
-            args.key_output.display(),
-            args.cert_output.display(),
-            args.key_output.display(),
-        );
-    }
-
-    Ok(())
+    Ok(key_file)
 }

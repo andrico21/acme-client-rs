@@ -30,7 +30,9 @@ mod hook_check;
 mod jws;
 #[macro_use]
 mod output;
+mod password;
 mod path_guard;
+mod public_key;
 mod run_dispatch;
 mod sanitize;
 #[cfg(test)]
@@ -41,7 +43,7 @@ use anyhow::{Context as _, Result};
 use clap::{CommandFactory as _, FromArgMatches as _};
 use tracing::{error, info};
 
-use crate::account_key::{load_account_key_with_password, resolve_account_key_password};
+use crate::account_key::load_account_key;
 use crate::cli::{Cli, Commands};
 use crate::cli_config::{apply_config, load_config};
 use crate::client::AcmeClient;
@@ -298,18 +300,7 @@ pub(crate) async fn build_client(cli: &Cli) -> Result<AcmeClient> {
     });
 
     client::validate_directory_url(&cli.directory, tls, net)?;
-    let pw = resolve_account_key_password(
-        cli.account_key_password
-            .as_ref()
-            .map(secrecy::ExposeSecret::expose_secret),
-        cli.account_key_password_file.as_deref(),
-    )
-    .await?;
-    let key = load_account_key_with_password(
-        &cli.account_key,
-        pw.as_ref().map(secrecy::ExposeSecret::expose_secret),
-    )
-    .await?;
+    let key = load_account_key(cli).await?;
     if cli.insecure {
         tracing::warn!("TLS certificate verification is disabled (--insecure)");
     }

@@ -13,8 +13,6 @@ use anyhow::{Context as _, Result};
 use std::fs;
 use std::io;
 use std::path::Path;
-use tokio::fs::canonicalize;
-use tokio::fs::read_to_string;
 use tokio::task;
 use tokio::time::sleep;
 use tokio::time::timeout;
@@ -25,10 +23,14 @@ use crate::csr::{
     build_csr_with_keypair, encrypt_private_key, generate_csr, load_keypair_from_pem_file,
 };
 use crate::outln;
+use crate::password::Password;
+use crate::path_guard;
+use crate::public_key::{self, PublicKey};
 use crate::types::{Order, OrderStatus};
 
 use super::super::run_hook;
 use super::RunContext;
+use super::key_file::KeyFile;
 
 /// Runs the finalize phase: builds and submits the CSR, polls until the order
 /// is `valid`, downloads the certificate, saves the key and certificate, then
@@ -39,7 +41,7 @@ use super::RunContext;
 /// Fails if CSR generation or loading `--reuse-key` fails, the `finalize`
 /// request or polling fails (including an `invalid` order or the 10-minute
 /// timeout), the order has no certificate URL or downloading fails, the
-/// password file cannot be read, key encryption fails, writing the key or
+/// download is not a certificate for the CSR's key, the password file cannot be read, key encryption fails, writing the key or
 /// certificate fails (after attempting to restore the old pair), or the hook
 /// fails.
 // NOT cancel-safe: generates CSR (off-runtime), submits to CA, polls until
@@ -50,15 +52,16 @@ use super::RunContext;
 // so extracting them adds no cancellation point the inline awaits did not
 // already have; the contract is that the caller must not drop `finalize`.
 pub(super) async fn finalize(
-    ctx: &mut RunContext<'_>,
+    ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     order: Order,
     order_url: &url::Url,
 ) -> Result<()> {
-    let (submitted, key_pem) = submit_csr(ctx, client, order).await?;
+    let (submitted, key_pem, csr_key) = submit_csr(ctx, client, order).await?;
     let issued = poll_until_issued(ctx, client, submitted, order_url).await?;
     let cert = download_certificate(ctx, client, issued).await?;
-    let password = resolve_key_password(ctx).await?;
+    public_key::check_download(&cert.pem, Some(&csr_key))?;
+    let password = key_password(ctx).await?;
     let (key_bytes, key_encrypted) = encode_key_bytes(key_pem, password).await?;
     let skip_key_write =
         persist_pair(ctx, key_bytes, &cert, |path, pem| fs::write(path, pem)).await?;
@@ -70,7 +73,8 @@ pub(super) async fn finalize(
 }
 
 /// Generates a fresh CSR key pair (or loads `--reuse-key`) and submits the CSR
-/// to the order's `finalize` URL.
+/// to the order's `finalize` URL. Returns the new order state, the private key
+/// and its public key.
 ///
 /// # Errors
 ///
@@ -83,7 +87,7 @@ async fn submit_csr(
     ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     order: Order,
-) -> Result<(Order, zeroize::Zeroizing<String>)> {
+) -> Result<(Order, zeroize::Zeroizing<String>, PublicKey)> {
     info!(
         "Step {}: Finalizing order",
         if ctx.pre_authorize { 5_i32 } else { 4_i32 }
@@ -103,11 +107,12 @@ async fn submit_csr(
     })
     .await
     .context("CSR generation task panicked")??;
+    let csr_key = public_key::of_csr(&csr_der)?;
     let submitted = client.finalize_order(&order.finalize, &csr_der).await?;
     if !ctx.json && !ctx.silent {
         outln!("Order status: {}", submitted.status);
     }
-    Ok((submitted, key_pem))
+    Ok((submitted, key_pem, csr_key))
 }
 
 /// Polls the order URL until its status is `valid`, honoring the server's
@@ -223,34 +228,21 @@ async fn download_certificate(
     })
 }
 
-/// Takes the key password from `--key-password` (consuming it) or the trimmed
-/// first line of `--key-password-file` when it is non-empty; `None` if neither
-/// yields one.
+/// The password for the new private key, or `None` if none was given or the
+/// key file is kept as it is.
 ///
 /// # Errors
 ///
 /// Fails if the `--key-password-file` cannot be read.
-// cancel-safe: only consumes an in-memory CLI password synchronously or reads
-// the password file; it does not modify external state.
-async fn resolve_key_password(ctx: &mut RunContext<'_>) -> Result<Option<secrecy::SecretString>> {
-    if let Some(pw) = ctx.key_password.take() {
-        return Ok(Some(pw));
-    }
-    let Some(path) = ctx.key_password_file else {
+// NOT cancel-safe: see `PasswordFiles::resolve`.
+async fn key_password(ctx: &RunContext<'_>) -> Result<Option<Password>> {
+    if ctx.key_file == KeyFile::Keep {
         return Ok(None);
-    };
-    fs_secure::warn_if_world_readable_async(path, "password").await;
-    let content = zeroize::Zeroizing::new(
-        read_to_string(path)
-            .await
-            .with_context(|| format!("failed to read password file: {}", path.display()))?,
-    );
-    Ok(content
-        .lines()
-        .next()
-        .map(str::trim)
-        .filter(|pw| !pw.is_empty())
-        .map(secrecy::SecretString::from))
+    }
+    ctx.cli
+        .password_files
+        .resolve("--key-password", ctx.key_password, ctx.key_password_file)
+        .await
 }
 
 /// Encrypts the PEM private key with `password` when given, returning the key
@@ -263,14 +255,13 @@ async fn resolve_key_password(ctx: &mut RunContext<'_>) -> Result<Option<secrecy
 // persistence; cancellation can leave the issued cert/key pair incomplete.
 async fn encode_key_bytes(
     key_pem: zeroize::Zeroizing<String>,
-    password: Option<secrecy::SecretString>,
+    password: Option<Password>,
 ) -> Result<(zeroize::Zeroizing<Vec<u8>>, bool)> {
     let key_encrypted = password.is_some();
     let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(secret) = password {
         let key_pem_owned = key_pem;
         let encrypted = task::spawn_blocking(move || {
-            use secrecy::ExposeSecret as _;
-            encrypt_private_key(&key_pem_owned, secret.expose_secret()).map(String::into_bytes)
+            encrypt_private_key(&key_pem_owned, secret.expose()).map(String::into_bytes)
         })
         .await
         .context("scrypt encryption task panicked")??;
@@ -288,8 +279,8 @@ async fn encode_key_bytes(
 /// # Errors
 ///
 /// Fails if writing the key (or chmodding the reused key) fails, including
-/// refusing an existing key file unless `--force` is set or a certificate
-/// already exists at `--cert-output`, refusing a symlink or protected path, or
+/// refusing an existing key file that the preflight did not allow to replace,
+/// refusing a symlink or protected path, or
 /// if the blocking task panics.
 // NOT cancel-safe: writes or chmods the private-key path; dropping may leave
 // persistence incomplete even though the order has already been finalized.
@@ -297,35 +288,26 @@ async fn persist_private_key(
     ctx: &RunContext<'_>,
     key_bytes: zeroize::Zeroizing<Vec<u8>>,
 ) -> Result<bool> {
-    // --reuse-key path == --key-output path → on-disk file is the source of
-    // truth; skip the write so we don't trip the SEC-08 "refusing to
-    // overwrite" guardrail and don't re-encode an unchanged key.
-    let skip_key_write = if let Some(src) = ctx.reuse_key {
-        paths_resolve_same(src, ctx.key_output).await
-    } else {
-        false
-    };
     let key_output_owned = ctx.key_output.to_path_buf();
     let key_display = ctx.key_output.display().to_string();
-    if skip_key_write {
-        task::spawn_blocking(move || fs_secure::ensure_secret_perms(&key_output_owned))
-            .await
-            .context("ensure_secret_perms task panicked")?
-            .with_context(|| format!("failed to re-assert 0600 on {key_display}"))?;
-    } else {
-        let overwrite = if ctx.force || ctx.replacing_existing {
-            Overwrite::Allow
-        } else {
-            Overwrite::Forbid
-        };
-        task::spawn_blocking(move || {
-            fs_secure::write_secret_file(&key_output_owned, &key_bytes, overwrite)
-        })
-        .await
-        .context("write_secret_file task panicked")?
-        .with_context(|| format!("failed to write private key to {key_display}"))?;
-    }
-    Ok(skip_key_write)
+    let overwrite = match ctx.key_file {
+        KeyFile::Create => Overwrite::Forbid,
+        KeyFile::Replace => Overwrite::Allow,
+        KeyFile::Keep => {
+            task::spawn_blocking(move || fs_secure::ensure_secret_perms(&key_output_owned))
+                .await
+                .context("ensure_secret_perms task panicked")?
+                .with_context(|| format!("failed to re-assert 0600 on {key_display}"))?;
+            return Ok(true);
+        }
+    };
+    task::spawn_blocking(move || {
+        fs_secure::write_secret_file(&key_output_owned, &key_bytes, overwrite)
+    })
+    .await
+    .context("write_secret_file task panicked")?
+    .with_context(|| format!("failed to write private key to {key_display}"))?;
+    Ok(false)
 }
 
 /// Prints the private-key outcome unless `--json` or `--silent` is set.
@@ -353,9 +335,9 @@ type CertWriter = fn(&Path, &[u8]) -> io::Result<()>;
 /// Write the key, then the certificate. Returns whether the key file was kept
 /// as it is (`--reuse-key`).
 ///
-/// The order matters: after a crash between the two, the old certificate is
-/// still due and the next run repairs the pair. The other way round, a fresh
-/// certificate without its key would make later runs skip.
+/// After a crash between the two, the old certificate stays next to the new
+/// key, and the next run stops because they do not belong together. With
+/// `--force`, the old certificate is still due and that run repairs the pair.
 ///
 /// # Errors
 ///
@@ -532,36 +514,37 @@ async fn run_cert_issued_hook(ctx: &RunContext<'_>, key_encrypted: bool) -> Resu
     Ok(())
 }
 
-/// Check both output paths before anything is ordered. A certificate that
-/// cannot be saved is wasted and still counts against the CA's rate limits.
+/// Check the key password and both output paths before anything is ordered. A
+/// certificate that cannot be saved is wasted and still counts against the
+/// CA's rate limits.
 ///
 /// # Errors
 ///
-/// Fails if `--reuse-key` resolves to the account key, if `--key-output`
-/// resolves to the account key (unless `--reuse-key` resolves to that same
-/// `--key-output` file, in which case the key target is skipped entirely), if
-/// a target that will be written fails the `fs_secure` checks (system path,
-/// symlinked key, directory, unwritable file, or uncreatable parent), or if
+/// Fails if `--reuse-key` is the account key, if a new key file is to be
+/// written and its password is blank or cannot be read, if a target that will be written fails the `fs_secure` checks (system path,
+/// symlinked key, key that is a mount point, directory, unwritable file, or
+/// uncreatable parent), or if
 /// the blocking task panics.
 // cancel-safe: at worst leaves an empty temporary file or a new directory.
 pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
     if let Some(src) = ctx.reuse_key
-        && paths_resolve_same(src, &ctx.cli.account_key).await
+        && path_guard::is_same_file(src, &ctx.cli.account_key).await?
     {
         anyhow::bail!(
             "--reuse-key {} is the account key; choose another key",
             src.display()
         );
     }
-    let keeps_key_file = match ctx.reuse_key {
-        Some(src) => paths_resolve_same(src, ctx.key_output).await,
-        None => false,
-    };
-    if !keeps_key_file && paths_resolve_same(&ctx.cli.account_key, ctx.key_output).await {
-        anyhow::bail!(
-            "--key-output {} is the account key; choose another path",
+    let keeps_key_file = ctx.key_file == KeyFile::Keep;
+    if keeps_key_file && (ctx.key_password.is_some() || ctx.key_password_file.is_some()) {
+        tracing::warn!(
+            "private key {} is not protected by a password: the file of a reused key is kept \
+             as it is, and the given password is ignored",
             ctx.key_output.display()
         );
+    }
+    if let Some(password) = key_password(ctx).await? {
+        password.refuse_blank()?;
     }
     let key = (!keeps_key_file).then(|| ctx.key_output.to_path_buf());
     let cert = ctx.cert_output.to_path_buf();
@@ -573,14 +556,4 @@ pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
     })
     .await
     .context("output check task panicked")?
-}
-
-/// Whether `first` and `second` canonicalize to the same path, falling back to
-/// exact `Path` equality when either canonicalization fails.
-// cancel-safe: read-only canonicalize lookups, no side effects.
-async fn paths_resolve_same(first: &Path, second: &Path) -> bool {
-    match (canonicalize(first).await, canonicalize(second).await) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => first == second,
-    }
 }

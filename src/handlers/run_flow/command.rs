@@ -2,7 +2,6 @@
 
 use crate::cleanup::CleanupRegistry;
 use crate::cli::{Cli, RunArgs};
-use crate::fs_secure;
 use crate::types::ChallengeType;
 use anyhow::Result;
 
@@ -21,8 +20,8 @@ use super::{
 ///
 /// Fails if the challenge type is unknown, a wildcard is paired with a
 /// non-DNS challenge, preflight fails (unsafe output or challenge path,
-/// rejected hook, existing `--key-output` with no certificate and neither
-/// `--reuse-key` nor `--force`, or failed account-key auto-generation), an
+/// rejected hook, outputs that are the same file, an existing `--key-output`
+/// that this run may not replace, or failed account-key auto-generation), an
 /// input domain is not a valid identifier, the ARI client build in
 /// `renewal::check` fails, the output-path check fails, or the account,
 /// pre-authorization, order, authorization, or finalize step fails.
@@ -48,10 +47,9 @@ pub(crate) async fn cmd_run(
     // wildcard rejection happens before any side effect (account-key gen).
     check_wildcard_compatible(&args.domains, &challenge_type)?;
 
-    preflight::run(cli, args).await?;
+    let key_file = preflight::run(cli, args).await?;
 
-    let mut ctx = RunContext::build(cli, args, challenge_type, cleanup_registry)?;
-    ctx.replacing_existing = fs_secure::path_exists(ctx.cert_output).await;
+    let mut ctx = RunContext::build(cli, args, challenge_type, key_file, cleanup_registry)?;
 
     match renewal::check(&mut ctx).await? {
         renewal::RenewalDecision::Skip => return Ok(()),
@@ -70,7 +68,7 @@ pub(crate) async fn cmd_run(
 
     authorize::authorize(&ctx, &mut client, &order).await?;
 
-    finalize::finalize(&mut ctx, &mut client, order, &order_url).await?;
+    finalize::finalize(&ctx, &mut client, order, &order_url).await?;
 
     Ok(())
 }

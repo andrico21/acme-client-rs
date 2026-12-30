@@ -159,7 +159,7 @@ fn check_can_create(path: &Path) -> Result<()> {
 /// # Errors
 ///
 /// Fails if `path_guard::check_blocking` refuses `path`; if `path` exists and
-/// is a symlink or a directory; or if [`check_can_create`] fails (for example,
+/// is a symlink, a directory or a mount point; or if [`check_can_create`] fails (for example,
 /// the parent directory cannot be created, `path` has no file name, or the
 /// temporary file cannot be created, written, or removed).
 ///
@@ -179,8 +179,49 @@ pub(crate) fn check_secret_target(path: &Path) -> Result<()> {
         if meta.is_dir() {
             bail!("{} is a directory", path.display());
         }
+        #[cfg(target_os = "linux")]
+        if is_mount_point(path) {
+            bail!(
+                "{} is a mount point, so it cannot be replaced; mount its directory instead",
+                path.display()
+            );
+        }
     }
     check_can_create(path)
+}
+
+/// Whether a filesystem or a single file is mounted at `path`, as with
+/// `docker run -v ./key.pem:/data/key.pem`. A rename cannot replace it.
+#[cfg(target_os = "linux")]
+fn is_mount_point(path: &Path) -> bool {
+    let (Ok(real), Ok(table)) = (
+        fs::canonicalize(path),
+        fs::read_to_string("/proc/self/mountinfo"),
+    ) else {
+        return false;
+    };
+    is_in_mount_table(&table, &real)
+}
+
+/// Whether `table`, in the format of `/proc/self/mountinfo`, has a mount at
+/// `real`.
+#[cfg(target_os = "linux")]
+fn is_in_mount_table(table: &str, real: &Path) -> bool {
+    let Some(name) = real.to_str() else {
+        return false;
+    };
+    // The kernel escapes these characters. The backslash must go first.
+    let escaped = [
+        ('\\', "\\134"),
+        (' ', "\\040"),
+        ('\t', "\\011"),
+        ('\n', "\\012"),
+    ]
+    .into_iter()
+    .fold(name.to_owned(), |text, (from, to)| text.replace(from, to));
+    table
+        .lines()
+        .any(|line| line.split(' ').nth(4) == Some(escaped.as_str()))
 }
 
 /// Check that `fs::write` could write `path`, without changing it.
@@ -468,6 +509,23 @@ mod tests {
         let _unused = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(path)
+    }
+
+    /// Line 2 is what `docker run -v ./key.pem:/data/key.pem` adds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mounted_files_are_found_in_the_mount_table() {
+        let table = "\
+25 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+90 25 8:1 /srv/key.pem /data/key.pem rw,relatime - ext4 /dev/sda1 rw
+91 25 8:1 /srv/k /data/my\\040key\\134.pem rw,relatime - ext4 /dev/sda1 rw
+";
+        for mounted in ["/", "/data/key.pem", "/data/my key\\.pem"] {
+            assert!(is_in_mount_table(table, Path::new(mounted)), "{mounted}");
+        }
+        for other in ["/data", "/data/cert.pem", "/srv/key.pem", "/data/my"] {
+            assert!(!is_in_mount_table(table, Path::new(other)), "{other}");
+        }
     }
 
     #[test]

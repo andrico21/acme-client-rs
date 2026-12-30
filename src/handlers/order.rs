@@ -6,6 +6,7 @@ use crate::client::NetFlags;
 use crate::fs_secure;
 use crate::fs_secure::Overwrite;
 use crate::path_guard;
+use crate::public_key;
 use crate::types::Directory;
 use alloc::collections::BTreeMap;
 use std::path::Path;
@@ -212,11 +213,11 @@ pub(crate) async fn cmd_respond_challenge(cli: &Cli, url: &str) -> Result<()> {
 
 /// Generates a CSR key for `domains`, saves the private key to `key_output`, and submits the CSR to `finalize_url`.
 ///
-/// The key is encrypted when `key_password` is given (it takes precedence over `key_password_file`) or when the trimmed first line of `key_password_file` is non-empty; `force` permits overwriting an existing regular key file (a symlink is still refused).
+/// The key is encrypted when `key_password` is given (it takes precedence over `key_password_file`) or `key_password_file` is given; `force` permits overwriting an existing regular key file (a symlink is still refused).
 ///
 /// # Errors
 ///
-/// Fails if URL validation or parsing fails, any domain is invalid, `build_client` fails, the password file cannot be read, CSR generation or encryption fails or panics in a blocking task, the key write fails (including a path refused by the guard, an existing file without `force`, or a symlink even with `force`) or its blocking task panics, or the finalize request fails (transport or CA rejection) or its response is invalid JSON.
+/// Fails if URL validation or parsing fails, any domain is invalid, `key_output` is the account key, the password is blank or its file cannot be read, `build_client` fails, CSR generation or encryption fails or panics in a blocking task, the key write fails (including a path refused by the guard, an existing file without `force`, or a symlink even with `force`) or its blocking task panics, or the finalize request fails (transport or CA rejection) or its response is invalid JSON.
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per command-line option"
@@ -230,7 +231,7 @@ pub(crate) async fn cmd_finalize(
     domains: &[String],
     cert_key_alg: CertKeyAlgorithm,
     key_output: &Path,
-    key_password: Option<secrecy::SecretString>,
+    key_password: Option<&secrecy::SecretString>,
     key_password_file: Option<&Path>,
     force: bool,
 ) -> Result<()> {
@@ -247,6 +248,14 @@ pub(crate) async fn cmd_finalize(
         .iter()
         .map(|domain| Identifier::from_str_auto(domain).map(|id| id.value_str().into_owned()))
         .collect::<Result<Vec<_>>>()?;
+    path_guard::check_distinct(&cli.account_key, &[("--key-output", key_output)]).await?;
+    let password = cli
+        .password_files
+        .resolve("--key-password", key_password, key_password_file)
+        .await?;
+    if let Some(given) = &password {
+        given.refuse_blank()?;
+    }
     let mut client = build_client(cli).await?;
     let domains_for_csr = normalized.clone();
     let (csr_der, key_pem) =
@@ -254,34 +263,13 @@ pub(crate) async fn cmd_finalize(
             .await
             .context("CSR generation task panicked")??;
 
-    let password: Option<secrecy::SecretString> = if let Some(pw) = key_password {
-        Some(pw)
-    } else if let Some(path) = key_password_file {
-        fs_secure::warn_if_world_readable_async(path, "password").await;
-        let content = zeroize::Zeroizing::new(
-            fs::read_to_string(path)
-                .await
-                .with_context(|| format!("failed to read password file: {}", path.display()))?,
-        );
-        let pw: Option<String> = content
-            .lines()
-            .next()
-            .map(|line| line.trim().to_owned())
-            .filter(|pw| !pw.is_empty());
-        pw.map(secrecy::SecretString::from)
-    } else {
-        None
-    };
-
     let key_encrypted = password.is_some();
     let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(secret) = password {
         let key_pem_owned = key_pem;
-        let encrypted = task::spawn_blocking(move || {
-            use secrecy::ExposeSecret as _;
-            encrypt_private_key(&key_pem_owned, secret.expose_secret())
-        })
-        .await
-        .context("scrypt encryption task panicked")??;
+        let encrypted =
+            task::spawn_blocking(move || encrypt_private_key(&key_pem_owned, secret.expose()))
+                .await
+                .context("scrypt encryption task panicked")??;
         zeroize::Zeroizing::new(encrypted.into_bytes())
     } else {
         zeroize::Zeroizing::new(key_pem.as_bytes().to_vec())
@@ -372,12 +360,13 @@ pub(crate) async fn cmd_poll_order(cli: &Cli, url: &str) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails if the path guard refuses `output` or its check task panics, URL validation or parsing fails, `build_client` fails, `download_certificate` fails (transport, CA rejection, or non-UTF-8 body), or writing `output` fails.
+/// Fails if the path guard refuses `output` or its check task panics, `output` is the account key, URL validation or parsing fails, `build_client` fails, `download_certificate` fails (transport, CA rejection, or non-UTF-8 body), the download is not a certificate, or writing `output` fails.
 // NOT cancel-safe: downloads certificate then writes to disk. Drop between
 // download and write loses the issued cert (re-download possible only if
 // the URL is preserved externally).
 pub(crate) async fn cmd_download_cert(cli: &Cli, url: &str, output: &Path) -> Result<()> {
     path_guard::check(output).await?;
+    path_guard::check_distinct(&cli.account_key, &[("--output", output)]).await?;
     let (tls, net) = client::policies_from_cli_flags(NetFlags {
         insecure: cli.insecure,
         allow_private_network: cli.allow_private_network,
@@ -389,6 +378,7 @@ pub(crate) async fn cmd_download_cert(cli: &Cli, url: &str, output: &Path) -> Re
         .with_context(|| format!("not a valid URL: {url}"))?;
     let mut client = build_client(cli).await?;
     let cert = client.download_certificate(&target).await?;
+    public_key::check_download(&cert, None)?;
     fs::write(output, &cert)
         .await
         .with_context(|| format!("failed to write certificate to {}", output.display()))?;

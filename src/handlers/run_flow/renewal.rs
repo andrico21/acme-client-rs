@@ -499,6 +499,7 @@ mod tests {
     )]
     #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
+    use super::super::key_file::KeyFile;
     use super::*;
     use crate::cleanup::CleanupRegistry;
     use crate::jws::AccountKey;
@@ -694,7 +695,13 @@ mod tests {
         fn ctx(&self) -> Result<RunContext<'_>> {
             let args = self.run_args()?;
             let challenge_type = ChallengeType::parse_strict(&args.challenge_type)?;
-            RunContext::build(&self.cli, args, challenge_type, &self.registry)
+            RunContext::build(
+                &self.cli,
+                args,
+                challenge_type,
+                KeyFile::Create,
+                &self.registry,
+            )
         }
     }
 

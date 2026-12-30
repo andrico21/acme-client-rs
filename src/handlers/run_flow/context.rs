@@ -12,6 +12,8 @@ use core::num::NonZeroUsize;
 use std::path::Path;
 use tokio::sync::OnceCell;
 
+use super::key_file::KeyFile;
+
 /// Shared state for every phase of the run subcommand.
 ///
 /// Built once in `cmd_run` from CLI args and normalized inputs; each phase
@@ -49,9 +51,8 @@ pub(super) struct RunContext<'ctx> {
     pub days: Option<u32>,
     /// Password used to encrypt the saved private key; `None` falls back to
     /// `key_password_file`, and the key is stored unencrypted when neither is set.
-    pub key_password: Option<secrecy::SecretString>,
-    /// File whose first line, trimmed, is the private-key encryption password;
-    /// `None` uses no file, and a blank first line yields no password.
+    pub key_password: Option<&'ctx secrecy::SecretString>,
+    /// File whose first line, trimmed, is the private-key encryption password.
     pub key_password_file: Option<&'ctx Path>,
     /// Script run after a dns-01, dns-persist-01, or tls-alpn-01 challenge is
     /// provisioned, before the CA validates it (not run for http-01); `None`
@@ -79,11 +80,8 @@ pub(super) struct RunContext<'ctx> {
     pub cert_key_alg: CertKeyAlgorithm,
     /// CA certificate profile name sent with the order; `None` uses the CA default.
     pub profile: Option<&'ctx str>,
-    /// Whether to overwrite an existing private key even without a certificate; renewal overwrites without it.
-    pub force: bool,
-    /// `cert_output` existed when the run started, so this run replaces that
-    /// certificate and may overwrite its key. Set in `cmd_run`.
-    pub replacing_existing: bool,
+    /// What to do with the file at `key_output`, as decided by the preflight.
+    pub key_file: KeyFile,
     /// Contact email address sent in the `newAccount` request as `mailto:`;
     /// `None` omits the contact field.
     pub contact: Option<&'ctx str>,
@@ -125,6 +123,7 @@ impl<'ctx> RunContext<'ctx> {
         cli: &'ctx Cli,
         args: &'ctx RunArgs,
         challenge_type: ChallengeType,
+        key_file: KeyFile,
         cleanup_registry: &'ctx CleanupRegistry,
     ) -> Result<Self> {
         let domains: Vec<String> = args
@@ -149,7 +148,7 @@ impl<'ctx> RunContext<'ctx> {
             key_output: &args.key_output,
             reuse_key: args.reuse_key.as_deref(),
             days: args.days,
-            key_password: args.key_password.clone(),
+            key_password: args.key_password.as_ref(),
             key_password_file: args.key_password_file.as_deref(),
             on_challenge_ready: args.on_challenge_ready.as_deref(),
             on_cert_issued: args.on_cert_issued.as_deref(),
@@ -163,8 +162,7 @@ impl<'ctx> RunContext<'ctx> {
             persist_until: args.persist_until,
             cert_key_alg: args.cert_key_algorithm,
             profile: args.profile.as_deref(),
-            force: args.force,
-            replacing_existing: false,
+            key_file,
             contact: args.contact.as_deref(),
             cleanup_registry,
             domains,
