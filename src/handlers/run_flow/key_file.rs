@@ -25,32 +25,54 @@ pub(super) enum KeyFile {
     Keep,
 }
 
-/// Decide what to do with the key file, before the CA is contacted.
-///
-/// Only `--force` replaces a key without a proof that it belongs to the
-/// certificate at `--cert-output`: it could be in use for something else. The
-/// exception is a run that was killed while it wrote the certificate, which
-/// the backup of the old key shows.
+/// Repair what an interrupted run left, and then [`check`]. Call this only with
+/// the lock of [`super::run_lock`].
 ///
 /// # Errors
 ///
-/// Fails if [`settle_last_run`] fails, if a key exists and there is no
-/// certificate, if the two do not belong together, or if they cannot be
+/// Fails if [`settle_last_run`] or [`check`] fails.
+// NOT cancel-safe: can move or delete a key backup.
+pub(super) async fn repair_and_check(cli: &Cli, args: &RunArgs) -> Result<KeyFile> {
+    match settle_last_run(cli, args).await? {
+        LastRun::CutOff if !reuses_key_file(args).await? => Ok(KeyFile::Replace),
+        LastRun::CutOff | LastRun::Settled => check(cli, args).await,
+    }
+}
+
+/// Whether `--reuse-key` is the file at `--key-output`.
+///
+/// # Errors
+///
+/// Fails if [`path_guard::is_same_file`] fails.
+// cancel-safe: only reads.
+pub(super) async fn reuses_key_file(args: &RunArgs) -> Result<bool> {
+    match &args.reuse_key {
+        Some(reused) => path_guard::is_same_file(reused, &args.key_output).await,
+        None => Ok(false),
+    }
+}
+
+/// Decide what to do with the key file, before anything is ordered.
+///
+/// Only `--force` replaces a key without a proof that it belongs to the
+/// certificate at `--cert-output`: it could be in use for something else. The
+/// exception is a run that was killed while it wrote the certificate, see
+/// [`repair_and_check`].
+///
+/// # Errors
+///
+/// Fails if a key exists and there is no certificate, if the two do not belong together, or if they cannot be
 /// compared: the certificate is not readable, or the key has an unsupported
 /// type, or it is encrypted and `--key-password` or `--key-password-file` is
 /// missing, wrong or unreadable.
-// NOT cancel-safe: reads the key password, see `PasswordFiles::resolve`, and
-// can move or delete a key backup.
+// NOT cancel-safe: reads the key password, see `PasswordFiles::resolve`.
 pub(super) async fn check(cli: &Cli, args: &RunArgs) -> Result<KeyFile> {
     let key = &args.key_output;
     let cert = &args.cert_output;
-    let last_run = settle_last_run(cli, args).await?;
-    if let Some(reused) = &args.reuse_key
-        && path_guard::is_same_file(reused, key).await?
-    {
+    if reuses_key_file(args).await? {
         return Ok(KeyFile::Keep);
     }
-    if args.force || last_run == LastRun::CutOff {
+    if args.force {
         return Ok(KeyFile::Replace);
     }
     if !path_exists(key).await {

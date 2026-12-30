@@ -28,10 +28,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use super::finalize::{Issued, recovery_command};
 use super::key_file::KeyFile;
-use super::save::persist_pair;
-use super::{RunContext, cmd_run};
+use super::save::{persist_pair, stage_key};
+use super::{RunContext, cmd_run, run_lock};
 use crate::cli::{Cli, Commands};
-use crate::csr::pem_to_der;
+use crate::public_key::first_certificate;
 use crate::run_dispatch::handle_simple_command;
 #[cfg(unix)]
 use crate::test_support::{CapturedLog, write_hook};
@@ -98,7 +98,7 @@ fn issue_for_last_csr(requests: &[CapturedRequest]) -> Result<Vec<u8>> {
 
 /// Whether the certificate and the unencrypted key belong together.
 pub(super) fn is_pair(cert_pem: &str, key_pem: &str) -> Result<bool> {
-    let der = pem_to_der(cert_pem)?;
+    let der = first_certificate(cert_pem)?;
     let (_, cert) = X509Certificate::from_der(&der)?;
     let key = KeyPair::from_pem(key_pem)?;
     Ok(cert.public_key().subject_public_key.data.as_ref() == key.public_key_raw())
@@ -171,6 +171,12 @@ impl Flow {
     /// then accepts an order.
     async fn with_order_errors(problems: &[&str]) -> Result<Self> {
         Self::build(problems, &["valid"], None).await
+    }
+
+    /// The first run has to pass a challenge.
+    #[cfg(unix)]
+    pub(super) async fn with_challenge() -> Result<Self> {
+        Self::build(&[], &["pending", "valid"], None).await
     }
 
     /// The CA answers the certificate download with `body`.
@@ -380,7 +386,7 @@ impl Flow {
     }
 
     /// The command line `args` for this mock CA and its account key.
-    fn cli(&self, args: &[&str]) -> Result<Cli> {
+    pub(super) fn cli(&self, args: &[&str]) -> Result<Cli> {
         let directory = format!("{}/directory", self.base);
         let account_key = self.path("account.key").display().to_string();
         let mut command_line = vec![
@@ -406,11 +412,12 @@ impl Flow {
         self.tmp.path()
     }
 
-    /// The names of all files, sorted.
+    /// The names of all files, sorted, without lock files: those always stay.
     pub(super) fn file_names(&self) -> Result<Vec<String>> {
         let mut names: Vec<String> = fs::read_dir(self.folder())?
             .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
             .collect::<Result<_>>()?;
+        names.retain(|name| !name.starts_with(".acme-lock."));
         names.sort();
         Ok(names)
     }
@@ -438,10 +445,21 @@ impl Flow {
     }
 }
 
-/// Save `cert` and `key` as `cert.pem` and `key.pem` in `folder`, as `run` does
-/// after the download. `writer` writes the certificate.
+/// Save `cert` and `key` as `cert.pem` and `key.pem` in `folder`, as `run` does,
+/// and with its lock. `writer` writes the certificate.
 pub(super) async fn save_in(
     folder: &Path,
+    cert: &str,
+    key: &str,
+    writer: fn(&Path, &[u8]) -> io::Result<()>,
+) -> Result<()> {
+    let paths = [folder.join("cert.pem"), folder.join("key.pem")];
+    save_to([&paths[0], &paths[1]], cert, key, writer).await
+}
+
+/// [`save_in`] with any paths for the certificate and the key.
+pub(super) async fn save_to(
+    paths: [&Path; 2],
     cert: &str,
     key: &str,
     writer: fn(&Path, &[u8]) -> io::Result<()>,
@@ -450,9 +468,9 @@ pub(super) async fn save_in(
         "acme-client-rs",
         "run",
         "--cert-output",
-        &folder.join("cert.pem").display().to_string(),
+        &paths[0].display().to_string(),
         "--key-output",
-        &folder.join("key.pem").display().to_string(),
+        &paths[1].display().to_string(),
         "example.com",
     ])?;
     let Commands::Run(args) = &cli.command else {
@@ -460,20 +478,21 @@ pub(super) async fn save_in(
     };
     let registry = CleanupRegistry::new();
     let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
-    let key_file = if folder.join("cert.pem").exists() {
+    let key_file = if paths[0].exists() {
         KeyFile::Replace
     } else {
         KeyFile::Create
     };
-    let ctx = RunContext::build(&cli, args, challenge, key_file, &registry)?;
+    let ctx = RunContext::build(&cli, args, challenge, &registry)?;
     let issued = Issued {
         pem: cert.to_owned(),
+        url: "https://ca.example/cert/1".parse()?,
         recovery: "RECOVERY COMMAND".to_owned(),
     };
     let key_bytes = zeroize::Zeroizing::new(key.as_bytes().to_vec());
-    persist_pair(&ctx, key_bytes, &issued, writer)
-        .await
-        .map(drop)
+    let _lock = run_lock::acquire(paths[1]).await?;
+    let new_key = stage_key(&ctx, key_file, key_bytes).await?;
+    persist_pair(&ctx, key_file, new_key, &issued, writer).await
 }
 
 /// The error text of a run that must fail.
@@ -799,7 +818,7 @@ fn recovery_command_is_complete_and_quoted() -> Result<()> {
     };
     let registry = CleanupRegistry::new();
     let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
-    let ctx = RunContext::build(&cli, args, challenge, KeyFile::Create, &registry)?;
+    let ctx = RunContext::build(&cli, args, challenge, &registry)?;
     assert_eq!(
         recovery_command(
             &ctx,

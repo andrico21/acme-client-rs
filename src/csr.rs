@@ -110,23 +110,6 @@ pub(crate) fn load_keypair_from_pem_file(path: &Path) -> Result<rcgen::KeyPair> 
         .with_context(|| format!("failed to parse --reuse-key PEM at {}", path.display()))
 }
 
-/// Decodes the first PEM block in `pem_data` to its raw DER contents.
-///
-/// The PEM label is not checked and text outside the block is ignored, so a
-/// block of the wrong type is decoded too; callers that need a certificate
-/// parse the returned DER themselves (the revoke path forwards it to the CA
-/// unparsed).
-///
-/// # Errors
-///
-/// Fails if `pem_data` has no complete BEGIN/END block, an empty or mismatched
-/// begin/end tag, a malformed header line (one without `:`), or a base64 body
-/// that does not decode.
-pub(crate) fn pem_to_der(pem_data: &str) -> Result<Vec<u8>> {
-    let parsed = pem::parse(pem_data).context("failed to parse PEM data")?;
-    Ok(parsed.contents().to_vec())
-}
-
 /// Encrypts an unencrypted PKCS#8 private key PEM with `password`.
 ///
 /// The result is an `ENCRYPTED PRIVATE KEY` PEM using PBES2 with scrypt

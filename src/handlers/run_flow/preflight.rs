@@ -19,16 +19,16 @@ use crate::account_key::account_key_password;
 use crate::cli::{Cli, RunArgs};
 use crate::handlers::account::cmd_generate_key;
 
-use super::key_file::{self, KeyFile};
+use super::claim::{self, Look};
 
 /// Runs preflight checks and side effects for `run` before `RunContext` is built.
 ///
 /// Guards `--cert-output`, `--key-output`, and `--challenge-dir` with
 /// `path_guard::check`, checks that both outputs and the account key are
-/// different files, validates hooks, decides what may happen to the file at
-/// `--key-output`, and optionally generates the account key at `--account-key`
-/// when `--generate-account-key-if-missing` is set and the key is missing.
-/// Never contacts the CA.
+/// different files, validates hooks, looks at the output files, and optionally
+/// generates the account key at `--account-key` when
+/// `--generate-account-key-if-missing` is set and the key is missing. Never
+/// contacts the CA.
 ///
 /// # Errors
 ///
@@ -36,11 +36,11 @@ use super::key_file::{self, KeyFile};
 /// `--challenge-dir` (system location, system filesystem such as `/proc` or
 /// `/sys`, a `.ssh` component, an empty path, or a symlink loop; Linux only),
 /// if two of the three files are the same, if a configured hook cannot be resolved or inspected (Unix only), if hook
-/// violations are found without `--unsafe-hooks`, if `key_file::check` refuses
-/// to replace the existing key, or if auto-generating the account key is
+/// violations are found without `--unsafe-hooks`, if `claim::look` refuses to
+/// replace the existing key, or if auto-generating the account key is
 /// refused for a blank password or fails to generate, encrypt, or write it.
 // NOT cancel-safe: writes account-key file via cmd_generate_key.
-pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<KeyFile> {
+pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<Look> {
     // First, so that not even an account key is created before a refusal.
     for (option, path) in [
         ("--cert-output", Some(&args.cert_output)),
@@ -71,7 +71,7 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<KeyFile> {
         cli.unsafe_hooks,
     )?;
 
-    let key_file = key_file::check(cli, args).await?;
+    let look = claim::look(cli, args).await?;
 
     if args.generate_account_key_if_missing && !fs_secure::path_exists(&cli.account_key).await {
         info!(
@@ -94,5 +94,5 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<KeyFile> {
         .context("failed to auto-generate account key")?;
     }
 
-    Ok(key_file)
+    Ok(look)
 }

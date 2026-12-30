@@ -1,90 +1,152 @@
-//! A lock that keeps a second run away while one repairs or saves its files.
+//! A lock that keeps other runs away from the files that a run will replace.
 //!
-//! It is on a file of its own. Other programs may lock the key file, for
+//! A run holds it from before it orders a certificate until both files are
+//! saved. It is on a file of its own: other programs may lock the key file, for
 //! example `flock key.pem acme-client-rs run`, and that must not stop a run.
+//!
+//! Several certificates can share one key file with `--reuse-key`. Their runs
+//! only read the key, so they share its lock, and each one locks its own
+//! certificate file.
+//!
+//! The lock file is never deleted. A run could otherwise lock a file that
+//! another run has just deleted, while a third one locks a new file.
 
-use std::fs::{self, File, TryLockError};
+#[cfg(unix)]
+use std::fs;
+use std::fs::{File, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result};
+use tokio::task;
 
 use super::key_backup;
-use crate::fs_secure;
 
-/// Holds the lock until it is dropped. If the process is killed, the kernel
-/// releases the lock, and the file that is left does not block anyone.
+/// Keeps other runs away until it is dropped. If the process is killed, the
+/// kernel releases the lock.
 #[derive(Debug)]
-pub(super) struct RunLock {
-    /// The lock file.
-    path: PathBuf,
-    /// Keeps the lock. Closed after [`Drop::drop`] deleted the file.
-    _file: File,
+pub(crate) struct RunLock {
+    /// The locked files. Those where locks do not work are missing.
+    files: Vec<File>,
+}
+
+impl RunLock {
+    /// Also lock `path`, and return whether that worked or locks do not work
+    /// there. If it returns `false`, another run holds the lock.
+    fn add(
+        &mut self,
+        path: &Path,
+        try_lock: impl FnOnce(&File) -> Result<(), TryLockError>,
+    ) -> bool {
+        let lock_path = key_backup::hidden_path(path, "lock");
+        let file = match open(&lock_path) {
+            Ok(file) => file,
+            Err(error) => {
+                tracing::debug!("No lock, cannot open {}: {error}", lock_path.display());
+                return true;
+            }
+        };
+        match try_lock(&file) {
+            Ok(()) => self.files.push(file),
+            Err(TryLockError::WouldBlock) => return false,
+            Err(TryLockError::Error(error)) => {
+                tracing::debug!("No lock, cannot lock {}: {error}", lock_path.display());
+            }
+        }
+        true
+    }
 }
 
 impl Drop for RunLock {
     fn drop(&mut self) {
-        fs_secure::remove_temp_file(&self.path);
+        // Closing the file is not enough: a child process that is just being
+        // started can still have it open.
+        for file in &self.files {
+            if let Err(error) = file.unlock() {
+                tracing::debug!("Could not release the lock: {error}");
+            }
+        }
     }
 }
 
-/// Take the lock for the private key at `key`.
+/// Take the lock for the private key at `key`, without waiting.
 ///
-/// Returns `None` if that is not possible, for example because the filesystem
-/// does not support locks. The run must continue then: the lock only protects
-/// against a second run at the same moment.
+/// Never stops a run because locks do not work, for example on a filesystem
+/// that does not support them. The run goes on without protection then.
 ///
 /// # Errors
 ///
-/// Fails only if another run holds the lock.
-pub(super) fn acquire(key: &Path) -> Result<Option<RunLock>> {
-    acquire_with(key, File::try_lock)
+/// Fails if another run holds the lock, or if the blocking task panics.
+// cancel-safe: at worst leaves an empty lock file or a new directory.
+pub(crate) async fn acquire(key: &Path) -> Result<RunLock> {
+    try_acquire(key).await?.with_context(|| busy(key))
 }
 
-/// [`acquire`] with a replaceable lock function, so that tests can let it fail.
+/// The error message for a lock that another run holds.
+pub(super) fn busy(key: &Path) -> String {
+    format!(
+        "another run is already replacing {} or its certificate, so this one stopped before the \
+         CA issued anything; try again when the other one is finished",
+        key.display()
+    )
+}
+
+/// [`acquire`] that returns `None` if another run holds the lock.
 ///
 /// # Errors
 ///
-/// Fails only if `try_lock` returns [`TryLockError::WouldBlock`].
-fn acquire_with(
+/// Fails if the blocking task panics.
+// cancel-safe: see `acquire`.
+pub(super) async fn try_acquire(key: &Path) -> Result<Option<RunLock>> {
+    let owned = key.to_path_buf();
+    task::spawn_blocking(move || lock_with(&owned, File::try_lock))
+        .await
+        .context("lock task panicked")
+}
+
+/// [`try_acquire`] for a run that replaces the certificate at `cert`, but not
+/// the private key at `key`. Other runs can do the same with this key.
+///
+/// # Errors
+///
+/// Fails if the blocking task panics.
+// cancel-safe: see `acquire`.
+pub(super) async fn try_acquire_shared(key: &Path, cert: &Path) -> Result<Option<RunLock>> {
+    let (shared, own) = (key.to_path_buf(), cert.to_path_buf());
+    task::spawn_blocking(move || {
+        let mut lock = lock_with(&shared, File::try_lock_shared)?;
+        lock.add(&own, File::try_lock).then_some(lock)
+    })
+    .await
+    .context("lock task panicked")
+}
+
+/// [`try_acquire`] with a replaceable lock function, so that tests can let it
+/// fail. The directory of `key` is created if it is missing.
+fn lock_with(
     key: &Path,
     try_lock: impl FnOnce(&File) -> Result<(), TryLockError>,
-) -> Result<Option<RunLock>> {
-    let path = key_backup::hidden_path(key, "lock");
-    let file = match open(&path) {
-        Ok(file) => file,
-        Err(error) => {
-            tracing::debug!("No lock, cannot open {}: {error}", path.display());
-            return Ok(None);
-        }
-    };
-    match try_lock(&file) {
-        Ok(()) if is_at(&file, &path) => Ok(Some(RunLock { path, _file: file })),
-        // The run that held the lock finished just now and deleted the file.
-        Ok(()) => Ok(None),
-        Err(TryLockError::WouldBlock) => bail!(
-            "another run is saving {} and its certificate right now; try again when it is finished",
-            key.display()
-        ),
-        Err(TryLockError::Error(error)) => {
-            tracing::debug!("No lock, cannot lock {}: {error}", path.display());
-            fs_secure::remove_temp_file(&path);
-            Ok(None)
-        }
-    }
+) -> Option<RunLock> {
+    let mut lock = RunLock { files: Vec::new() };
+    lock.add(key, try_lock).then_some(lock)
 }
 
-/// Open the lock file, and create it if it is missing.
+/// Open the lock file, and create it and its directory if they are missing.
 ///
 /// # Errors
 ///
-/// Fails if it cannot be opened for writing, or if it is a symlink.
+/// Fails if it cannot be opened, or if it is a symlink.
 #[cfg(unix)]
 fn open(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
-    // Without `O_NONBLOCK`, opening a pipe with this name would hang.
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    // Without `O_NONBLOCK`, opening a pipe with this name would hang. On NFS, a
+    // shared lock needs a readable file, and the other one a writable file.
     fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .create(true)
         .truncate(false)
@@ -93,8 +155,7 @@ fn open(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// There are no locks on other systems: the standard library cannot tell there
-/// whether two files are the same, see [`is_at`].
+/// There are no locks on other systems, because they are not tested there.
 ///
 /// # Errors
 ///
@@ -102,23 +163,6 @@ fn open(path: &Path) -> io::Result<File> {
 #[cfg(not(unix))]
 fn open(_path: &Path) -> io::Result<File> {
     Err(io::ErrorKind::Unsupported.into())
-}
-
-/// Whether `file` is still the file at `path`.
-#[cfg(unix)]
-fn is_at(file: &File, path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-
-    match (file.metadata(), fs::symlink_metadata(path)) {
-        (Ok(opened), Ok(current)) => (opened.dev(), opened.ino()) == (current.dev(), current.ino()),
-        _ => false,
-    }
-}
-
-/// Never called: [`open`] always fails.
-#[cfg(not(unix))]
-fn is_at(_file: &File, path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok()
 }
 
 #[cfg(test)]
@@ -134,6 +178,16 @@ mod tests {
 
     use super::*;
 
+    /// Whether the lock was taken. `Some(false)`: locks do not work, and `None`:
+    /// another run holds it.
+    fn try_protect(key: &Path) -> Option<bool> {
+        lock_with(key, File::try_lock).as_ref().map(protects)
+    }
+
+    const fn protects(lock: &RunLock) -> bool {
+        !lock.files.is_empty()
+    }
+
     #[test]
     fn missing_lock_support_does_not_stop_a_run() -> Result<()> {
         let folder = tempfile::tempdir()?;
@@ -148,8 +202,8 @@ mod tests {
         ] {
             let unsupported =
                 |_: &File| Err(TryLockError::Error(io::Error::from_raw_os_error(errno)));
-            assert!(acquire_with(&key, unsupported)?.is_none(), "errno {errno}");
-            assert_eq!(fs::read_dir(folder.path())?.count(), 0, "errno {errno}");
+            let lock = lock_with(&key, unsupported);
+            assert_eq!(lock.as_ref().map(protects), Some(false), "errno {errno}");
         }
         Ok(())
     }
@@ -159,55 +213,72 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let key = folder.path().join("key.pem");
         let path = key_backup::hidden_path(&key, "lock");
-        assert!(acquire(&folder.path().join("missing/key.pem"))?.is_none());
         fs::create_dir_all(&path)?;
-        assert!(acquire(&key)?.is_none(), "a directory");
+        assert_eq!(try_protect(&key), Some(false), "a directory");
         fs::remove_dir(&path)?;
         symlink("elsewhere", &path)?;
-        assert!(acquire(&key)?.is_none(), "a symlink");
+        assert_eq!(try_protect(&key), Some(false), "a symlink");
         assert!(!folder.path().join("elsewhere").exists());
+        fs::write(folder.path().join("file"), "")?;
+        let not_in_a_folder = folder.path().join("file/key.pem");
+        assert_eq!(try_protect(&not_in_a_folder), Some(false));
         Ok(())
     }
 
-    #[test]
-    fn only_a_held_lock_stops_a_run() -> Result<()> {
+    #[tokio::test]
+    async fn only_a_held_lock_stops_a_run() -> Result<()> {
         let folder = tempfile::tempdir()?;
-        let key = folder.path().join("key.pem");
+        // The first issuance creates the folder.
+        let key = folder.path().join("new/key.pem");
         let path = key_backup::hidden_path(&key, "lock");
-        // An old lock file that nobody holds.
-        fs::write(&path, "")?;
-        let held = acquire(&key)?;
-        assert!(held.is_some(), "the lock is free");
-        let Err(error) = acquire(&key) else {
+        let held = acquire(&key).await?;
+        assert!(protects(&held), "locks work here");
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        let Err(error) = acquire(&key).await else {
             anyhow::bail!("the lock is held");
         };
-        assert!(error.to_string().contains("another run is saving"));
-        assert!(
-            acquire(&folder.path().join("other.pem"))?.is_some(),
-            "another certificate in the same folder"
-        );
+        assert!(error.to_string().contains("another run"), "{error}");
+        let other_key = folder.path().join("new/other.pem");
+        let other = acquire(&other_key).await?;
+        assert!(protects(&other), "another certificate in the same folder");
         drop(held);
-        assert!(!path.exists(), "the file is deleted");
-        let again = acquire(&key)?;
-        assert!(again.is_some(), "the lock is free again");
-        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        assert!(path.exists(), "the file is never deleted");
+        let again = acquire(&key).await?;
+        assert!(protects(&again), "the lock is free again");
         Ok(())
     }
 
-    /// The other run deletes the file between opening and locking it here.
-    #[test]
-    fn run_that_finishes_at_the_same_moment_does_not_stop_this_one() -> Result<()> {
+    #[tokio::test]
+    async fn runs_that_reuse_a_key_only_lock_their_certificate() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let key = folder.path().join("key.pem");
-        let path = key_backup::hidden_path(&key, "lock");
-        let lock = acquire_with(&key, |file| {
-            fs::remove_file(&path)
-                .and_then(|()| fs::write(&path, "a third run"))
-                .map_err(TryLockError::Error)?;
+        let (one, two) = (folder.path().join("1.pem"), folder.path().join("2.pem"));
+        let first = try_acquire_shared(&key, &one).await?;
+        assert_eq!(first.as_ref().map(|lock| lock.files.len()), Some(2));
+        assert!(try_acquire_shared(&key, &one).await?.is_none(), "same file");
+        let second = try_acquire_shared(&key, &two).await?;
+        assert!(second.is_some(), "another certificate");
+        drop(first);
+        assert_eq!(try_protect(&key), None, "the second run uses the key");
+        drop(second);
+        let replacing = acquire(&key).await?;
+        assert!(try_acquire_shared(&key, &two).await?.is_none(), "replaced");
+        drop(replacing);
+        Ok(())
+    }
+
+    /// The other run finishes between opening and locking the file here.
+    #[test]
+    fn run_that_finishes_at_the_same_moment_leaves_the_lock_to_this_one() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let key = folder.path().join("key.pem");
+        let other = lock_with(&key, File::try_lock);
+        let lock = lock_with(&key, |file| {
+            drop(other);
             file.try_lock()
-        })?;
-        assert!(lock.is_none(), "this lock would protect nothing");
-        assert!(path.exists(), "the lock file of the third run must stay");
+        });
+        assert_eq!(lock.as_ref().map(protects), Some(true), "the lock is free");
+        assert_eq!(try_protect(&key), None, "a third run must stop");
         Ok(())
     }
 }

@@ -73,16 +73,7 @@ pub(crate) fn stage_secret_file(
 ) -> Result<PathBuf> {
     path_guard::check_blocking(path)?;
     if overwrite == Overwrite::Forbid {
-        match fs::symlink_metadata(path) {
-            Ok(_) => bail!(
-                "refusing to overwrite existing file {} (pass --force to override)",
-                path.display()
-            ),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("failed to stat {}", path.display()));
-            }
-        }
+        refuse_existing(path)?;
     } else if let Ok(meta) = fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
     {
@@ -94,6 +85,37 @@ pub(crate) fn stage_secret_file(
         // Nothing is there, or it may be replaced.
     }
     write_temp_file_for(path, contents)
+}
+
+/// Fail if there is anything at `path`, including a symlink.
+///
+/// # Errors
+///
+/// Fails if `path` exists, or cannot be statted for a reason other than
+/// absence.
+pub(crate) fn refuse_existing(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => bail!(
+            "refusing to overwrite existing file {} (pass --force to override)",
+            path.display()
+        ),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("failed to stat {}", path.display())),
+    }
+}
+
+/// Whether writing failed because it is not allowed, and not because of a full
+/// disk or another problem.
+pub(crate) fn is_denied(error: &anyhow::Error) -> bool {
+    error
+        .root_cause()
+        .downcast_ref::<io::Error>()
+        .is_some_and(|cause| {
+            matches!(
+                cause.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+            )
+        })
 }
 
 /// Rename the temporary file `tmp_path` to `path` and flush the directory.
@@ -166,21 +188,29 @@ fn ensure_parent_dir(path: &Path) -> Result<&Path> {
     Ok(parent)
 }
 
-/// Check that a file can be created next to `path`, by creating and removing
-/// an empty temporary one. Creates a missing parent directory. Does not check
-/// the file name of `path` itself.
+/// How much [`check_can_create`] writes: more than a certificate chain or a key
+/// needs.
+const CHECK_SIZE: usize = 0x0001_0000;
+
+/// Check that a file can be created next to `path` and that there is room for
+/// it, by writing and removing a temporary one. Creates a missing parent
+/// directory. Does not check the file name of `path` itself.
 ///
 /// # Errors
 ///
-/// Fails if [`write_temp_file_for`] fails, or if removing the empty temporary
-/// file fails.
+/// Fails if [`write_temp_file_for`] fails, for example because the disk or the
+/// quota is full, or if removing the temporary file fails.
 ///
 /// # Panics
 ///
 /// Panics if the OS random number generator fails while generating the
 /// temporary file name.
 fn check_can_create(path: &Path) -> Result<()> {
-    let tmp_path = write_temp_file_for(path, b"")?;
+    use rand_core::Rng as _;
+    // Some filesystems compress, and would need no room for zeros.
+    let mut content = vec![0_u8; CHECK_SIZE];
+    rand_core::UnwrapErr(getrandom::SysRng).fill_bytes(&mut content);
+    let tmp_path = write_temp_file_for(path, &content)?;
     fs::remove_file(&tmp_path)
         .with_context(|| format!("failed to remove temp file {}", tmp_path.display()))
 }
@@ -261,17 +291,17 @@ fn is_in_mount_table(table: &str, real: &Path) -> bool {
 /// Check that `fs::write` could write `path`, without changing it.
 ///
 /// The target file itself is not changed; a missing parent directory is
-/// created and a temporary file is created and removed when `path` does not
-/// exist. If `path` is a link to a missing file, this happens in the folder of
-/// that file. An existing device or pipe is accepted without being opened.
+/// created and a temporary file is created and removed. If `path` is a link,
+/// this happens in the folder of the file it leads to. If only an existing file
+/// itself is writable and not its folder, the free space is not checked. An
+/// existing device or pipe is accepted without being opened.
 ///
 /// # Errors
 ///
 /// Fails if `path_guard::check_blocking` refuses `path`; if `path` is a
 /// directory; if `path` is an existing regular file that cannot be opened for
 /// writing; if `path` cannot be statted for a reason other than absence, such
-/// as a name that is too long; or, when `path` does not exist, if
-/// [`check_can_create`] fails.
+/// as a name that is too long; or if [`check_can_create`] fails.
 ///
 /// # Panics
 ///
@@ -281,11 +311,17 @@ pub(crate) fn check_plain_target(path: &Path) -> Result<()> {
     path_guard::check_blocking(path)?;
     match fs::metadata(path) {
         Ok(meta) if meta.is_dir() => bail!("{} is a directory", path.display()),
-        Ok(meta) if meta.is_file() => OpenOptions::new()
-            .write(true)
-            .open(path)
-            .map(drop)
-            .with_context(|| format!("{} is not writable", path.display())),
+        Ok(meta) if meta.is_file() => {
+            OpenOptions::new()
+                .write(true)
+                .open(path)
+                .map(drop)
+                .with_context(|| format!("{} is not writable", path.display()))?;
+            match check_can_create(&path_guard::real_path(path)?) {
+                Err(error) if is_denied(&error) => Ok(()),
+                result => result,
+            }
+        }
         // A device or a pipe: opening it could block or have side effects.
         Ok(_) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => {

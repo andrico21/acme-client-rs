@@ -88,7 +88,7 @@ graph TD
     KEY_CONFLICT -- No --> CERT_EXISTS{"cert file<br/>exists?"}
 
     %% Renewal checks (only if cert exists)
-    CERT_EXISTS -- No --> ACCT_STEP
+    CERT_EXISTS -- No --> LOCK
     CERT_EXISTS -- Yes --> SAN_CHECK{"SANs match<br/>requested domains?"}
 
     %% Domain mismatch check (before ARI/days)
@@ -97,7 +97,7 @@ graph TD
     SAN_CHECK -- "No (mismatch)" --> REISSUE_FLAG{"--reissue-on-mismatch?"}
     REISSUE_FLAG -- Yes --> ACCT_STEP_REISSUE["Proceed to reissue<br/>(skip ARI/days,<br/>no replaceOrder)"]
     REISSUE_FLAG -- No --> SKIP_MISMATCH["SKIP: domain mismatch<br/>(use --reissue-on-mismatch)"]
-    ACCT_STEP_REISSUE --> ACCT_STEP
+    ACCT_STEP_REISSUE --> LOCK
 
     ARI_CHECK{"--ari flag?"}
 
@@ -106,7 +106,7 @@ graph TD
     ARI_RESULT -- "NOW < window.start" --> SKIP_ARI["SKIP: not yet<br/>in renewal window"]
     ARI_RESULT -- "window open" --> ARI_COMPUTE{"compute_cert_id<br/>succeeds?"}
     ARI_COMPUTE -- Yes --> ARI_SET_ID["Set ari_cert_id<br/>for replaceOrder"]
-    ARI_SET_ID --> ACCT_STEP
+    ARI_SET_ID --> LOCK
     ARI_COMPUTE -- No --> DAYS_CHECK
     ARI_RESULT -- "ARI failed/unsupported" --> DAYS_CHECK
     ARI_CHECK -- No --> DAYS_CHECK
@@ -115,8 +115,16 @@ graph TD
     DAYS_CHECK{"--days N?"}
     DAYS_CHECK -- Yes --> DAYS_LEFT{"remaining ><br/>threshold?"}
     DAYS_LEFT -- Yes --> SKIP_DAYS["SKIP: cert still<br/>has >N days"]
-    DAYS_LEFT -- No --> ACCT_STEP
-    DAYS_CHECK -- No --> ACCT_STEP
+    DAYS_LEFT -- No --> LOCK
+    DAYS_CHECK -- No --> LOCK
+
+    %% Keep other runs away until both files are saved
+    LOCK{"lock for --key-output<br/>held by another run?"}
+    LOCK -- Yes --> BAIL_LOCK["ERROR: another run is<br/>already replacing the files"]
+    LOCK -- "No, but the files changed<br/>since the first look" --> OLD_KEY
+    LOCK -- "No, or locks are<br/>not supported" --> CHECK_OUT{"both outputs writable,<br/>64 KB of free space?"}
+    CHECK_OUT -- No --> BAIL_OUT["ERROR: cannot write<br/>--key-output or --cert-output"]
+    CHECK_OUT -- Yes --> ACCT_STEP
 
     %% Account + Pre-authorization
     ACCT_STEP["Step 1: Create/find<br/>account"] --> PREAUTH_CHECK{"--pre-authorize?"}
@@ -241,29 +249,35 @@ graph TD
     CSR_ALG -- ec-p256 --> EC256["ECDSA P-256"]
     CSR_ALG -- ec-p384 --> EC384["ECDSA P-384"]
     CSR_ALG -- ed25519 --> ED25519["Ed25519"]
-    LOAD_KEY --> FINALIZE
-    EC256 --> FINALIZE
-    EC384 --> FINALIZE
-    ED25519 --> FINALIZE
+    LOAD_KEY --> SAME_PATH
+    EC256 --> SAME_PATH
+    EC384 --> SAME_PATH
+    ED25519 --> SAME_PATH
+
+    %% The new key is on disk before the CA issues the certificate
+    SAME_PATH{"--reuse-key path<br/>== --key-output?"}
+    SAME_PATH -- "Yes" --> FINALIZE
+    SAME_PATH -- "No" --> KEY_ENC{"--key-password or<br/>--key-password-file?"}
+    KEY_ENC -- Yes --> ENCRYPT["Encrypt private key<br/>(scrypt + AES-256-CBC)"]
+    KEY_ENC -- No --> STAGE_KEY["Write key to a<br/>temporary file"]
+    ENCRYPT --> STAGE_KEY
+    STAGE_KEY --> FINALIZE
 
     FINALIZE["finalize_order()<br/>Submit CSR"] --> POLL_FIN["Poll order until<br/>certificate URL ready"]
     POLL_FIN --> DOWNLOAD["Download certificate"]
 
-    %% Save key first, then cert (matches code order). Both are written in full to
-    %% temporary files before, and the old key is kept as a backup until the end.
+    %% Save key first, then cert (matches code order). The old key is kept as a
+    %% backup until the end.
     DOWNLOAD --> CHECK_CERT{"valid certificate<br/>for the CSR key?"}
     CHECK_CERT -- "No" --> BAIL_CERT["ERROR: no file<br/>is changed"]
-    CHECK_CERT -- "Yes" --> SAME_PATH{"--reuse-key path<br/>== --key-output?"}
-    SAME_PATH -- "Yes" --> SAVE_CERT["Save cert to<br/>--cert-output<br/>(skip key write)"]
-    SAME_PATH -- "No" --> KEY_ENC{"--key-password or<br/>--key-password-file?"}
-    KEY_ENC -- Yes --> ENCRYPT["Encrypt private key<br/>(scrypt + AES-256-CBC)"]
-    KEY_ENC -- No --> SAVE_RAW["Save key unencrypted"]
-    ENCRYPT --> SAVE_KEY["Save key to<br/>--key-output"]
-    SAVE_RAW --> SAVE_KEY
+    CHECK_CERT -- "Yes" --> STAGE_CERT{"room for the cert in<br/>a temporary file?"}
+    STAGE_CERT -- "No" --> BAIL_SAVE["ERROR: old pair unchanged,<br/>names the new key and<br/>the certificate URL"]
+    STAGE_CERT -- "Yes" --> SAVE_KEY["Move key to --key-output<br/>(skipped if it is the<br/>--reuse-key file)"]
     SAVE_KEY --> SAVE_CERT["Save cert to<br/>--cert-output"]
+    SAVE_CERT --> UNLOCK["Release the lock"]
 
     %% Print cert to stdout (opt-in)
-    SAVE_CERT --> PRINT_CERT{"--print-cert?"}
+    UNLOCK --> PRINT_CERT{"--print-cert?"}
     PRINT_CERT -- Yes --> PRINT_PEM["Print PEM to stdout"]
     PRINT_PEM --> CERT_HOOK
     PRINT_CERT -- No --> CERT_HOOK
@@ -280,10 +294,10 @@ graph TD
     classDef success fill:#4caf50,color:white,stroke:#2e7d32
     classDef decision fill:#42a5f5,color:white,stroke:#1565c0
 
-    class BAIL_DOMAIN,BAIL_AK,BAIL_OLD_KEY,BAIL_KEY_CONFLICT,BAIL_IP,BAIL_IP2,BAIL_IDN,BAIL_PRE_DNSP,PRE_CLEANUP_FAIL,PRE_CLEANUP_TO,FAIL_AUTH error
+    class BAIL_DOMAIN,BAIL_AK,BAIL_OLD_KEY,BAIL_KEY_CONFLICT,BAIL_LOCK,BAIL_OUT,BAIL_CERT,BAIL_SAVE,BAIL_IP,BAIL_IP2,BAIL_IDN,BAIL_PRE_DNSP,PRE_CLEANUP_FAIL,PRE_CLEANUP_TO,FAIL_AUTH error
     class SKIP_ARI,SKIP_DAYS,SKIP_MISMATCH,SEQ_SKIP,PRE_LOOP_NEXT skip
     class DONE success
-    class VALIDATE_DOMAINS,ACCT_KEY_EXISTS,GEN_AK,OLD_KEY,KEY_CONFLICT,CERT_EXISTS,SAN_CHECK,REISSUE_FLAG,ARI_CHECK,ARI_RESULT,ARI_COMPUTE,DAYS_CHECK,DAYS_LEFT,PROF_VAL,PREAUTH_CHECK,PRE_VALID_CHECK,PRE_CH_TYPE,PRE_DNSP_VAL,PRE_HOOK,PRE_POLL_RES,PRE_LOOP_DONE,NEW_ORDER,AUTHZ_MODE,CH_TYPE,SEQ_VALID,HTTP_MODE,DNS_IP,DNS_WAIT_SEQ,DNSP_IP,DNSP_VALID,DNSP_WAIT_SEQ,ON_CH_READY,ON_CH_READY_TLS,TERM_CHECK,KEY_ENC,CERT_HOOK,REUSE_KEY,CSR_ALG,SAME_PATH,P2_CHECK,PRINT_CERT decision
+    class VALIDATE_DOMAINS,ACCT_KEY_EXISTS,GEN_AK,LOCK,CHECK_OUT,CHECK_CERT,STAGE_CERT,OLD_KEY,KEY_CONFLICT,CERT_EXISTS,SAN_CHECK,REISSUE_FLAG,ARI_CHECK,ARI_RESULT,ARI_COMPUTE,DAYS_CHECK,DAYS_LEFT,PROF_VAL,PREAUTH_CHECK,PRE_VALID_CHECK,PRE_CH_TYPE,PRE_DNSP_VAL,PRE_HOOK,PRE_POLL_RES,PRE_LOOP_DONE,NEW_ORDER,AUTHZ_MODE,CH_TYPE,SEQ_VALID,HTTP_MODE,DNS_IP,DNS_WAIT_SEQ,DNSP_IP,DNSP_VALID,DNSP_WAIT_SEQ,ON_CH_READY,ON_CH_READY_TLS,TERM_CHECK,KEY_ENC,CERT_HOOK,REUSE_KEY,CSR_ALG,SAME_PATH,P2_CHECK,PRINT_CERT decision
 ```
 
 ### Configuration Commands
@@ -644,7 +658,8 @@ graph TD
 5. **Challenge terminal logic**: Only `status == Invalid` is terminal; `Pending` with an error field keeps polling (allows step-ca retry).
 6. **on-challenge-ready hook**: Called for dns-01, dns-persist-01, and tls-alpn-01 only. **NOT called for http-01** in any code path.
 7. **"Press Enter" prompt**: Only shown when there is no `--dns-hook` AND no `--dns-wait` (interactive manual setup).
-8. **Save order**: Private key is saved first (encrypted or not), then the certificate file.
+8. **Save order**: The private key (encrypted or not) is written to a temporary file before the CSR is sent, so the CA never issues a certificate whose key cannot be saved. After the download, the key is put in place first, then the certificate file.
+9. **Lock**: `run` first looks at the files without a lock, so a run that finds no renewal due never needs it. It takes the lock before it contacts the CA for an account or an order, and looks again if another run has changed the files. It releases the lock after both files are saved, before `--on-cert-issued`.
 
 ## Secrets Allowed from Env in Config Mode
 
