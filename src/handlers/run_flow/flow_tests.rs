@@ -1,0 +1,280 @@
+//! Whole `run` flows against the in-process mock CA.
+//!
+//! The mock's authorization is already valid, so no challenge is served. It
+//! cannot sign the client's random key either, so `cert.pem` gets a fixed
+//! certificate that does not match `key.pem`; the Pebble suite checks the match.
+
+#![expect(clippy::expect_used, reason = "a test fails by panicking")]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+use super::cmd_run;
+use crate::cli::{Cli, Commands};
+use crate::test_support::{CapturedRequest, Route, collect_captured, spawn_mock};
+
+const OLD_KEY: &str = "old key, not a real one\n";
+
+/// A leaf for `example.com`, valid for 60 days, signed by a throwaway CA.
+/// ARI needs the Authority Key Identifier that this gives it.
+fn leaf_pem() -> Result<String> {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+
+    let algorithm = &rcgen::PKCS_ECDSA_P256_SHA256;
+    let mut ca = CertificateParams::new(Vec::<String>::new())?;
+    ca.distinguished_name
+        .push(DnType::CommonName, "Throwaway Test CA");
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let issuer = Issuer::new(ca, KeyPair::generate_for(algorithm)?);
+
+    let mut leaf = CertificateParams::new(vec!["example.com".to_owned()])?;
+    leaf.use_authority_key_identifier_extension = true;
+    leaf.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(60);
+    Ok(leaf
+        .signed_by(&KeyPair::generate_for(algorithm)?, &issuer)?
+        .pem())
+}
+
+fn json_route(
+    method: &'static str,
+    path_prefix: &'static str,
+    status_line: &'static str,
+    location: Option<String>,
+    body: &serde_json::Value,
+) -> Route {
+    let mut extra_headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+    extra_headers.extend(location.map(|url| ("Location".to_owned(), url)));
+    Route {
+        method,
+        path_prefix,
+        status_line,
+        extra_headers,
+        body: body.to_string().into_bytes(),
+    }
+}
+
+/// One mock CA, one temporary directory, and the command line to run.
+struct Flow {
+    tmp: tempfile::TempDir,
+    base: String,
+    /// The certificate the mock CA issues.
+    issued: String,
+    requests: Arc<Mutex<Vec<CapturedRequest>>>,
+}
+
+impl Flow {
+    async fn new() -> Result<Self> {
+        Self::with_order_errors(&[]).await
+    }
+
+    /// `newOrder` answers with these problem types first (HTTP 409), and only
+    /// then accepts an order.
+    async fn with_order_errors(problems: &[&str]) -> Result<Self> {
+        const OK: &str = "HTTP/1.1 200 OK";
+        const CREATED: &str = "HTTP/1.1 201 Created";
+        const CONFLICT: &str = "HTTP/1.1 409 Conflict";
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let issued = leaf_pem()?;
+        let order = serde_json::json!({
+            "status": "valid",
+            "identifiers": [{ "type": "dns", "value": "example.com" }],
+            "authorizations": [format!("{base}/authz/1")],
+            "finalize": format!("{base}/finalize/1"),
+            "certificate": format!("{base}/cert/1"),
+        });
+
+        let mut routes = vec![
+            json_route(
+                "GET",
+                "/directory",
+                OK,
+                None,
+                &serde_json::json!({
+                    "newNonce": format!("{base}/new-nonce"),
+                    "newAccount": format!("{base}/new-account"),
+                    "newOrder": format!("{base}/new-order"),
+                    "revokeCert": format!("{base}/revoke-cert"),
+                    "keyChange": format!("{base}/key-change"),
+                    "renewalInfo": format!("{base}/renewal-info"),
+                }),
+            ),
+            json_route("HEAD", "/new-nonce", OK, None, &serde_json::json!("")),
+            json_route(
+                "GET",
+                "/renewal-info",
+                OK,
+                None,
+                &serde_json::json!({ "suggestedWindow": {
+                    "start": "2000-01-01T00:00:00Z", "end": "2000-01-02T00:00:00Z",
+                }}),
+            ),
+            json_route(
+                "POST",
+                "/new-account",
+                CREATED,
+                Some(format!("{base}/account/1")),
+                &serde_json::json!({ "status": "valid" }),
+            ),
+        ];
+        for problem in problems {
+            routes.push(json_route(
+                "POST",
+                "/new-order",
+                CONFLICT,
+                None,
+                &serde_json::json!({
+                    "type": format!("urn:ietf:params:acme:error:{problem}"),
+                    "detail": "refused by the mock CA",
+                }),
+            ));
+        }
+        routes.extend([
+            json_route(
+                "POST",
+                "/new-order",
+                CREATED,
+                Some(format!("{base}/order/1")),
+                &order,
+            ),
+            json_route(
+                "POST",
+                "/authz/1",
+                OK,
+                None,
+                &serde_json::json!({
+                    "status": "valid",
+                    "identifier": { "type": "dns", "value": "example.com" },
+                    "challenges": [],
+                }),
+            ),
+            json_route("POST", "/finalize/1", OK, None, &order),
+            Route {
+                method: "POST",
+                path_prefix: "/cert/1",
+                status_line: OK,
+                extra_headers: vec![],
+                body: issued.clone().into_bytes(),
+            },
+        ]);
+
+        let flow = Self {
+            tmp: tempfile::tempdir()?,
+            base,
+            issued,
+            requests: spawn_mock(listener, routes),
+        };
+        let account_key = crate::jws::AccountKey::generate(crate::jws::KeyAlgorithm::Es256)?;
+        std::fs::write(flow.path("account.key"), account_key.to_pkcs8_pem()?)?;
+        Ok(flow)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.tmp.path().join(name)
+    }
+
+    fn read(&self, name: &str) -> Result<String> {
+        std::fs::read_to_string(self.path(name)).with_context(|| format!("read {name}"))
+    }
+
+    /// `run` with `cert.pem` and `key.pem` as outputs.
+    async fn run(&self, extra: &[&str]) -> Result<()> {
+        self.run_to(&self.path("cert.pem"), &self.path("key.pem"), extra)
+            .await
+    }
+
+    async fn run_to(&self, cert: &Path, key: &Path, extra: &[&str]) -> Result<()> {
+        let mut argv = vec![
+            "acme-client-rs".to_owned(),
+            "--insecure".to_owned(),
+            "--silent".to_owned(),
+            "--directory".to_owned(),
+            format!("{}/directory", self.base),
+            "--account-key".to_owned(),
+            self.path("account.key").display().to_string(),
+            "run".to_owned(),
+            "--cert-output".to_owned(),
+            cert.display().to_string(),
+            "--key-output".to_owned(),
+            key.display().to_string(),
+        ];
+        argv.extend(extra.iter().map(|arg| (*arg).to_owned()));
+        argv.push("example.com".to_owned());
+
+        let cli = <Cli as clap::Parser>::try_parse_from(argv)?;
+        let Commands::Run(args) = &cli.command else {
+            anyhow::bail!("not a `run` command");
+        };
+        cmd_run(&cli, args, &crate::cleanup::CleanupRegistry::new()).await
+    }
+
+    /// The payload of every `newOrder` request, oldest first.
+    fn orders(&self) -> Result<Vec<serde_json::Value>> {
+        collect_captured(&self.requests)?
+            .iter()
+            .filter(|request| request.path == "/new-order")
+            .map(|request| {
+                let jws: serde_json::Value = serde_json::from_slice(&request.body)?;
+                let payload = jws
+                    .get("payload")
+                    .and_then(serde_json::Value::as_str)
+                    .context("JWS has a payload")?;
+                Ok(serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?)
+            })
+            .collect()
+    }
+}
+
+/// The error text of a run that must fail.
+fn error_of(result: Result<()>) -> String {
+    format!("{:#}", result.expect_err("the run must fail"))
+}
+
+// ── The harness itself, and behaviour that must not change ──────────────────
+
+#[tokio::test]
+async fn fresh_issue_writes_both_files() -> Result<()> {
+    let flow = Flow::new().await?;
+    flow.run(&[]).await?;
+    assert_eq!(flow.read("cert.pem")?, flow.issued);
+    assert!(flow.read("key.pem")?.contains("PRIVATE KEY"));
+    assert_eq!(flow.orders()?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn fresh_issue_still_refuses_existing_key() -> Result<()> {
+    let flow = Flow::new().await?;
+    std::fs::write(flow.path("key.pem"), OLD_KEY)?;
+    let err = error_of(flow.run(&[]).await);
+    assert!(err.contains("private key already exists"), "{err}");
+    assert_eq!(flow.read("key.pem")?, OLD_KEY);
+    assert!(flow.orders()?.is_empty(), "no order may be placed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_output_dir_is_created() -> Result<()> {
+    let flow = Flow::new().await?;
+    let dir = flow.path("new/nested");
+    flow.run_to(&dir.join("cert.pem"), &dir.join("key.pem"), &[])
+        .await?;
+    assert_eq!(std::fs::read_to_string(dir.join("cert.pem"))?, flow.issued);
+    assert!(dir.join("key.pem").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn mock_serves_same_route_in_sequence() -> Result<()> {
+    let flow = Flow::with_order_errors(&["serverInternal"]).await?;
+    let err = error_of(flow.run(&[]).await);
+    assert!(err.contains("refused by the mock CA"), "{err}");
+    flow.run(&[]).await?;
+    assert_eq!(flow.orders()?.len(), 2);
+    Ok(())
+}

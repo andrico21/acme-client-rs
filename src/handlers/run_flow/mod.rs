@@ -12,6 +12,8 @@
 mod account_step;
 mod authorize;
 mod finalize;
+#[cfg(test)]
+mod flow_tests;
 mod order_step;
 mod preauth;
 mod preflight;
