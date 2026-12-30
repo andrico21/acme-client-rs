@@ -45,11 +45,14 @@ pub(crate) enum DnsCheckMode {
 /// Whether the DNS resolver should perform DNSSEC validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Dnssec {
+    /// Enable DNSSEC validation for resolver lookups.
     On,
+    /// Disable DNSSEC validation for resolver lookups.
     Off,
 }
 
 impl Dnssec {
+    /// Returns `true` when DNSSEC validation is enabled (`Dnssec::On`).
     const fn validate(self) -> bool {
         matches!(self, Self::On)
     }
@@ -59,13 +62,24 @@ impl Dnssec {
 ///
 /// Build once per command and reuse across all `txt_matches` calls.
 pub(crate) struct DnsChecker {
+    /// Resolution strategy used by `txt_matches`.
     mode: DnsCheckMode,
+    /// Whether DNSSEC validation is enabled.
     dnssec: Dnssec,
+    /// Resolver used for TXT lookups in `Cached` and `System` modes, and for NS
+    /// and IP lookups in `Authoritative` mode.
     bootstrap: Arc<TokioResolver>,
 }
 
 impl DnsChecker {
-    /// Build a checker for the given mode. DNSSEC validation is opt-in.
+    /// Builds a checker for the given mode, with DNSSEC validation enabled only for `Dnssec::On`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the resolver for the selected mode cannot be built: in `System`
+    /// mode, when the host's DNS configuration cannot be read or parsed (e.g. a
+    /// missing `/etc/resolv.conf` or no nameservers); in `Cached` and
+    /// `Authoritative` modes, only when hickory's TLS support is enabled.
     pub(crate) fn new(mode: DnsCheckMode, dnssec: Dnssec) -> Result<Self> {
         let bootstrap = match mode {
             DnsCheckMode::System => build_system_resolver(dnssec)?,
@@ -79,7 +93,21 @@ impl DnsChecker {
         })
     }
 
-    /// Return true iff any TXT record at `name` exactly matches `expected`.
+    /// Returns `true` iff any TXT record at `name`, after joining its
+    /// `<character-string>` chunks, exactly matches `expected`.
+    ///
+    /// Returns `false` when the lookup finds no matching TXT record, including
+    /// when `name` does not exist (NXDOMAIN) or has no TXT records (NODATA).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the TXT lookup fails for any reason other than "no records
+    /// found" (e.g. timeout, network error, or DNSSEC validation failure), or,
+    /// in `Authoritative` mode, if `build_authoritative_resolver` finds no NS
+    /// records on `name` or any ancestor up to the top-level label (the root is
+    /// never queried), an NS lookup fails, or no NS resolves to an IP address.
+    /// `name` is already validated by [`DnsName`], so the `Name::from_str`
+    /// parse cannot fail for constructed values.
     // cancel-safe: single DNS TXT lookup, byte-exact comparison. Pure read.
     pub(crate) async fn txt_matches(&self, name: &DnsName, expected: &str) -> Result<bool> {
         let fqdn =
@@ -109,6 +137,21 @@ impl DnsChecker {
         Ok(false)
     }
 
+    /// Builds a resolver that queries the zone's authoritative nameservers directly.
+    ///
+    /// Starts at `name` and walks up parent labels until an NS record set is
+    /// found, stopping before the root; NS names and their IPs are resolved
+    /// through `self.bootstrap`. Caching is disabled, with a 5-second timeout
+    /// and `attempts = 2` (the first attempt plus up to two retries) per DNS
+    /// request.
+    ///
+    /// # Errors
+    ///
+    /// Fails if neither `name` nor any ancestor up to the top-level label has NS
+    /// records (the root is never queried), an NS lookup fails with an error
+    /// other than "no records found", none of the NS names resolves to an IP
+    /// address, or the resolver cannot be built (only possible when hickory's
+    /// TLS support is enabled).
     // cancel-safe: NS lookup + resolver construction; pure read.
     async fn build_authoritative_resolver(&self, name: &Name) -> Result<TokioResolver> {
         // Walk up the labels (e.g. _acme-challenge.foo.example.com →
@@ -180,6 +223,15 @@ impl DnsChecker {
     }
 }
 
+/// Builds a resolver that queries Cloudflare, Google, and Quad9 public resolvers.
+///
+/// Uses both IPv4 and IPv6, with a 5-second timeout and `attempts = 2` (the
+/// first attempt plus up to two retries) per DNS request.
+///
+/// # Errors
+///
+/// Never fails with this crate's enabled `hickory-resolver` features; the
+/// builder's error path is only reachable when hickory's TLS support is enabled.
 fn build_public_resolver(dnssec: Dnssec) -> Result<TokioResolver> {
     let mut name_servers: Vec<NameServerConfig> = Vec::new();
     for group in [&CLOUDFLARE, &GOOGLE, &QUAD9] {
@@ -201,6 +253,20 @@ fn build_public_resolver(dnssec: Dnssec) -> Result<TokioResolver> {
         .context("failed to build public DNS resolver")
 }
 
+/// Builds a resolver from the host's system DNS configuration.
+///
+/// On Linux and other non-Apple Unixes this reads `/etc/resolv.conf`; on Apple
+/// platforms it reads the System Configuration dynamic store, on Android it
+/// queries `ConnectivityManager` via JNI, and on Windows it uses the active
+/// adapter list (`GetAdaptersAddresses`) plus the registry for domain/search
+/// settings.
+///
+/// # Errors
+///
+/// Fails if the system DNS configuration cannot be read or parsed (e.g. a
+/// missing `/etc/resolv.conf`, no nameservers, or an unparseable search
+/// domain), or if the resolver cannot be built (only possible when hickory's
+/// TLS support is enabled).
 fn build_system_resolver(dnssec: Dnssec) -> Result<TokioResolver> {
     let mut builder = TokioResolver::builder_tokio().context(
         "could not read the system DNS configuration (resolv.conf); \

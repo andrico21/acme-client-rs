@@ -38,6 +38,11 @@ pub(crate) fn set_silent(silent: bool) {
     SILENT.store(silent, Ordering::Relaxed);
 }
 
+/// Returns whether global stdout suppression is active.
+///
+/// Reflects the flag set by `--silent` via [`set_silent`]. Besides gating
+/// [`__write`], the `serve-http-01` challenge-dir mode checks it to skip its
+/// interactive prompt and wait for Ctrl-C instead.
 #[must_use]
 pub(crate) fn is_silent() -> bool {
     SILENT.load(Ordering::Relaxed)
@@ -90,6 +95,11 @@ pub(crate) fn __write(args: Arguments<'_>, newline: bool) {
     write_rendered(&rendered, newline);
 }
 
+/// Writes `rendered` to locked stdout, appending a newline when `newline` is
+/// true.
+///
+/// Write errors are ignored except that a `BrokenPipe` error latches
+/// [`stdout_dead`].
 fn write_rendered(rendered: &str, newline: bool) {
     use std::io::Write as _;
     let stdout = io::stdout();
@@ -101,6 +111,9 @@ fn write_rendered(rendered: &str, newline: bool) {
     });
 }
 
+/// Latches [`stdout_dead`] when a stdout write failed with `BrokenPipe`.
+///
+/// Any other write error is ignored.
 fn latch_broken_pipe(res: io::Result<()>) {
     if let Err(error) = res
         && error.kind() == ErrorKind::BrokenPipe

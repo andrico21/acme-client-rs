@@ -25,7 +25,10 @@ use tokio::task;
 /// Whether `write_secret_file` may overwrite an existing file at `path`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Overwrite {
+    /// Refuse to write if `path` already exists, including as a symlink.
     Forbid,
+    /// Allow writing when `path` exists, unless it is a symlink (an existing
+    /// directory still fails at the rename).
     Allow,
 }
 
@@ -34,6 +37,23 @@ pub(crate) enum Overwrite {
 /// On non-Unix platforms permissions are not enforced (Windows ACLs are
 /// out of scope for this client; the atomic-rename + no-overwrite checks
 /// still apply).
+///
+/// # Errors
+///
+/// Fails if `path_guard::check_blocking` refuses `path` (on Linux, an invalid
+/// path, too many symlinks, a system filesystem or system location, or an SSH
+/// directory); if [`Overwrite::Forbid`] is used and `path` already exists,
+/// including as a symlink, or cannot be statted for a reason other than
+/// absence; if [`Overwrite::Allow`] is used and `path` is a symlink; if
+/// [`ensure_parent_dir`] cannot create the parent directory or `path` has no
+/// file name; if [`write_unique_temp_file`] cannot create, write, or sync a
+/// temporary file; if the rename onto `path` fails; or if [`fsync_dir`] cannot
+/// open or sync the parent directory.
+///
+/// # Panics
+///
+/// Panics if the OS random number generator fails while generating the
+/// temporary file name.
 pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwrite) -> Result<()> {
     path_guard::check_blocking(path)?;
     if overwrite == Overwrite::Forbid {
@@ -86,6 +106,14 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
 
 /// Create the parent directory of `path` if it is missing, and return it with
 /// the file name.
+///
+/// A missing or empty parent is treated as `.`; paths with no file name
+/// (such as `/`, `.` or `..`) fail instead of returning one.
+///
+/// # Errors
+///
+/// Fails if creating the missing parent directories with `create_dir_all`
+/// fails, or if `path` has no file name (for example `/`).
 fn ensure_parent_dir(path: &Path) -> Result<(&Path, Cow<'_, str>)> {
     let parent = path
         .parent()
@@ -104,6 +132,17 @@ fn ensure_parent_dir(path: &Path) -> Result<(&Path, Cow<'_, str>)> {
 
 /// Check that a file can be created next to `path`, by creating and removing
 /// an empty temporary one. Creates a missing parent directory.
+///
+/// # Errors
+///
+/// Fails if [`ensure_parent_dir`] fails, if [`write_unique_temp_file`] cannot
+/// create, write, or sync the empty temporary file, or if removing that file
+/// fails.
+///
+/// # Panics
+///
+/// Panics if the OS random number generator fails while generating the
+/// temporary file name.
 fn check_can_create(path: &Path) -> Result<()> {
     let (parent, file_name) = ensure_parent_dir(path)?;
     let tmp_path = write_unique_temp_file(parent, &file_name, b"")?;
@@ -113,6 +152,21 @@ fn check_can_create(path: &Path) -> Result<()> {
 
 /// Check that [`write_secret_file`] with [`Overwrite::Allow`] could write
 /// `path`, without changing it.
+///
+/// The target file is left untouched, but a missing parent directory is
+/// created and a temporary file is created and removed.
+///
+/// # Errors
+///
+/// Fails if `path_guard::check_blocking` refuses `path`; if `path` exists and
+/// is a symlink or a directory; or if [`check_can_create`] fails (for example,
+/// the parent directory cannot be created, `path` has no file name, or the
+/// temporary file cannot be created, written, or removed).
+///
+/// # Panics
+///
+/// Panics if the OS random number generator fails while generating the
+/// temporary file name.
 pub(crate) fn check_secret_target(path: &Path) -> Result<()> {
     path_guard::check_blocking(path)?;
     if let Ok(meta) = fs::symlink_metadata(path) {
@@ -130,6 +184,21 @@ pub(crate) fn check_secret_target(path: &Path) -> Result<()> {
 }
 
 /// Check that `fs::write` could write `path`, without changing it.
+///
+/// The target file itself is not changed; a missing parent directory is
+/// created and a temporary file is created and removed when `path` cannot be
+/// statted. An existing device or pipe is accepted without being opened.
+///
+/// # Errors
+///
+/// Fails if `path_guard::check_blocking` refuses `path`; if `path` is a
+/// directory; if `path` is an existing regular file that cannot be opened for
+/// writing; or, when `fs::metadata` fails, if [`check_can_create`] fails.
+///
+/// # Panics
+///
+/// Panics if the OS random number generator fails while generating the
+/// temporary file name.
 pub(crate) fn check_plain_target(path: &Path) -> Result<()> {
     path_guard::check_blocking(path)?;
     match fs::metadata(path) {
@@ -145,6 +214,7 @@ pub(crate) fn check_plain_target(path: &Path) -> Result<()> {
     }
 }
 
+/// Number of attempts to create a unique temporary file before giving up.
 const TEMP_NAME_RETRIES: u32 = 8;
 
 /// Write `contents` to a freshly created, randomly named temp file in `parent`
@@ -153,6 +223,16 @@ const TEMP_NAME_RETRIES: u32 = 8;
 /// Each attempt uses `O_EXCL`/`create_new`; an
 /// `AlreadyExists` collision (random-name clash or attacker-planted path) is
 /// retried with a fresh suffix up to [`TEMP_NAME_RETRIES`] times.
+///
+/// # Errors
+///
+/// Fails if [`write_temp_file`] fails for any error other than
+/// `AlreadyExists`, or if all [`TEMP_NAME_RETRIES`] attempts collide with an
+/// existing path.
+///
+/// # Panics
+///
+/// Panics if the OS random number generator fails while generating a suffix.
 fn write_unique_temp_file(parent: &Path, file_name: &str, contents: &[u8]) -> Result<PathBuf> {
     let mut last_err: Option<io::Error> = None;
     for _ in 0..TEMP_NAME_RETRIES {
@@ -182,6 +262,10 @@ fn write_unique_temp_file(parent: &Path, file_name: &str, contents: &[u8]) -> Re
 }
 
 /// 16 lowercase-hex characters from 8 bytes of OS CSPRNG entropy.
+///
+/// # Panics
+///
+/// Panics if the OS random number generator fails.
 fn random_suffix() -> String {
     use rand_core::Rng as _;
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
@@ -195,6 +279,14 @@ fn random_suffix() -> String {
     suffix
 }
 
+/// Creates a new file at `tmp_path` requesting mode `0o600`, without
+/// following symlinks (`O_NOFOLLOW`), writes `contents`, and flushes it with
+/// `sync_all`.
+///
+/// # Errors
+///
+/// Fails if `tmp_path` already exists or is a symlink, if the file cannot be
+/// created or opened, or if writing `contents` or `sync_all` fails.
 #[cfg(unix)]
 fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
@@ -291,6 +383,12 @@ fn permissive_mode(path: &Path) -> Option<u32> {
     (mode & 0o077 != 0).then_some(mode)
 }
 
+/// Opens `dir` and flushes it to disk with `sync_all`, making a rename in it
+/// durable.
+///
+/// # Errors
+///
+/// Fails if `dir` cannot be opened or `sync_all` fails.
 #[cfg(unix)]
 fn fsync_dir(dir: &Path) -> io::Result<()> {
     let handle = fs::File::open(dir)?;
@@ -320,6 +418,12 @@ const fn fsync_dir(_dir: &Path) -> io::Result<()> {
 ///
 /// On non-Unix platforms this is a documented no-op (Windows ACLs are
 /// out of scope for this client, mirroring `write_secret_file`).
+///
+/// # Errors
+///
+/// On Unix, fails if `fs::set_permissions` cannot set mode `0o600` on `path`
+/// (for example, the file does not exist or belongs to another user). On
+/// non-Unix, never fails.
 #[cfg_attr(
     not(unix),
     expect(
@@ -342,6 +446,7 @@ pub(crate) fn ensure_secret_perms(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Unit tests for secret-file writing, permission checks, and target checks.
 #[cfg(test)]
 #[expect(clippy::panic, reason = "a test fails by panicking")]
 #[expect(

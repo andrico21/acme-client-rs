@@ -67,7 +67,9 @@ use std::path::Path;
 
 /// Outcome of validating a hook path. Callers decide how to act (fail vs warn).
 pub(crate) enum HookCheck {
+    /// The hook path passed every applicable check.
     Ok,
+    /// Human-readable descriptions of each failed check, in check order.
     #[cfg_attr(
         not(unix),
         expect(dead_code, reason = "only the Unix check can find violations")
@@ -79,6 +81,13 @@ pub(crate) enum HookCheck {
 ///
 /// On non-Unix targets, returns [`HookCheck::Ok`] after emitting a one-shot
 /// stderr advisory.
+///
+/// # Errors
+///
+/// On Unix, fails if `fs::canonicalize` cannot resolve `path`, or if `stat`
+/// fails on the resolved hook file or on any ancestor directory in either
+/// walk. Relative paths are reported as violations, not errors. Never fails on
+/// non-Unix targets.
 #[cfg_attr(
     not(unix),
     expect(
@@ -113,6 +122,17 @@ fn windows_advisory_once() {
     });
 }
 
+/// Checks one hook path on Unix for absoluteness, ownership, permissions, and
+/// unsafe ancestors.
+///
+/// Relative paths are reported as a single violation without further checks.
+/// The ancestor walk runs over both the lexical path and its canonicalized
+/// target.
+///
+/// # Errors
+///
+/// Fails if `fs::canonicalize` cannot resolve `path`, or if `stat` fails on the
+/// resolved hook file or on any ancestor directory in either walk.
 #[cfg(unix)]
 fn check_hook_path_unix(path: &Path) -> Result<HookCheck> {
     let mut violations: Vec<String> = Vec::new();
@@ -185,6 +205,10 @@ fn check_hook_path_unix(path: &Path) -> Result<HookCheck> {
 /// `hook` (only used in messages) is the path as
 /// originally configured, which may differ from `from` when this is the
 /// resolved-target chain rather than the lexical one.
+///
+/// # Errors
+///
+/// Fails if `stat` fails on any ancestor directory of `from` up to `/`.
 #[cfg(unix)]
 fn walk_ancestors(from: &Path, hook: &Path, euid: Uid, violations: &mut Vec<String>) -> Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
@@ -221,6 +245,7 @@ enum AncestorFault {
 
 #[cfg(unix)]
 impl AncestorFault {
+    /// Formats this fault as a violation message naming `dir` and `hook`.
     fn describe(&self, dir: &Path, hook: &Path) -> String {
         match self {
             Self::ForeignOwner(uid) => format!(
@@ -265,6 +290,13 @@ fn ancestor_faults(dir_owner: Uid, dmode: mode_t, euid: Uid) -> Vec<AncestorFaul
 
 /// Validate every configured hook. In strict mode (the default) any violation
 /// is a hard error; with `--unsafe-hooks` violations become stderr warnings.
+///
+/// # Errors
+///
+/// In strict mode, fails if any configured hook has violations. Fails
+/// regardless of `unsafe_hooks` if [`check_hook_path`] returns an error
+/// (resolving a path or calling `stat` failed). With `unsafe_hooks` set,
+/// violations are logged as warnings instead and the function returns `Ok`.
 pub(crate) fn validate_all_hooks(
     hooks: &[(&str, Option<&Path>)],
     unsafe_hooks: bool,

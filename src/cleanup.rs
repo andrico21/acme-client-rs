@@ -39,24 +39,38 @@ use crate::types::DnsName;
 
 /// One unit of work the SIGINT handler will run before exit.
 pub(crate) enum CleanupAction {
+    /// A file written for an HTTP-01 challenge that should be removed.
     HttpChallengeFile(PathBuf),
+    /// A DNS TXT record created by a hook that should be removed via that hook.
     DnsRecord {
+        /// Path to the DNS hook script that created the record.
         hook: PathBuf,
+        /// Domain the challenge is for, passed to the hook as `ACME_DOMAIN`.
         domain: DnsName,
+        /// Name of the TXT record, passed to the hook as `ACME_TXT_NAME`.
         txt_name: DnsName,
+        /// Value of the TXT record, passed to the hook as `ACME_TXT_VALUE`.
         txt_value: String,
     },
+    /// A local HTTP-01 server task to abort.
     ServerTask(AbortHandle),
 }
 
+/// Mutex-protected registry state shared by all clones of a [`CleanupRegistry`].
 #[derive(Default)]
 struct Inner {
+    /// Next action id, wrapping on overflow.
     next_id: u64,
+    /// Registered actions paired with their ids, in registration order.
     actions: Vec<(u64, CleanupAction)>,
 }
 
+/// Shared registry of cleanup actions, drained on SIGINT or a top-level error exit.
+///
+/// Clones share the same underlying state.
 #[derive(Clone, Default)]
 pub(crate) struct CleanupRegistry {
+    /// Shared state; poisoned mutexes are recovered in `lock_recover`.
     inner: Arc<Mutex<Inner>>,
 }
 
@@ -66,7 +80,9 @@ pub(crate) struct CleanupRegistry {
 /// action registered so an early SIGINT still cleans up.
 #[must_use = "hold the handle until cleanup is done, then call complete()"]
 pub(crate) struct CleanupHandle {
+    /// Registry the action was registered in.
     registry: CleanupRegistry,
+    /// Id of the registered action, used to remove it in `complete`.
     id: u64,
 }
 
@@ -103,6 +119,12 @@ impl CleanupRegistry {
         }
     }
 
+    /// Adds `action` to the registry and returns a [`CleanupHandle`] whose
+    /// [`complete`](CleanupHandle::complete) method removes it.
+    ///
+    /// # Panics
+    ///
+    /// Never panics: a poisoned mutex is recovered.
     pub(crate) fn register(&self, action: CleanupAction) -> CleanupHandle {
         let id = {
             let mut guard = self.lock_recover();
@@ -142,6 +164,13 @@ impl CleanupRegistry {
     }
 }
 
+/// Executes one cleanup action synchronously, swallowing errors rather than
+/// returning them.
+///
+/// File-removal, hook-validation, spawn, wait, and timeout failures are logged;
+/// a hook's non-zero exit status is ignored.
+///
+/// `unsafe_hooks` is passed to [`hooks::new_sync_hook_command`] for DNS record cleanup.
 fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
     match action {
         CleanupAction::HttpChallengeFile(path) => {
