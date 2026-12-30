@@ -31,10 +31,10 @@ pub(crate) enum OutputFormat {
 /// Certificate key algorithm for CSR generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum CertKeyAlgorithm {
-    /// ECDSA P-256 with SHA-256 (default).
+    /// ECDSA P-256 with SHA-256.
     #[value(name = "ec-p256")]
     EcP256,
-    /// ECDSA P-384 with SHA-384.
+    /// ECDSA P-384 with SHA-384 (default).
     #[value(name = "ec-p384")]
     EcP384,
     /// Ed25519.
@@ -917,6 +917,27 @@ mod tests {
                 "run arg `{arg_id}` default drifted from crate::defaults",
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn cert_key_algorithm_help_marks_the_default() -> anyhow::Result<()> {
+        let default =
+            ValueEnum::from_str(run::CERT_KEY_ALGORITHM, true).map_err(anyhow::Error::msg)?;
+        let marked: Vec<CertKeyAlgorithm> = ValueEnum::value_variants()
+            .iter()
+            .copied()
+            .filter(|algorithm| {
+                ValueEnum::to_possible_value(algorithm)
+                    .and_then(|value| value.get_help().map(ToString::to_string))
+                    .is_some_and(|help| help.contains("(default)"))
+            })
+            .collect();
+        assert_eq!(
+            marked,
+            vec![default],
+            "the help `(default)` must mark `run::CERT_KEY_ALGORITHM`",
+        );
         Ok(())
     }
 
