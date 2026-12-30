@@ -13,7 +13,7 @@ pub(crate) async fn cert_days_remaining(path: &Path) -> Result<i64> {
     // Parse the first PEM block (the end-entity cert) to extract notAfter
     let parsed = pem::parse(&pem_data).context("failed to parse certificate PEM")?;
     let (_, cert) = x509_parser::parse_x509_certificate(parsed.contents())
-        .map_err(|e| anyhow::anyhow!("failed to parse X.509 certificate: {e}"))?;
+        .map_err(|error| anyhow::anyhow!("failed to parse X.509 certificate: {error}"))?;
     let not_after = cert.validity().not_after.to_datetime();
     let now = time::OffsetDateTime::now_utc();
     let left = not_after
@@ -36,7 +36,7 @@ pub(crate) async fn cert_san_identifiers(path: &Path) -> Result<BTreeSet<String>
         .with_context(|| format!("failed to read {}", path.display()))?;
     let parsed = ::pem::parse(&pem_data).context("failed to parse certificate PEM")?;
     let (_, cert) = X509Certificate::from_der(parsed.contents())
-        .map_err(|e| anyhow::anyhow!("failed to parse X.509 certificate: {e}"))?;
+        .map_err(|error| anyhow::anyhow!("failed to parse X.509 certificate: {error}"))?;
 
     let mut ids = BTreeSet::new();
 
@@ -167,8 +167,11 @@ mod tests {
         use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, SanType};
 
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-        let mut params =
-            CertificateParams::new(dns.iter().map(|d| (*d).to_owned()).collect::<Vec<_>>())?;
+        let mut params = CertificateParams::new(
+            dns.iter()
+                .map(|domain| (*domain).to_owned())
+                .collect::<Vec<_>>(),
+        )?;
         for ip in ips {
             params.subject_alt_names.push(SanType::IpAddress(*ip));
         }

@@ -36,21 +36,21 @@ const fn is_private_or_special_ipv4(ip: Ipv4Addr) -> bool {
     {
         return true;
     }
-    let o = ip.octets();
+    let octets = ip.octets();
     // CGNAT (RFC 6598): 100.64.0.0/10
-    if o[0] == 100 && (o[1] & 0xC0) == 64 {
+    if octets[0] == 100 && (octets[1] & 0xC0) == 64 {
         return true;
     }
     // IETF protocol assignments (RFC 6890): 192.0.0.0/24
-    if o[0] == 192 && o[1] == 0 && o[2] == 0 {
+    if octets[0] == 192 && octets[1] == 0 && octets[2] == 0 {
         return true;
     }
     // Benchmarking (RFC 2544): 198.18.0.0/15
-    if o[0] == 198 && (o[1] == 18 || o[1] == 19) {
+    if octets[0] == 198 && (octets[1] == 18 || octets[1] == 19) {
         return true;
     }
     // Reserved for future use (RFC 1112): 240.0.0.0/4
-    if o[0] >= 240 {
+    if octets[0] >= 240 {
         return true;
     }
     false
@@ -60,17 +60,17 @@ const fn is_private_or_special_ipv6(ip: Ipv6Addr) -> bool {
     if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
         return true;
     }
-    let s = ip.segments();
+    let groups = ip.segments();
     // Unique local addresses (RFC 4193): fc00::/7
-    if (s[0] & 0xfe00) == 0xfc00 {
+    if (groups[0] & 0xfe00) == 0xfc00 {
         return true;
     }
     // Link-local: fe80::/10
-    if (s[0] & 0xffc0) == 0xfe80 {
+    if (groups[0] & 0xffc0) == 0xfe80 {
         return true;
     }
     // Documentation (RFC 3849): 2001:db8::/32
-    if s[0] == 0x2001 && s[1] == 0x0db8 {
+    if groups[0] == 0x2001 && groups[1] == 0x0db8 {
         return true;
     }
     // NAT64 well-known prefix (RFC 6052) 64:ff9b::/96 and deprecated
@@ -78,10 +78,20 @@ const fn is_private_or_special_ipv6(ip: Ipv6Addr) -> bool {
     // low 32 bits. On a host with such routing, [64:ff9b::7f00:1] / [::7f00:1]
     // actually reach the embedded IPv4 (e.g. 127.0.0.1), so classify it to
     // close that SSRF bypass. (`::`/`::1` are already handled above.)
-    if (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
-        || (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
+    if (groups[0] == 0x0064
+        && groups[1] == 0xff9b
+        && groups[2] == 0
+        && groups[3] == 0
+        && groups[4] == 0
+        && groups[5] == 0)
+        || (groups[0] == 0
+            && groups[1] == 0
+            && groups[2] == 0
+            && groups[3] == 0
+            && groups[4] == 0
+            && groups[5] == 0)
     {
-        return is_private_or_special_ipv4(embedded_ipv4(s));
+        return is_private_or_special_ipv4(embedded_ipv4(groups));
     }
     false
 }

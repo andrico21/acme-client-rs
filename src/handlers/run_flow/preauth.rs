@@ -57,7 +57,7 @@ pub(super) async fn preauthorize(ctx: &RunContext<'_>, client: &mut AcmeClient) 
     let ids: Vec<Identifier> = ctx
         .domains
         .iter()
-        .map(|d| Identifier::from_str_auto(d))
+        .map(|domain| Identifier::from_str_auto(domain))
         .collect::<Result<Vec<_>>>()?;
     for id in ids {
         preauthorize_identifier(ctx, client, id).await?;
@@ -98,7 +98,7 @@ async fn preauthorize_identifier(
     let ch = authz
         .challenges
         .iter()
-        .find(|c| c.challenge_type == ctx.challenge_type)
+        .find(|offered| offered.challenge_type == ctx.challenge_type)
         .with_context(|| format!("no {} challenge for {domain_display}", ctx.challenge_type))?;
     let token = ch.token.as_ref();
     let require_token = || token.context("challenge has no token");
@@ -402,19 +402,23 @@ async fn poll_preauth_until_valid(
             );
         };
         sleep(super::next_poll_delay(retry_after, remaining)).await;
-        let (a, next_retry_after) = client.get_authorization_with_retry_after(authz_url).await?;
+        let (authz, next_retry_after) =
+            client.get_authorization_with_retry_after(authz_url).await?;
         retry_after = next_retry_after;
         if !ctx.json && !ctx.silent {
-            outln!("  Authorization status: {}", a.status);
+            outln!("  Authorization status: {}", authz.status);
         }
-        if let Some(ch) = a
+        if let Some(ch) = authz
             .challenges
             .iter()
-            .find(|c| c.challenge_type == ctx.challenge_type)
+            .find(|offered| offered.challenge_type == ctx.challenge_type)
         {
             if is_challenge_failed(ch) {
                 cleanup_preauth_challenge(ctx, cleanup).await;
-                let detail = ch.error.as_ref().map_or_default(|e| format!(": {e}"));
+                let detail = ch
+                    .error
+                    .as_ref()
+                    .map_or_default(|error| format!(": {error}"));
                 anyhow::bail!("challenge validation failed for {domain_display}{detail}");
             }
             if let Some(err) = &ch.error {
@@ -424,7 +428,7 @@ async fn poll_preauth_until_valid(
                 );
             }
         }
-        match a.status {
+        match authz.status {
             AuthorizationStatus::Valid => break,
             AuthorizationStatus::Pending => {}
             AuthorizationStatus::Invalid
@@ -432,15 +436,15 @@ async fn poll_preauth_until_valid(
             | AuthorizationStatus::Expired
             | AuthorizationStatus::Revoked => {
                 cleanup_preauth_challenge(ctx, cleanup).await;
-                let detail = a
+                let detail = authz
                     .challenges
                     .iter()
-                    .find(|c| c.challenge_type == ctx.challenge_type)
-                    .and_then(|c| c.error.as_ref())
-                    .map_or_default(|e| format!(": {e}"));
+                    .find(|offered| offered.challenge_type == ctx.challenge_type)
+                    .and_then(|offered| offered.error.as_ref())
+                    .map_or_default(|error| format!(": {error}"));
                 anyhow::bail!(
                     "pre-authorization failed for {domain_display} (status: {}){detail}",
-                    a.status
+                    authz.status
                 );
             }
         }
@@ -471,8 +475,8 @@ async fn cleanup_preauth_challenge(ctx: &RunContext<'_>, cleanup: &mut Challenge
     if let Some(handle) = cleanup.serve_task.take() {
         handle.abort();
     }
-    if let Some(f) = &cleanup.challenge_file {
-        http01::cleanup_challenge_file(f);
+    if let Some(file) = &cleanup.challenge_file {
+        http01::cleanup_challenge_file(file);
     }
     if let Some(handle) = cleanup.http_cleanup_handle.take() {
         handle.complete();

@@ -95,7 +95,7 @@ pub(crate) fn validate_acme_url(url: &str, tls: TlsPolicy, net: NetworkPolicy) -
 /// loopback-testing warning when `http://` is permitted via `--insecure`.
 pub(crate) fn validate_directory_url(url: &str, tls: TlsPolicy, net: NetworkPolicy) -> Result<()> {
     validate_acme_url(url, tls, net).with_context(|| format!("invalid directory URL {url:?}"))?;
-    if reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "http") {
+    if reqwest::Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "http") {
         warn!("Using plain http:// for ACME directory (loopback only) \u{2014} TESTING USE ONLY");
     }
     Ok(())
@@ -108,29 +108,34 @@ pub(crate) fn validate_directory_url(url: &str, tls: TlsPolicy, net: NetworkPoli
 /// LDH labels only, no wildcard (`*`), no underscore (`_`),
 /// no trailing dot, A-label (Punycode) form if non-ASCII source,
 /// ASCII-lowercase, total length ≤ 253 octets, ≥ 1 label.
-pub(crate) fn validate_issuer_domain_name(s: &str) -> Result<String> {
-    if s.is_empty() {
+pub(crate) fn validate_issuer_domain_name(name: &str) -> Result<String> {
+    if name.is_empty() {
         bail!("issuer-domain-name is empty");
     }
-    if s.len() > 253 {
-        bail!("issuer-domain-name exceeds 253 octets ({} bytes)", s.len());
+    if name.len() > 253 {
+        bail!(
+            "issuer-domain-name exceeds 253 octets ({} bytes)",
+            name.len()
+        );
     }
-    if !s.is_ascii() {
-        bail!("issuer-domain-name must be ASCII A-label form (Punycode); got non-ASCII in {s:?}");
+    if !name.is_ascii() {
+        bail!(
+            "issuer-domain-name must be ASCII A-label form (Punycode); got non-ASCII in {name:?}"
+        );
     }
-    if s.ends_with('.') {
-        bail!("issuer-domain-name must not have a trailing dot: {s:?}");
+    if name.ends_with('.') {
+        bail!("issuer-domain-name must not have a trailing dot: {name:?}");
     }
-    if s.contains('*') {
-        bail!("issuer-domain-name must not contain wildcard '*': {s:?}");
+    if name.contains('*') {
+        bail!("issuer-domain-name must not contain wildcard '*': {name:?}");
     }
-    if s.contains('_') {
-        bail!("issuer-domain-name must not contain underscore '_': {s:?}");
+    if name.contains('_') {
+        bail!("issuer-domain-name must not contain underscore '_': {name:?}");
     }
-    let lower = s.to_ascii_lowercase();
+    let lower = name.to_ascii_lowercase();
     for label in lower.split('.') {
         if label.is_empty() {
-            bail!("issuer-domain-name has empty label: {s:?}");
+            bail!("issuer-domain-name has empty label: {name:?}");
         }
         if label.len() > 63 {
             bail!("issuer-domain-name label exceeds 63 octets: {label:?}");
@@ -141,9 +146,9 @@ pub(crate) fn validate_issuer_domain_name(s: &str) -> Result<String> {
         if !first.is_ascii_alphanumeric() || !last.is_ascii_alphanumeric() {
             bail!("issuer-domain-name label must start/end alphanumeric (LDH): {label:?}");
         }
-        for &b in bytes {
-            if !(b.is_ascii_alphanumeric() || b == b'-') {
-                bail!("issuer-domain-name label has non-LDH char {b:?}: {label:?}");
+        for &byte in bytes {
+            if !(byte.is_ascii_alphanumeric() || byte == b'-') {
+                bail!("issuer-domain-name label has non-LDH char {byte:?}: {label:?}");
             }
         }
     }
@@ -156,52 +161,55 @@ pub(crate) fn validate_issuer_domain_name(s: &str) -> Result<String> {
 /// value grammar forbids literal `;` (TXT structural separator), control
 /// chars, space, DEL. RFC 9110 §4.2.4 forbids userinfo. Fragments are
 /// stripped from a URI's identity, so we reject them too.
-pub(crate) fn validate_account_uri(s: &str) -> Result<String> {
-    if s.is_empty() {
+pub(crate) fn validate_account_uri(uri: &str) -> Result<String> {
+    if uri.is_empty() {
         bail!("accounturi is empty");
     }
-    if s.len() > MAX_ACME_URL_LEN {
+    if uri.len() > MAX_ACME_URL_LEN {
         bail!(
             "accounturi exceeds {MAX_ACME_URL_LEN} octets ({} bytes)",
-            s.len()
+            uri.len()
         );
     }
-    if !s.is_ascii() {
-        bail!("accounturi must be ASCII (percent-encode non-ASCII): {s:?}");
+    if !uri.is_ascii() {
+        bail!("accounturi must be ASCII (percent-encode non-ASCII): {uri:?}");
     }
-    if s.contains(';') {
-        bail!("accounturi must not contain literal ';' (CAA value separator): {s:?}");
+    if uri.contains(';') {
+        bail!("accounturi must not contain literal ';' (CAA value separator): {uri:?}");
     }
-    for &b in s.as_bytes() {
-        if b < 0x21 || b == 0x7f {
-            bail!("accounturi contains control char or space: byte 0x{b:02x}");
+    for &byte in uri.as_bytes() {
+        if byte < 0x21 || byte == 0x7f {
+            bail!("accounturi contains control char or space: byte 0x{byte:02x}");
         }
     }
-    let parsed = reqwest::Url::parse(s).with_context(|| format!("accounturi not a URI: {s:?}"))?;
+    let parsed =
+        reqwest::Url::parse(uri).with_context(|| format!("accounturi not a URI: {uri:?}"))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        bail!("accounturi must not contain userinfo: {s:?}");
+        bail!("accounturi must not contain userinfo: {uri:?}");
     }
     if parsed.fragment().is_some() {
-        bail!("accounturi must not contain a fragment: {s:?}");
+        bail!("accounturi must not contain a fragment: {uri:?}");
     }
-    Ok(s.to_owned())
+    Ok(uri.to_owned())
 }
 
 /// Validate a CAA-style parameter value per RFC 8659 §4.2:
 ///
 /// Priority-1 (RFC contract): `value = *(%x21-3A / %x3C-7E)` —
 /// printable ASCII excluding space (`%x20`), semicolon (`%x3B`), and DEL (`%x7F`).
-pub(crate) fn validate_caa_parameter_value(s: &str) -> Result<&str> {
-    if s.is_empty() {
+pub(crate) fn validate_caa_parameter_value(value: &str) -> Result<&str> {
+    if value.is_empty() {
         bail!("CAA parameter value is empty");
     }
-    for &b in s.as_bytes() {
-        let ok = (0x21..=0x3A).contains(&b) || (0x3C..=0x7E).contains(&b);
+    for &byte in value.as_bytes() {
+        let ok = (0x21..=0x3A).contains(&byte) || (0x3C..=0x7E).contains(&byte);
         if !ok {
-            bail!("CAA parameter value has byte 0x{b:02x} outside RFC 8659 §4.2 grammar: {s:?}");
+            bail!(
+                "CAA parameter value has byte 0x{byte:02x} outside RFC 8659 §4.2 grammar: {value:?}"
+            );
         }
     }
-    Ok(s)
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -397,8 +405,8 @@ mod tests {
 
     #[test]
     fn validate_issuer_domain_name_accepts_canonical() {
-        for d in ["example.com", "letsencrypt.org", "sub.example.co.uk"] {
-            assert!(validate_issuer_domain_name(d).is_ok(), "{d}");
+        for domain in ["example.com", "letsencrypt.org", "sub.example.co.uk"] {
+            assert!(validate_issuer_domain_name(domain).is_ok(), "{domain}");
         }
     }
 
@@ -411,7 +419,7 @@ mod tests {
 
     #[test]
     fn validate_issuer_domain_name_rejects_injection_attempts() {
-        for d in [
+        for domain in [
             "evil.com; rogue=x",
             "evil.com;rogue",
             "evil.com\n",
@@ -423,8 +431,8 @@ mod tests {
             "caf\u{e9}.example",
         ] {
             assert!(
-                validate_issuer_domain_name(d).is_err(),
-                "{d:?} must be rejected"
+                validate_issuer_domain_name(domain).is_err(),
+                "{domain:?} must be rejected"
             );
         }
     }
@@ -454,7 +462,7 @@ mod tests {
 
     #[test]
     fn validate_account_uri_rejects_injection_attempts() {
-        for u in [
+        for uri in [
             "https://acme.example/acct;rogue=x",
             "https://acme.example/acct/1\n",
             "https://acme.example/acct/1 ",
@@ -465,7 +473,10 @@ mod tests {
             "",
             "https://acm\u{e9}.example/acct/1",
         ] {
-            assert!(validate_account_uri(u).is_err(), "{u:?} must be rejected");
+            assert!(
+                validate_account_uri(uri).is_err(),
+                "{uri:?} must be rejected"
+            );
         }
     }
 
@@ -480,14 +491,14 @@ mod tests {
 
     #[test]
     fn validate_caa_parameter_value_accepts_canonical() {
-        for v in ["wildcard", "non-wildcard", "foo-bar", "v=1"] {
-            assert!(validate_caa_parameter_value(v).is_ok(), "{v}");
+        for value in ["wildcard", "non-wildcard", "foo-bar", "v=1"] {
+            assert!(validate_caa_parameter_value(value).is_ok(), "{value}");
         }
     }
 
     #[test]
     fn validate_caa_parameter_value_rejects_injection_attempts() {
-        for v in [
+        for value in [
             "wildcard; rogue=x",
             "wild card",
             "wild\nard",
@@ -496,8 +507,8 @@ mod tests {
             "",
         ] {
             assert!(
-                validate_caa_parameter_value(v).is_err(),
-                "{v:?} must be rejected"
+                validate_caa_parameter_value(value).is_err(),
+                "{value:?} must be rejected"
             );
         }
     }

@@ -93,9 +93,9 @@ impl DnsChecker {
         };
 
         let lookup = match resolver.txt_lookup(fqdn).await {
-            Ok(l) => l,
-            Err(e) if e.is_no_records_found() => return Ok(false),
-            Err(e) => return Err(anyhow!("TXT lookup for {name} failed: {e}")),
+            Ok(answer) => answer,
+            Err(error) if error.is_no_records_found() => return Ok(false),
+            Err(error) => return Err(anyhow!("TXT lookup for {name} failed: {error}")),
         };
 
         let expected_bytes = expected.as_bytes();
@@ -134,9 +134,9 @@ impl DnsChecker {
                         break names;
                     }
                 }
-                Err(e) if e.is_no_records_found() => {}
-                Err(e) => {
-                    return Err(anyhow!("NS lookup for {candidate} failed: {e}"));
+                Err(error) if error.is_no_records_found() => {}
+                Err(error) => {
+                    return Err(anyhow!("NS lookup for {candidate} failed: {error}"));
                 }
             }
             candidate = candidate.base_name();

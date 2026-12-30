@@ -39,12 +39,12 @@ impl ChallengeType {
             Self::Dns01 => "dns-01",
             Self::TlsAlpn01 => "tls-alpn-01",
             Self::DnsPersist01 => "dns-persist-01",
-            Self::Unknown(s) => s.as_str(),
+            Self::Unknown(text) => text.as_str(),
         }
     }
 
-    pub(crate) fn parse_strict(s: &str) -> Result<Self> {
-        match s {
+    pub(crate) fn parse_strict(text: &str) -> Result<Self> {
+        match text {
             "http-01" => Ok(Self::Http01),
             "dns-01" => Ok(Self::Dns01),
             "tls-alpn-01" => Ok(Self::TlsAlpn01),
@@ -58,13 +58,13 @@ impl ChallengeType {
 }
 
 impl From<String> for ChallengeType {
-    fn from(s: String) -> Self {
-        match s.as_str() {
+    fn from(text: String) -> Self {
+        match text.as_str() {
             "http-01" => Self::Http01,
             "dns-01" => Self::Dns01,
             "tls-alpn-01" => Self::TlsAlpn01,
             "dns-persist-01" => Self::DnsPersist01,
-            _ => Self::Unknown(s),
+            _ => Self::Unknown(text),
         }
     }
 }
@@ -74,7 +74,7 @@ impl Display for ChallengeType {
         match self {
             // Security: `as_str` stays lossless (equality + ACME_CHALLENGE_TYPE
             // hook value); only the human-facing rendering is scrubbed.
-            Self::Unknown(s) => f.write_str(&untrusted_inline(s)),
+            Self::Unknown(text) => f.write_str(&untrusted_inline(text)),
             Self::Http01 | Self::Dns01 | Self::TlsAlpn01 | Self::DnsPersist01 => {
                 f.write_str(self.as_str())
             }
@@ -204,8 +204,8 @@ impl From<DnsName> for String {
 
 impl TryFrom<String> for DnsName {
     type Error = anyhow::Error;
-    fn try_from(s: String) -> Result<Self> {
-        Self::parse_canonical(&s)
+    fn try_from(text: String) -> Result<Self> {
+        Self::parse_canonical(&text)
     }
 }
 
@@ -288,7 +288,7 @@ impl Identifier {
     pub(crate) fn value_str(&self) -> Cow<'_, str> {
         match self {
             Self::Dns(n) => Cow::Borrowed(n.as_str()),
-            Self::Ip(a) => Cow::Owned(a.to_string()),
+            Self::Ip(address) => Cow::Owned(address.to_string()),
         }
     }
 
@@ -308,7 +308,7 @@ impl Display for Identifier {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Dns(n) => f.write_str(n.as_str()),
-            Self::Ip(a) => write!(f, "{a}"),
+            Self::Ip(address) => write!(f, "{address}"),
         }
     }
 }
@@ -382,13 +382,13 @@ fn validate_and_normalize_dns_with(input: &str, underscore: UnderscorePolicy) ->
     };
 
     let normalized_base = idna::domain_to_ascii(base)
-        .map_err(|e| anyhow::anyhow!("invalid DNS identifier {input:?}: {e}"))?;
+        .map_err(|error| anyhow::anyhow!("invalid DNS identifier {input:?}: {error}"))?;
 
-    if !normalized_base.chars().all(|c| {
-        c.is_ascii_alphanumeric()
-            || c == '.'
-            || c == '-'
-            || (c == '_' && underscore == UnderscorePolicy::AllowServiceLabel)
+    if !normalized_base.chars().all(|symbol| {
+        symbol.is_ascii_alphanumeric()
+            || symbol == '.'
+            || symbol == '-'
+            || (symbol == '_' && underscore == UnderscorePolicy::AllowServiceLabel)
     }) {
         bail!(
             "DNS identifier {input:?} contains characters outside [A-Za-z0-9.-] after normalization"
@@ -607,27 +607,27 @@ pub(crate) struct ChallengeToken(String);
 const MAX_CHALLENGE_TOKEN_LEN: usize = 128;
 
 impl ChallengeToken {
-    pub(crate) fn parse(s: &str) -> Result<Self> {
-        if s.is_empty() {
+    pub(crate) fn parse(text: &str) -> Result<Self> {
+        if text.is_empty() {
             bail!("ACME challenge token is empty");
         }
-        if s.len() > MAX_CHALLENGE_TOKEN_LEN {
+        if text.len() > MAX_CHALLENGE_TOKEN_LEN {
             bail!(
                 "ACME challenge token is {} bytes; refusing (max {MAX_CHALLENGE_TOKEN_LEN})",
-                s.len()
+                text.len()
             );
         }
-        for b in s.as_bytes() {
-            let ok = matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_');
+        for byte in text.as_bytes() {
+            let ok = matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_');
             if !ok {
                 bail!(
                     "ACME challenge token contains invalid character {:?}; \
                      expected base64url alphabet [A-Za-z0-9_-]",
-                    char::from(*b)
+                    char::from(*byte)
                 );
             }
         }
-        Ok(Self(s.to_owned()))
+        Ok(Self(text.to_owned()))
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -643,15 +643,15 @@ impl Display for ChallengeToken {
 
 impl TryFrom<String> for ChallengeToken {
     type Error = anyhow::Error;
-    fn try_from(s: String) -> Result<Self> {
-        Self::parse(&s)
+    fn try_from(text: String) -> Result<Self> {
+        Self::parse(&text)
     }
 }
 
 impl From<ChallengeToken> for String {
     #[inline]
-    fn from(t: ChallengeToken) -> Self {
-        t.0
+    fn from(token: ChallengeToken) -> Self {
+        token.0
     }
 }
 
@@ -798,7 +798,7 @@ impl AcmeErrorType {
             Self::UnsupportedContact => "unsupportedContact",
             Self::UnsupportedIdentifier => "unsupportedIdentifier",
             Self::UserActionRequired => "userActionRequired",
-            Self::Unknown(s) => return Cow::Borrowed(s),
+            Self::Unknown(text) => return Cow::Borrowed(text),
         };
         Cow::Owned(format!("{ACME_ERROR_URN_PREFIX}{kind}"))
     }
@@ -813,14 +813,14 @@ impl Display for AcmeErrorType {
 
 impl From<AcmeErrorType> for String {
     #[inline]
-    fn from(e: AcmeErrorType) -> Self {
-        e.wire().into_owned()
+    fn from(kind: AcmeErrorType) -> Self {
+        kind.wire().into_owned()
     }
 }
 
 impl From<String> for AcmeErrorType {
-    fn from(s: String) -> Self {
-        match s.strip_prefix(ACME_ERROR_URN_PREFIX) {
+    fn from(text: String) -> Self {
+        match text.strip_prefix(ACME_ERROR_URN_PREFIX) {
             Some("accountDoesNotExist") => Self::AccountDoesNotExist,
             Some("alreadyReplaced") => Self::AlreadyReplaced,
             Some("alreadyRevoked") => Self::AlreadyRevoked,
@@ -846,7 +846,7 @@ impl From<String> for AcmeErrorType {
             Some("unsupportedContact") => Self::UnsupportedContact,
             Some("unsupportedIdentifier") => Self::UnsupportedIdentifier,
             Some("userActionRequired") => Self::UserActionRequired,
-            _ => Self::Unknown(s),
+            _ => Self::Unknown(text),
         }
     }
 }
@@ -885,8 +885,8 @@ impl Display for AcmeError {
                 if let Some(id) = &sp.identifier {
                     write!(f, " {}={id}", id.type_str())?;
                 }
-                if let Some(d) = &sp.detail {
-                    write!(f, ": {}", untrusted_inline(d))?;
+                if let Some(explanation) = &sp.detail {
+                    write!(f, ": {}", untrusted_inline(explanation))?;
                 }
                 write!(f, "]")?;
             }
@@ -1109,7 +1109,7 @@ mod tests {
         for value in ["[2001:db8::1", "2001:db8::1]", "[", "]", "[example.com"] {
             let err = Identifier::from_str_auto(value)
                 .err()
-                .map_or_default(|e| e.to_string());
+                .map_or_default(|error| error.to_string());
             assert!(
                 err.contains("unbalanced IPv6 brackets"),
                 "expected unbalanced-bracket rejection for {value:?}, got {err:?}"
@@ -1307,13 +1307,13 @@ mod tests {
                 },
             ]),
         };
-        let s = format!("{err}");
-        assert!(s.contains("Some identifiers were rejected"));
-        assert!(s.contains("rejectedIdentifier"));
-        assert!(s.contains("status=400"));
-        assert!(s.contains("dns=*.evil.example"));
-        assert!(s.contains("DNS name has wildcard"));
-        assert!(s.contains("invalidContact"));
+        let text = format!("{err}");
+        assert!(text.contains("Some identifiers were rejected"));
+        assert!(text.contains("rejectedIdentifier"));
+        assert!(text.contains("status=400"));
+        assert!(text.contains("dns=*.evil.example"));
+        assert!(text.contains("DNS name has wildcard"));
+        assert!(text.contains("invalidContact"));
         Ok(())
     }
 
@@ -1325,8 +1325,8 @@ mod tests {
             status: None,
             subproblems: Some(vec![]),
         };
-        let s = format!("{err}");
-        assert!(!s.contains("subproblems"));
+        let text = format!("{err}");
+        assert!(!text.contains("subproblems"));
     }
 
     #[test]
@@ -1366,8 +1366,11 @@ mod tests {
 
     #[test]
     fn challenge_token_parse_accepts_base64url() -> Result<()> {
-        let t = ChallengeToken::parse("LoqXcYV8q5ONbJQxbmR7SCTNo3tiAXDfowyjxAjEuX0")?;
-        assert_eq!(t.as_str(), "LoqXcYV8q5ONbJQxbmR7SCTNo3tiAXDfowyjxAjEuX0");
+        let token = ChallengeToken::parse("LoqXcYV8q5ONbJQxbmR7SCTNo3tiAXDfowyjxAjEuX0")?;
+        assert_eq!(
+            token.as_str(),
+            "LoqXcYV8q5ONbJQxbmR7SCTNo3tiAXDfowyjxAjEuX0"
+        );
         Ok(())
     }
 
@@ -1423,8 +1426,8 @@ mod tests {
 
     const HOSTILE: &str = "\u{1b}[2J\u{1b}[31mSPOOFED\u{1b}[0m\rOVERWRITE\u{7}";
 
-    fn has_control_bytes(s: &str) -> bool {
-        s.bytes().any(|b| b < 0x20 || b == 0x7f)
+    fn has_control_bytes(text: &str) -> bool {
+        text.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
     }
 
     #[test]
@@ -1466,13 +1469,16 @@ mod tests {
             status: Some(400),
             subproblems: None,
         };
-        let s = err.to_string();
-        assert!(!has_control_bytes(&s), "control bytes must not survive");
+        let text = err.to_string();
+        assert!(!has_control_bytes(&text), "control bytes must not survive");
         assert!(
-            s.contains("truncated"),
-            "oversize detail must be capped: {s}"
+            text.contains("truncated"),
+            "oversize detail must be capped: {text}"
         );
-        assert!(!s.contains(&"A".repeat(2000)), "flood must not be echoed");
+        assert!(
+            !text.contains(&"A".repeat(2000)),
+            "flood must not be echoed"
+        );
     }
 
     #[test]
@@ -1490,14 +1496,17 @@ mod tests {
             status: Some(400),
             subproblems: Some(subproblems),
         };
-        let s = err.to_string();
-        assert!(!has_control_bytes(&s));
+        let text = err.to_string();
+        assert!(!has_control_bytes(&text));
         assert!(
-            s.contains("\u{2026} and 15 more"),
-            "list must be capped at 10: {s}"
+            text.contains("\u{2026} and 15 more"),
+            "list must be capped at 10: {text}"
         );
-        assert!(s.contains("sub0"), "the first subproblems are kept: {s}");
-        assert!(!s.contains("sub10"), "beyond the cap is dropped: {s}");
+        assert!(
+            text.contains("sub0"),
+            "the first subproblems are kept: {text}"
+        );
+        assert!(!text.contains("sub10"), "beyond the cap is dropped: {text}");
     }
 
     // ── Wire-format contracts (RFC 8555 §6.7, RFC 1034) ─────────────────
@@ -1535,33 +1544,33 @@ mod tests {
 
     #[test]
     fn acme_error_type_maps_every_known_urn_in_both_directions() {
-        use AcmeErrorType as E;
-        let table: &[(&str, E)] = &[
-            ("accountDoesNotExist", E::AccountDoesNotExist),
-            ("alreadyReplaced", E::AlreadyReplaced),
-            ("alreadyRevoked", E::AlreadyRevoked),
-            ("badCSR", E::BadCsr),
-            ("badNonce", E::BadNonce),
-            ("badPublicKey", E::BadPublicKey),
-            ("badRevocationReason", E::BadRevocationReason),
-            ("badSignatureAlgorithm", E::BadSignatureAlgorithm),
-            ("caa", E::Caa),
-            ("compound", E::Compound),
-            ("connection", E::Connection),
-            ("dns", E::Dns),
-            ("externalAccountRequired", E::ExternalAccountRequired),
-            ("incorrectResponse", E::IncorrectResponse),
-            ("invalidContact", E::InvalidContact),
-            ("malformed", E::Malformed),
-            ("orderNotReady", E::OrderNotReady),
-            ("rateLimited", E::RateLimited),
-            ("rejectedIdentifier", E::RejectedIdentifier),
-            ("serverInternal", E::ServerInternal),
-            ("tls", E::Tls),
-            ("unauthorized", E::Unauthorized),
-            ("unsupportedContact", E::UnsupportedContact),
-            ("unsupportedIdentifier", E::UnsupportedIdentifier),
-            ("userActionRequired", E::UserActionRequired),
+        use AcmeErrorType as Kind;
+        let table: &[(&str, Kind)] = &[
+            ("accountDoesNotExist", Kind::AccountDoesNotExist),
+            ("alreadyReplaced", Kind::AlreadyReplaced),
+            ("alreadyRevoked", Kind::AlreadyRevoked),
+            ("badCSR", Kind::BadCsr),
+            ("badNonce", Kind::BadNonce),
+            ("badPublicKey", Kind::BadPublicKey),
+            ("badRevocationReason", Kind::BadRevocationReason),
+            ("badSignatureAlgorithm", Kind::BadSignatureAlgorithm),
+            ("caa", Kind::Caa),
+            ("compound", Kind::Compound),
+            ("connection", Kind::Connection),
+            ("dns", Kind::Dns),
+            ("externalAccountRequired", Kind::ExternalAccountRequired),
+            ("incorrectResponse", Kind::IncorrectResponse),
+            ("invalidContact", Kind::InvalidContact),
+            ("malformed", Kind::Malformed),
+            ("orderNotReady", Kind::OrderNotReady),
+            ("rateLimited", Kind::RateLimited),
+            ("rejectedIdentifier", Kind::RejectedIdentifier),
+            ("serverInternal", Kind::ServerInternal),
+            ("tls", Kind::Tls),
+            ("unauthorized", Kind::Unauthorized),
+            ("unsupportedContact", Kind::UnsupportedContact),
+            ("unsupportedIdentifier", Kind::UnsupportedIdentifier),
+            ("userActionRequired", Kind::UserActionRequired),
         ];
         assert_eq!(
             table.len(),
@@ -1668,59 +1677,59 @@ mod proptests {
     use proptest::prelude::*;
 
     fn arb_string() -> impl Strategy<Value = String> {
-        collection::vec(any::<char>(), 0..80).prop_map(|v| v.into_iter().collect())
+        collection::vec(any::<char>(), 0..80).prop_map(|chars| chars.into_iter().collect())
     }
 
     proptest! {
         #[test]
-        fn dns_validation_never_panics(s in arb_string()) {
-            drop(validate_and_normalize_dns(&s));
-            drop(validate_and_normalize_record_name(&s));
+        fn dns_validation_never_panics(text in arb_string()) {
+            drop(validate_and_normalize_dns(&text));
+            drop(validate_and_normalize_record_name(&text));
         }
 
         #[test]
-        fn identifier_auto_detection_never_panics(s in arb_string()) {
-            let _unused = Identifier::from_str_auto(&s);
+        fn identifier_auto_detection_never_panics(text in arb_string()) {
+            let _unused = Identifier::from_str_auto(&text);
         }
 
         #[test]
-        fn accepted_dns_is_idempotent(s in arb_string()) {
-            if let Ok(once) = validate_and_normalize_dns(&s) {
+        fn accepted_dns_is_idempotent(text in arb_string()) {
+            if let Ok(once) = validate_and_normalize_dns(&text) {
                 match validate_and_normalize_dns(&once) {
                     Ok(twice) => prop_assert_eq!(once, twice),
-                    Err(e) => prop_assert!(false, "canonical form rejected: {}", e),
+                    Err(error) => prop_assert!(false, "canonical form rejected: {}", error),
                 }
             }
         }
 
         #[test]
-        fn accepted_dns_is_ldh_lowercase(s in arb_string()) {
-            if let Ok(out) = validate_and_normalize_dns(&s) {
+        fn accepted_dns_is_ldh_lowercase(text in arb_string()) {
+            if let Ok(out) = validate_and_normalize_dns(&text) {
                 let body = out.strip_prefix("*.").unwrap_or(&out);
                 prop_assert!(
-                    body.chars().all(|c| c.is_ascii_lowercase()
-                        || c.is_ascii_digit()
-                        || c == '.'
-                        || c == '-'),
+                    body.chars().all(|symbol| symbol.is_ascii_lowercase()
+                        || symbol.is_ascii_digit()
+                        || symbol == '.'
+                        || symbol == '-'),
                     "unexpected character in {:?}", out
                 );
             }
         }
 
         #[test]
-        fn challenge_token_accepts_exactly_the_base64url_alphabet(s in arb_string()) {
-            let expected = !s.is_empty()
-                && s.len() <= 128
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-            prop_assert_eq!(ChallengeToken::parse(&s).is_ok(), expected);
+        fn challenge_token_accepts_exactly_the_base64url_alphabet(text in arb_string()) {
+            let expected = !text.is_empty()
+                && text.len() <= 128
+                && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+            prop_assert_eq!(ChallengeToken::parse(&text).is_ok(), expected);
         }
 
         // Locks the defect that the E2 work introduced and a unit test caught:
         // routing serialization through the scrubbing `Display` made this lossy.
         #[test]
-        fn acme_error_type_wire_roundtrip_is_lossless(s in arb_string()) {
-            let ty = AcmeErrorType::from(s.clone());
-            prop_assert_eq!(String::from(ty), s);
+        fn acme_error_type_wire_roundtrip_is_lossless(text in arb_string()) {
+            let ty = AcmeErrorType::from(text.clone());
+            prop_assert_eq!(String::from(ty), text);
         }
     }
 }

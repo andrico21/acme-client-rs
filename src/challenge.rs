@@ -83,14 +83,14 @@ mod tests {
 
     #[test]
     fn dns_persist01_txt_value_happy_path() -> anyhow::Result<()> {
-        let v = super::dns_persist01::txt_record_value(
+        let value = super::dns_persist01::txt_record_value(
             "letsencrypt.org",
             "https://acme.example/acct/123",
             Some("wildcard"),
             Some(1_700_000_000),
         )?;
         assert_eq!(
-            v,
+            value,
             "letsencrypt.org; accounturi=https://acme.example/acct/123; \
              policy=wildcard; persistUntil=1700000000"
         );
@@ -132,13 +132,13 @@ mod tests {
 
     #[test]
     fn dns_persist01_txt_value_lowercases_issuer() -> anyhow::Result<()> {
-        let v = super::dns_persist01::txt_record_value(
+        let value = super::dns_persist01::txt_record_value(
             "LetsEncrypt.ORG",
             "https://acme.example/acct/1",
             None,
             None,
         )?;
-        assert!(v.starts_with("letsencrypt.org; "));
+        assert!(value.starts_with("letsencrypt.org; "));
         Ok(())
     }
 
@@ -317,7 +317,10 @@ mod tests {
     // failed with BrokenPipe.
     #[tokio::test]
     async fn w0_serves_byte_at_a_time_request() -> anyhow::Result<()> {
-        let chunks: Vec<String> = VALID_REQUEST.chars().map(|c| c.to_string()).collect();
+        let chunks: Vec<String> = VALID_REQUEST
+            .chars()
+            .map(|symbol| symbol.to_string())
+            .collect();
         let refs: Vec<&str> = chunks.iter().map(String::as_str).collect();
         let resp = http01_chunked_roundtrip(&refs, Duration::from_millis(1)).await?;
         assert!(

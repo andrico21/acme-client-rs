@@ -145,9 +145,9 @@ impl Transport {
 
     fn save_nonce(&mut self, headers: &HeaderMap) {
         if let Some(val) = headers.get("replay-nonce")
-            && let Ok(s) = val.to_str()
+            && let Ok(text) = val.to_str()
         {
-            self.nonce = Some(s.to_owned());
+            self.nonce = Some(text.to_owned());
         }
     }
 
@@ -310,16 +310,16 @@ impl AcmeClient {
             validate_acme_url(url, tls, network)
                 .with_context(|| format!("ACME directory advertises invalid {label} URL"))?;
         }
-        if let Some(u) = directory.new_authz.as_ref() {
-            validate_acme_url(u.as_str(), tls, network)
+        if let Some(endpoint) = directory.new_authz.as_ref() {
+            validate_acme_url(endpoint.as_str(), tls, network)
                 .with_context(|| "ACME directory advertises invalid newAuthz URL".to_owned())?;
         }
-        if let Some(u) = directory.revoke_cert.as_ref() {
-            validate_acme_url(u.as_str(), tls, network)
+        if let Some(endpoint) = directory.revoke_cert.as_ref() {
+            validate_acme_url(endpoint.as_str(), tls, network)
                 .with_context(|| "ACME directory advertises invalid revokeCert URL".to_owned())?;
         }
-        if let Some(u) = directory.renewal_info.as_ref() {
-            validate_acme_url(u.as_str(), tls, network)
+        if let Some(endpoint) = directory.renewal_info.as_ref() {
+            validate_acme_url(endpoint.as_str(), tls, network)
                 .with_context(|| "ACME directory advertises invalid renewalInfo URL".to_owned())?;
         }
 
@@ -377,7 +377,7 @@ impl AcmeClient {
             .directory
             .meta
             .as_ref()
-            .and_then(|m| m.external_account_required)
+            .and_then(|meta| meta.external_account_required)
             .unwrap_or(false)
         {
             bail!(
@@ -447,7 +447,7 @@ impl AcmeClient {
             && err
                 .error_type
                 .as_ref()
-                .is_some_and(|t| *t == AcmeErrorType::AccountDoesNotExist)
+                .is_some_and(|kind| *kind == AcmeErrorType::AccountDoesNotExist)
         {
             bail!(
                 "no ACME account is registered for this key. \
@@ -835,8 +835,8 @@ impl AcmeClient {
         let retry_after = parsed
             .headers
             .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok());
+            .and_then(|header| header.to_str().ok())
+            .and_then(|text| text.parse::<u64>().ok());
 
         let info: RenewalInfo = parsed.json()?;
         info.validate_window()?;
@@ -852,8 +852,8 @@ impl AcmeClient {
     /// Return the advertised profiles (name → description), if any
     /// (draft-ietf-acme-profiles-01 §3).
     pub(crate) fn available_profiles(&self) -> Option<&HashMap<String, String>> {
-        let m = self.directory.meta.as_ref()?;
-        m.profiles.as_ref()
+        let meta = self.directory.meta.as_ref()?;
+        meta.profiles.as_ref()
     }
 }
 
@@ -871,7 +871,7 @@ pub(crate) fn compute_cert_id(cert_der: &[u8]) -> Result<String> {
     use x509_parser::prelude::{FromDer as _, ParsedExtension, X509Certificate, oid_registry};
 
     let (_, cert) = X509Certificate::from_der(cert_der)
-        .map_err(|e| anyhow::anyhow!("failed to parse X.509 certificate: {e}"))?;
+        .map_err(|error| anyhow::anyhow!("failed to parse X.509 certificate: {error}"))?;
 
     // Extract Authority Key Identifier (OID 2.5.29.35)
     let aki_ext = cert
@@ -1041,7 +1041,7 @@ mod regression_tests {
 
         let posts: Vec<_> = collect_captured(&captured)?
             .into_iter()
-            .filter(|r| r.method == "POST" && r.path == "/new-account")
+            .filter(|request| request.method == "POST" && request.path == "/new-account")
             .collect();
         assert_eq!(posts.len(), 1, "expected exactly one POST /new-account");
         let first = posts.first().ok_or_else(|| anyhow!("no post"))?;
@@ -1076,7 +1076,7 @@ mod regression_tests {
 
         let posts: Vec<_> = collect_captured(&captured)?
             .into_iter()
-            .filter(|r| r.method == "POST" && r.path == "/new-account")
+            .filter(|request| request.method == "POST" && request.path == "/new-account")
             .collect();
         assert_eq!(posts.len(), 2, "expected two POST /new-account calls");
 
@@ -1141,7 +1141,7 @@ mod regression_tests {
         let reqs = collect_captured(&captured)?;
         let ari_reqs: Vec<_> = reqs
             .iter()
-            .filter(|r| r.path.starts_with("/renewalInfo/"))
+            .filter(|request| request.path.starts_with("/renewalInfo/"))
             .collect();
         assert_eq!(ari_reqs.len(), 1, "expected one ARI request");
         let ari = ari_reqs.first().ok_or_else(|| anyhow!("no ari"))?;
@@ -1152,7 +1152,7 @@ mod regression_tests {
         );
         let any_post_ari = reqs
             .iter()
-            .any(|r| r.method == "POST" && r.path.starts_with("/renewalInfo"));
+            .any(|request| request.method == "POST" && request.path.starts_with("/renewalInfo"));
         assert!(!any_post_ari, "ARI must not be a POST");
         Ok(())
     }
@@ -1215,7 +1215,7 @@ mod regression_tests {
         }))?;
 
         let mut routes = account_routes(port, false);
-        routes.retain(|r| r.path_prefix != "/new-account");
+        routes.retain(|route| route.path_prefix != "/new-account");
         routes.push(Route {
             method: "POST",
             path_prefix: "/new-account",
@@ -1234,7 +1234,7 @@ mod regression_tests {
         let rendered = format!("{err:#}");
 
         assert!(
-            !rendered.bytes().any(|b| b < 0x20 || b == 0x7f),
+            !rendered.bytes().any(|byte| byte < 0x20 || byte == 0x7f),
             "no raw control byte may reach the operator: {rendered:?}"
         );
         assert!(
@@ -1266,11 +1266,11 @@ mod retry_after_tests {
     use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
     fn headers_with(value: &str) -> HeaderMap {
-        let mut h = HeaderMap::new();
-        if let Ok(v) = HeaderValue::from_str(value) {
-            drop(h.insert(RETRY_AFTER, v));
+        let mut headers = HeaderMap::new();
+        if let Ok(valid) = HeaderValue::from_str(value) {
+            drop(headers.insert(RETRY_AFTER, valid));
         }
-        h
+        headers
     }
 
     #[test]

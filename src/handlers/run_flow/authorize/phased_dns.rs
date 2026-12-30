@@ -119,7 +119,7 @@ async fn provision_record_for_authz(
     let ch = authz
         .challenges
         .iter()
-        .find(|c| c.challenge_type == ctx.challenge_type)
+        .find(|offered| offered.challenge_type == ctx.challenge_type)
         .with_context(|| {
             format!(
                 "no {} challenge for {}",
@@ -136,7 +136,7 @@ async fn provision_record_for_authz(
         hook.display(),
         material.domain.as_str()
     );
-    if let Err(e) = run_dns_hook_create(
+    if let Err(error) = run_dns_hook_create(
         hook,
         &material.domain,
         &material.txt_name,
@@ -147,7 +147,7 @@ async fn provision_record_for_authz(
     {
         // Clean up any records we already created
         cleanup_pending_silent(hook, pending, ctx.cli.unsafe_hooks).await;
-        return Err(e);
+        return Err(error);
     }
     let cleanup_handle = ctx.cleanup_registry.register(CleanupAction::DnsRecord {
         hook: hook.to_path_buf(),
@@ -182,10 +182,10 @@ fn dns_record_material(
                 authz.identifier.value_str()
             )
         })?;
-        let t = ch.token.clone().context("challenge has no token")?;
+        let proof = ch.token.clone().context("challenge has no token")?;
         let name = dns01::record_name(dns)?;
-        let value = dns01::txt_record_value(&t, client.account_key())?;
-        (Some(t), dns.clone(), name, value)
+        let value = dns01::txt_record_value(&proof, client.account_key())?;
+        (Some(proof), dns.clone(), name, value)
     } else {
         // dns-persist-01
         let dns = authz.identifier.as_dns().ok_or_else(|| {
@@ -229,9 +229,16 @@ fn dns_record_material(
 // NOT cancel-safe: dropping during best-effort cleanup can leave DNS records
 // behind and cleanup handles incomplete.
 async fn cleanup_pending_silent(hook: &Path, pending: &mut [DnsPending], unsafe_hooks: bool) {
-    for q in pending {
-        run_dns_hook_cleanup_silent(hook, &q.domain, &q.txt_name, &q.txt_value, unsafe_hooks).await;
-        if let Some(handle) = q.cleanup_handle.take() {
+    for record in pending {
+        run_dns_hook_cleanup_silent(
+            hook,
+            &record.domain,
+            &record.txt_name,
+            &record.txt_value,
+            unsafe_hooks,
+        )
+        .await;
+        if let Some(handle) = record.cleanup_handle.take() {
             handle.complete();
         }
     }
@@ -241,9 +248,16 @@ async fn cleanup_pending_silent(hook: &Path, pending: &mut [DnsPending], unsafe_
 // hook failures to the operator. Used where the run is about to abort for a
 // reason the operator needs to see.
 async fn cleanup_pending_logged(hook: &Path, pending: &mut [DnsPending], unsafe_hooks: bool) {
-    for q in pending {
-        run_dns_hook_cleanup_logged(hook, &q.domain, &q.txt_name, &q.txt_value, unsafe_hooks).await;
-        if let Some(handle) = q.cleanup_handle.take() {
+    for record in pending {
+        run_dns_hook_cleanup_logged(
+            hook,
+            &record.domain,
+            &record.txt_name,
+            &record.txt_value,
+            unsafe_hooks,
+        )
+        .await;
+        if let Some(handle) = record.cleanup_handle.take() {
             handle.complete();
         }
     }
@@ -268,10 +282,10 @@ async fn wait_for_propagation(
 
         let semaphore = Arc::new(Semaphore::new(ctx.dns_propagation_concurrency.get()));
         let mut set: JoinSet<Result<(DnsName, bool)>> = JoinSet::new();
-        for p in pending.iter() {
-            let name = p.txt_name.clone();
-            let value = p.txt_value.clone();
-            let domain = p.domain.clone();
+        for record in pending.iter() {
+            let name = record.txt_name.clone();
+            let value = record.txt_value.clone();
+            let domain = record.domain.clone();
             let sem = Arc::clone(&semaphore);
             let checker = Arc::clone(ctx.dns_checker().await?);
             drop(set.spawn(async move {
@@ -326,10 +340,10 @@ async fn run_hooks_and_respond(
     client: &mut AcmeClient,
     pending: &[DnsPending],
 ) -> Result<()> {
-    for p in pending {
+    for record in pending {
         if let Some(script) = ctx.on_challenge_ready {
             if ctx.challenge_type == ChallengeType::Dns01 {
-                let token = p
+                let token = record
                     .token
                     .as_ref()
                     .context("dns-01 DnsPending must carry a token")?;
@@ -337,12 +351,12 @@ async fn run_hooks_and_respond(
                 run_hook(
                     script,
                     &[
-                        ("ACME_DOMAIN", p.domain.as_str()),
+                        ("ACME_DOMAIN", record.domain.as_str()),
                         ("ACME_CHALLENGE_TYPE", ctx.challenge_type.as_str()),
                         ("ACME_TOKEN", token.as_str()),
                         ("ACME_KEY_AUTH", &key_auth),
-                        ("ACME_TXT_NAME", p.txt_name.as_str()),
-                        ("ACME_TXT_VALUE", &p.txt_value),
+                        ("ACME_TXT_NAME", record.txt_name.as_str()),
+                        ("ACME_TXT_VALUE", &record.txt_value),
                     ],
                     ctx.cli.unsafe_hooks,
                 )
@@ -351,19 +365,19 @@ async fn run_hooks_and_respond(
                 run_hook(
                     script,
                     &[
-                        ("ACME_DOMAIN", p.domain.as_str()),
+                        ("ACME_DOMAIN", record.domain.as_str()),
                         ("ACME_CHALLENGE_TYPE", ctx.challenge_type.as_str()),
-                        ("ACME_TXT_NAME", p.txt_name.as_str()),
-                        ("ACME_TXT_VALUE", &p.txt_value),
+                        ("ACME_TXT_NAME", record.txt_name.as_str()),
+                        ("ACME_TXT_VALUE", &record.txt_value),
                     ],
                     ctx.cli.unsafe_hooks,
                 )
                 .await?;
             }
         }
-        drop(client.respond_to_challenge(&p.challenge_url).await?);
+        drop(client.respond_to_challenge(&record.challenge_url).await?);
         if !ctx.json && !ctx.silent {
-            outln!("  Challenge response sent for {}", p.domain);
+            outln!("  Challenge response sent for {}", record.domain);
         }
     }
     Ok(())
@@ -382,12 +396,14 @@ async fn poll_authorizations_until_valid(
         // The immutable borrow is confined to this block so it ends before the
         // rollback below takes `&mut pending` — no per-iteration clone needed.
         let outcome = {
-            let Some(p) = pending.get(idx) else { continue };
-            poll_one_authorization_until_valid(ctx, client, &p.authz_url, &p.domain).await
+            let Some(record) = pending.get(idx) else {
+                continue;
+            };
+            poll_one_authorization_until_valid(ctx, client, &record.authz_url, &record.domain).await
         };
-        if let Err(e) = outcome {
+        if let Err(error) = outcome {
             cleanup_pending_silent(hook, pending, ctx.cli.unsafe_hooks).await;
-            return Err(e);
+            return Err(error);
         }
     }
     Ok(())
@@ -412,19 +428,23 @@ async fn poll_one_authorization_until_valid(
             );
         };
         sleep(super::super::next_poll_delay(retry_after, remaining)).await;
-        let (a, next_retry_after) = client.get_authorization_with_retry_after(authz_url).await?;
+        let (authz, next_retry_after) =
+            client.get_authorization_with_retry_after(authz_url).await?;
         retry_after = next_retry_after;
         if !ctx.json && !ctx.silent {
-            outln!("  Authorization status for {}: {}", domain, a.status);
+            outln!("  Authorization status for {}: {}", domain, authz.status);
         }
 
-        if let Some(ch) = a
+        if let Some(ch) = authz
             .challenges
             .iter()
-            .find(|c| c.challenge_type == ctx.challenge_type)
+            .find(|offered| offered.challenge_type == ctx.challenge_type)
         {
             if is_challenge_failed(ch) {
-                let detail = ch.error.as_ref().map_or_default(|e| format!(": {e}"));
+                let detail = ch
+                    .error
+                    .as_ref()
+                    .map_or_default(|error| format!(": {error}"));
                 anyhow::bail!("challenge validation failed for {domain}{detail}");
             }
             if let Some(err) = &ch.error {
@@ -435,22 +455,22 @@ async fn poll_one_authorization_until_valid(
             }
         }
 
-        match a.status {
+        match authz.status {
             AuthorizationStatus::Valid => break,
             AuthorizationStatus::Pending => {}
             AuthorizationStatus::Invalid
             | AuthorizationStatus::Deactivated
             | AuthorizationStatus::Expired
             | AuthorizationStatus::Revoked => {
-                let detail = a
+                let detail = authz
                     .challenges
                     .iter()
-                    .find(|c| c.challenge_type == ctx.challenge_type)
-                    .and_then(|c| c.error.as_ref())
-                    .map_or_default(|e| format!(": {e}"));
+                    .find(|offered| offered.challenge_type == ctx.challenge_type)
+                    .and_then(|offered| offered.error.as_ref())
+                    .map_or_default(|error| format!(": {error}"));
                 anyhow::bail!(
                     "authorization failed for {domain} (status: {}){detail}",
-                    a.status
+                    authz.status
                 );
             }
         }
@@ -461,21 +481,21 @@ async fn poll_one_authorization_until_valid(
 // NOT cancel-safe: cancellation during cleanup may leave later records
 // uncleaned; completed cleanup handles are marked only after each hook returns.
 async fn cleanup_records(ctx: &RunContext<'_>, pending: &mut [DnsPending], hook: &Path) {
-    for p in pending {
+    for record in pending {
         info!(
             "Calling DNS hook (cleanup): {} for {}",
             hook.display(),
-            p.domain
+            record.domain
         );
         run_dns_hook_cleanup_logged(
             hook,
-            &p.domain,
-            &p.txt_name,
-            &p.txt_value,
+            &record.domain,
+            &record.txt_name,
+            &record.txt_value,
             ctx.cli.unsafe_hooks,
         )
         .await;
-        if let Some(handle) = p.cleanup_handle.take() {
+        if let Some(handle) = record.cleanup_handle.take() {
             handle.complete();
         }
     }

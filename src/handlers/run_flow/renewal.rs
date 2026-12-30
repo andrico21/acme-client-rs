@@ -58,7 +58,7 @@ async fn check_domain_mismatch(ctx: &RunContext<'_>) -> Result<Option<RenewalDec
     let requested: BTreeSet<String> = ctx
         .domains
         .iter()
-        .map(|d| normalize_identifier(d))
+        .map(|domain| normalize_identifier(domain))
         .collect();
 
     match cert_san_identifiers(ctx.cert_output).await {
@@ -78,9 +78,9 @@ async fn check_domain_mismatch(ctx: &RunContext<'_>) -> Result<Option<RenewalDec
                 ctx, &cert_sans, &requested, &added, &removed,
             )))
         }
-        Err(e) => {
+        Err(error) => {
             tracing::warn!(
-                "Could not read SANs from {}: {e} \u{2014} skipping domain mismatch check",
+                "Could not read SANs from {}: {error} \u{2014} skipping domain mismatch check",
                 ctx.cert_output.display()
             );
             Ok(None)
@@ -205,17 +205,17 @@ async fn load_ari_certificate_and_client(
                 let ari_client = build_client(ctx.cli).await?;
                 Ok(Some((cert_der, ari_client)))
             }
-            Err(e) => {
+            Err(error) => {
                 tracing::warn!(
-                    "Could not parse certificate {}: {e}",
+                    "Could not parse certificate {}: {error}",
                     ctx.cert_output.display()
                 );
                 Ok(None)
             }
         },
-        Err(e) => {
+        Err(error) => {
             tracing::warn!(
-                "Could not read certificate {}: {e}",
+                "Could not read certificate {}: {error}",
                 ctx.cert_output.display()
             );
             Ok(None)
@@ -232,8 +232,8 @@ async fn fetch_ari_info(ari_client: &AcmeClient, cert_der: &[u8]) -> Option<Rene
     }
     match ari_client.get_renewal_info(cert_der).await {
         Ok((info, _retry_after)) => Some(info),
-        Err(e) => {
-            tracing::warn!("ARI check failed: {e} - falling back to --days check");
+        Err(error) => {
+            tracing::warn!("ARI check failed: {error} - falling back to --days check");
             None
         }
     }
@@ -339,9 +339,9 @@ async fn check_days_threshold(ctx: &RunContext<'_>) -> Result<Option<RenewalDeci
                     );
                 }
             }
-            Err(e) => {
+            Err(error) => {
                 tracing::warn!(
-                    "Could not read certificate {}: {e} - proceeding with renewal",
+                    "Could not read certificate {}: {error} - proceeding with renewal",
                     ctx.cert_output.display()
                 );
             }
@@ -427,7 +427,7 @@ mod tests {
     fn select_returns_within_window_for_arbitrary_random() {
         let start = datetime!(2026-01-01 00:00:00 UTC);
         let end = datetime!(2026-01-15 00:00:00 UTC);
-        for r in [
+        for random in [
             1_u64,
             42,
             1_000_000,
@@ -435,9 +435,12 @@ mod tests {
             u64::MAX - 1,
             u64::MAX,
         ] {
-            let inst = select_renewal_instant(start, end, r);
-            assert!(inst >= start, "instant {inst} < start {start} for r={r}");
-            assert!(inst < end, "instant {inst} >= end {end} for r={r}");
+            let inst = select_renewal_instant(start, end, random);
+            assert!(
+                inst >= start,
+                "instant {inst} < start {start} for r={random}"
+            );
+            assert!(inst < end, "instant {inst} >= end {end} for r={random}");
         }
     }
 
@@ -449,10 +452,10 @@ mod tests {
 
     #[test]
     fn parse_window_accepts_valid_rfc3339_pair() {
-        let (s, e) =
+        let (start, end) =
             parse_ari_window("2026-04-01T00:00:00Z", "2026-04-15T00:00:00Z").expect("valid window");
-        assert_eq!(s, datetime!(2026-04-01 00:00:00 UTC));
-        assert_eq!(e, datetime!(2026-04-15 00:00:00 UTC));
+        assert_eq!(start, datetime!(2026-04-01 00:00:00 UTC));
+        assert_eq!(end, datetime!(2026-04-15 00:00:00 UTC));
     }
 
     #[test]
@@ -488,11 +491,11 @@ mod tests {
         let start = datetime!(2000-01-01 00:00:00 UTC);
         let end = datetime!(2000-01-15 00:00:00 UTC);
         let now = OffsetDateTime::now_utc();
-        for r in [0_u64, 1, 0x5555_5555_5555_5555, u64::MAX] {
-            let inst = select_renewal_instant(start, end, r);
+        for random in [0_u64, 1, 0x5555_5555_5555_5555, u64::MAX] {
+            let inst = select_renewal_instant(start, end, random);
             assert!(
                 now >= inst,
-                "now {now} should be >= selected {inst} (r={r})"
+                "now {now} should be >= selected {inst} (r={random})"
             );
         }
     }
@@ -502,9 +505,12 @@ mod tests {
         let start = datetime!(2099-01-01 00:00:00 UTC);
         let end = datetime!(2099-01-15 00:00:00 UTC);
         let now = OffsetDateTime::now_utc();
-        for r in [0_u64, 1, 0x5555_5555_5555_5555, u64::MAX] {
-            let inst = select_renewal_instant(start, end, r);
-            assert!(now < inst, "now {now} should be < selected {inst} (r={r})");
+        for random in [0_u64, 1, 0x5555_5555_5555_5555, u64::MAX] {
+            let inst = select_renewal_instant(start, end, random);
+            assert!(
+                now < inst,
+                "now {now} should be < selected {inst} (r={random})"
+            );
         }
     }
 
@@ -569,7 +575,7 @@ mod tests {
                 "--key-output".to_owned(),
                 tmp.path().join("key.pem").display().to_string(),
             ];
-            argv.extend(extra.iter().map(|s| (*s).to_owned()));
+            argv.extend(extra.iter().map(|arg| (*arg).to_owned()));
             argv.push("example.com".to_owned());
             let cli = <Cli as clap::Parser>::try_parse_from(argv)?;
             Ok(Self {
@@ -601,7 +607,7 @@ mod tests {
         use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut params =
-            CertificateParams::new(sans.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())?;
+            CertificateParams::new(sans.iter().map(|san| (*san).to_owned()).collect::<Vec<_>>())?;
         // `cert_days_remaining` floors, so add half a day of slack to make the
         // reported whole-day count deterministic.
         params.not_after = OffsetDateTime::now_utc()
@@ -635,16 +641,16 @@ mod tests {
     }
 
     async fn days_decision(remaining: i64, threshold: &str) -> Result<Option<RenewalDecision>> {
-        let t = TestCtx::new(&["--days", threshold])?;
-        write_cert(&t.cert_path(), &["example.com"], remaining)?;
-        let ctx = t.ctx()?;
+        let test = TestCtx::new(&["--days", threshold])?;
+        write_cert(&test.cert_path(), &["example.com"], remaining)?;
+        let ctx = test.ctx()?;
         check_days_threshold(&ctx).await
     }
 
     #[tokio::test]
     async fn check_renews_when_no_certificate_is_present() -> Result<()> {
-        let t = TestCtx::new(&["--days", "30"])?;
-        let mut ctx = t.ctx()?;
+        let test = TestCtx::new(&["--days", "30"])?;
+        let mut ctx = test.ctx()?;
         assert!(matches!(check(&mut ctx).await?, RenewalDecision::Renew));
         Ok(())
     }
@@ -670,10 +676,10 @@ mod tests {
 
     #[tokio::test]
     async fn days_threshold_reads_the_certificate_it_reports_on() -> Result<()> {
-        let t = TestCtx::new(&["--days", "30"])?;
-        write_cert(&t.cert_path(), &["example.com"], 30)?;
+        let test = TestCtx::new(&["--days", "30"])?;
+        write_cert(&test.cert_path(), &["example.com"], 30)?;
         assert_eq!(
-            cert_days_remaining(&t.cert_path()).await?,
+            cert_days_remaining(&test.cert_path()).await?,
             30,
             "fixture must land on the boundary the decision test assumes"
         );
@@ -681,9 +687,9 @@ mod tests {
     }
 
     async fn mismatch_decision(cert_sans: &[&str]) -> Result<Option<RenewalDecision>> {
-        let t = TestCtx::new(&[])?;
-        write_cert(&t.cert_path(), cert_sans, 60)?;
-        let ctx = t.ctx()?;
+        let test = TestCtx::new(&[])?;
+        write_cert(&test.cert_path(), cert_sans, 60)?;
+        let ctx = test.ctx()?;
         check_domain_mismatch(&ctx).await
     }
 
@@ -704,8 +710,8 @@ mod tests {
     async fn ari_skips_before_the_selected_instant_and_renews_after() -> Result<()> {
         let der = leaf_der_with_aki()?;
 
-        let t = TestCtx::new(&["--ari"])?;
-        let mut ctx = t.ctx()?;
+        let test = TestCtx::new(&["--ari"])?;
+        let mut ctx = test.ctx()?;
         let future = window("2099-01-01T00:00:00Z", "2099-01-15T00:00:00Z")?;
         assert!(
             matches!(
@@ -738,9 +744,9 @@ mod tests {
     // would otherwise reach for the ACME directory over the network.
     #[tokio::test]
     async fn check_never_touches_the_network_when_ari_is_off() -> Result<()> {
-        let t = TestCtx::new(&["--days", "30"])?;
-        write_cert(&t.cert_path(), &["example.com"], 60)?;
-        let mut ctx = t.ctx()?;
+        let test = TestCtx::new(&["--days", "30"])?;
+        write_cert(&test.cert_path(), &["example.com"], 60)?;
+        let mut ctx = test.ctx()?;
         assert!(matches!(check(&mut ctx).await?, RenewalDecision::Skip));
         Ok(())
     }
@@ -753,8 +759,8 @@ mod tests {
     type Sans = BTreeSet<String>;
 
     fn mismatch_output(flags: &[&str]) -> Result<(RenewalDecision, String)> {
-        let t = TestCtx::new(flags)?;
-        let ctx = t.ctx()?;
+        let test = TestCtx::new(flags)?;
+        let ctx = test.ctx()?;
         let cert_sans: Sans = ["old.example".to_owned()].into();
         let requested: Sans = ["example.com".to_owned()].into();
         Ok(output::capture(|| {
@@ -802,9 +808,9 @@ mod tests {
     ) -> Result<(Option<RenewalDecision>, String)> {
         let mut argv: Vec<&str> = vec!["--days", "30"];
         argv.extend_from_slice(flags);
-        let t = TestCtx::new(&argv)?;
-        write_cert(&t.cert_path(), &["example.com"], remaining)?;
-        let ctx = t.ctx()?;
+        let test = TestCtx::new(&argv)?;
+        write_cert(&test.cert_path(), &["example.com"], remaining)?;
+        let ctx = test.ctx()?;
         let (res, out) = output::capture_async(async || check_days_threshold(&ctx).await).await;
         Ok((res?, out))
     }
@@ -856,8 +862,8 @@ mod tests {
     ) -> Result<(Option<RenewalDecision>, String)> {
         let mut argv: Vec<&str> = vec!["--ari"];
         argv.extend_from_slice(flags);
-        let t = TestCtx::new(&argv)?;
-        let mut ctx = t.ctx()?;
+        let test = TestCtx::new(&argv)?;
+        let mut ctx = test.ctx()?;
         let info = window(window_bounds.0, window_bounds.1)?;
         Ok(output::capture(|| apply_ari_info(&mut ctx, &info, der)))
     }
@@ -963,9 +969,9 @@ mod tests {
         );
 
         let dir_url = format!("{base}/directory");
-        let t = TestCtx::new(&["--ari", "--insecure", "--directory", &dir_url])?;
-        write_cert_with_aki(&t.cert_path(), 60)?;
-        let mut ctx = t.ctx()?;
+        let test = TestCtx::new(&["--ari", "--insecure", "--directory", &dir_url])?;
+        write_cert_with_aki(&test.cert_path(), 60)?;
+        let mut ctx = test.ctx()?;
 
         assert!(
             matches!(check(&mut ctx).await?, RenewalDecision::Skip),
@@ -974,9 +980,14 @@ mod tests {
 
         let requests = collect_captured(&captured)?;
         assert!(
-            requests.iter().any(|r| r.path.starts_with("/renewalInfo/")),
+            requests
+                .iter()
+                .any(|request| request.path.starts_with("/renewalInfo/")),
             "the ARI endpoint must actually be queried: {:?}",
-            requests.iter().map(|r| &r.path).collect::<Vec<_>>()
+            requests
+                .iter()
+                .map(|request| &request.path)
+                .collect::<Vec<_>>()
         );
         Ok(())
     }

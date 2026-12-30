@@ -139,8 +139,8 @@ pub(crate) async fn cmd_show_dns_persist01(
     let dns = DnsName::parse(domain).context("invalid --domain for show-dns-persist-01")?;
     let _issuer_check = client::validate_issuer_domain_name(issuer_domain_name)
         .context("invalid --issuer-domain-name for show-dns-persist-01")?;
-    if let Some(p) = persist_policy {
-        let _: &str = client::validate_caa_parameter_value(p)
+    if let Some(policy) = persist_policy {
+        let _: &str = client::validate_caa_parameter_value(policy)
             .context("invalid --persist-policy for show-dns-persist-01")?;
     }
     let mut client = build_client(cli).await?;
@@ -226,8 +226,14 @@ pub(crate) async fn cmd_pre_authorize(
         .challenges
         .iter()
         .filter(|ch| ch.challenge_type == wanted)
-        .filter_map(|ch| ch.token.as_ref().map(|t| (t.to_string(), t.clone())))
-        .map(|(s, t)| challenge::key_authorization(&t, client.account_key()).map(|ka| (s, ka)))
+        .filter_map(|ch| {
+            ch.token
+                .as_ref()
+                .map(|token| (token.to_string(), token.clone()))
+        })
+        .map(|(text, token)| {
+            challenge::key_authorization(&token, client.account_key()).map(|ka| (text, ka))
+        })
         .collect::<Result<_>>()?;
 
     super::emit_result(
@@ -260,10 +266,10 @@ pub(crate) async fn cmd_pre_authorize(
                     outln!("Challenge ({}):", ch.challenge_type);
                     outln!("  URL:   {}", ch.url);
                     outln!("  Status: {}", ch.status);
-                    if let Some(t) = &ch.token {
-                        outln!("  Token: {t}");
+                    if let Some(token) = &ch.token {
+                        outln!("  Token: {token}");
                         if let Some((_, key_auth)) =
-                            key_auths.iter().find(|(tok, _)| tok == t.as_str())
+                            key_auths.iter().find(|(tok, _)| tok == token.as_str())
                         {
                             outln!("  Key authorization: {key_auth}");
                         }

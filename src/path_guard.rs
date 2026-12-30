@@ -83,10 +83,11 @@ pub(crate) fn check_blocking(path: &Path) -> Result<()> {
     if let Some(name) = system_filesystem(&real) {
         return refuse(&format!("it is on a system filesystem ({name})"));
     }
-    if [&absolute, &real]
-        .iter()
-        .any(|p| p.components().any(|c| c.as_os_str() == ".ssh"))
-    {
+    if [&absolute, &real].iter().any(|candidate| {
+        candidate
+            .components()
+            .any(|component| component.as_os_str() == ".ssh")
+    }) {
         return refuse("it is in an SSH directory");
     }
     if is_below(&real, SHARED_MEMORY) {
@@ -144,7 +145,7 @@ fn system_filesystem(real: &Path) -> Option<&'static str> {
         PROC_SUPER_MAGIC, SECURITYFS_MAGIC, SELINUX_MAGIC, SYSFS_MAGIC, TRACEFS_MAGIC, statfs,
     };
 
-    let existing = real.ancestors().find(|p| p.exists())?;
+    let existing = real.ancestors().find(|ancestor| ancestor.exists())?;
     let kind = statfs(existing).ok()?.filesystem_type();
     [
         (PROC_SUPER_MAGIC, "proc"),

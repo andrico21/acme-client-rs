@@ -93,17 +93,17 @@ pub(crate) fn __write(args: Arguments<'_>, newline: bool) {
 fn write_rendered(rendered: &str, newline: bool) {
     use std::io::Write as _;
     let stdout = io::stdout();
-    let mut h = stdout.lock();
+    let mut handle = stdout.lock();
     latch_broken_pipe(if newline {
-        writeln!(h, "{rendered}")
+        writeln!(handle, "{rendered}")
     } else {
-        write!(h, "{rendered}")
+        write!(handle, "{rendered}")
     });
 }
 
 fn latch_broken_pipe(res: io::Result<()>) {
-    if let Err(e) = res
-        && e.kind() == ErrorKind::BrokenPipe
+    if let Err(error) = res
+        && error.kind() == ErrorKind::BrokenPipe
     {
         STDOUT_DEAD.store(true, Ordering::Relaxed);
     }
@@ -124,17 +124,17 @@ mod capture {
     }
 
     pub(super) fn install() {
-        BUFFER.with(|b| *b.borrow_mut() = Some(String::new()));
+        BUFFER.with(|buffer| *buffer.borrow_mut() = Some(String::new()));
     }
 
     pub(super) fn take() -> String {
-        BUFFER.with(|b| b.borrow_mut().take().unwrap_or_default())
+        BUFFER.with(|buffer| buffer.borrow_mut().take().unwrap_or_default())
     }
 
     /// Appends when a buffer is installed; reports whether it consumed the write.
     pub(super) fn push(rendered: &str, newline: bool) -> bool {
-        BUFFER.with(|b| {
-            let mut slot = b.borrow_mut();
+        BUFFER.with(|buffer| {
+            let mut slot = buffer.borrow_mut();
             let Some(buf) = slot.as_mut() else {
                 return false;
             };

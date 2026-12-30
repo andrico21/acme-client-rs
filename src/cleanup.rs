@@ -158,9 +158,9 @@ fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
             // Command — raw Command::new(hook) cannot be written here.
             let mut cmd = match hooks::new_sync_hook_command(hook, unsafe_hooks) {
                 Ok(cmd) => cmd,
-                Err(e) => {
+                Err(error) => {
                     tracing::warn!(
-                        "DNS cleanup hook {} skipped for {}: {e}. The record {} was NOT removed \
+                        "DNS cleanup hook {} skipped for {}: {error}. The record {} was NOT removed \
                          and must be deleted manually at your DNS provider.",
                         hook.display(),
                         domain.as_str(),
@@ -192,9 +192,9 @@ fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
 /// for the duration of the hook, which is acceptable at process exit.
 fn run_hook_bounded(cmd: &mut Command, timeout: Duration) {
     let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("cleanup hook failed to spawn: {e}");
+        Ok(spawned) => spawned,
+        Err(error) => {
+            tracing::warn!("cleanup hook failed to spawn: {error}");
             return;
         }
     };
@@ -211,8 +211,8 @@ fn run_hook_bounded(cmd: &mut Command, timeout: Duration) {
                 }
                 thread::sleep(Duration::from_millis(100));
             }
-            Err(e) => {
-                tracing::warn!("cleanup hook wait failed: {e}");
+            Err(error) => {
+                tracing::warn!("cleanup hook wait failed: {error}");
                 return;
             }
         }
@@ -244,8 +244,8 @@ mod tests {
     fn run_all_sync_removes_http_challenge_file() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("token");
-        let mut f = File::create(&path)?;
-        f.write_all(b"x")?;
+        let mut file = File::create(&path)?;
+        file.write_all(b"x")?;
         assert!(path.exists());
 
         let reg = CleanupRegistry::new();

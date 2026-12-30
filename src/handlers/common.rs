@@ -101,11 +101,14 @@ where
     if dns_based {
         return Ok(());
     }
-    if let Some(d) = domains.iter().find(|d| d.as_ref().starts_with("*.")) {
+    if let Some(domain) = domains
+        .iter()
+        .find(|domain| domain.as_ref().starts_with("*."))
+    {
         anyhow::bail!(
             "wildcard identifier {:?} requires a DNS-based challenge \
              (dns-01 or dns-persist-01); got {challenge_type}",
-            d.as_ref()
+            domain.as_ref()
         );
     }
     Ok(())
@@ -224,7 +227,7 @@ mod tests {
         ));
         let rendered = advertised_profile_names(&available);
         assert!(
-            !rendered.bytes().any(|b| b < 0x20 || b == 0x7f),
+            !rendered.bytes().any(|byte| byte < 0x20 || byte == 0x7f),
             "CA-advertised names must be scrubbed: {rendered:?}"
         );
         assert!(rendered.contains("tlsserver"), "printable text survives");

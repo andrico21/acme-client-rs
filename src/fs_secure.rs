@@ -42,8 +42,10 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
                 "refusing to overwrite existing file {} (pass --force to override)",
                 path.display()
             ),
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("failed to stat {}", path.display())),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to stat {}", path.display()));
+            }
         }
     } else if let Ok(meta) = fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
@@ -65,7 +67,7 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
     // the rare `AlreadyExists` collision rather than clobbering.
     let tmp_path = write_unique_temp_file(parent, &file_name, contents)?;
 
-    if let Err(e) = fs::rename(&tmp_path, path) {
+    if let Err(error) = fs::rename(&tmp_path, path) {
         if let Err(rm_err) = fs::remove_file(&tmp_path) {
             tracing::warn!(
                 "failed to remove leftover temp file {} after failed rename: {}",
@@ -73,7 +75,7 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
                 rm_err
             );
         }
-        return Err(e)
+        return Err(error)
             .with_context(|| format!("failed to atomically rename into {}", path.display()));
     }
 
@@ -87,7 +89,7 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
 fn ensure_parent_dir(path: &Path) -> Result<(&Path, Cow<'_, str>)> {
     let parent = path
         .parent()
-        .filter(|p| !p.as_os_str().is_empty())
+        .filter(|parent_path| !parent_path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     if !parent.exists() {
         fs::create_dir_all(parent)
@@ -158,11 +160,11 @@ fn write_unique_temp_file(parent: &Path, file_name: &str, contents: &[u8]) -> Re
         let tmp_path = parent.join(tmp_name);
         match write_temp_file(&tmp_path, contents) {
             Ok(()) => return Ok(tmp_path),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                last_err = Some(e);
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                last_err = Some(error);
             }
-            Err(e) => {
-                return Err(e)
+            Err(error) => {
+                return Err(error)
                     .with_context(|| format!("failed to write temp file in {}", parent.display()));
             }
         }
@@ -185,12 +187,12 @@ fn random_suffix() -> String {
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
     let mut bytes = [0_u8; 8];
     rng.fill_bytes(&mut bytes);
-    let mut s = String::with_capacity(16);
-    for b in bytes {
+    let mut suffix = String::with_capacity(16);
+    for byte in bytes {
         use core::fmt::Write as _;
-        write!(s, "{b:02x}").unwrap_or_default();
+        write!(suffix, "{byte:02x}").unwrap_or_default();
     }
-    s
+    suffix
 }
 
 #[cfg(unix)]
@@ -198,14 +200,14 @@ fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
 
-    let mut f = OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(tmp_path)?;
-    f.write_all(contents)?;
-    f.sync_all()?;
+    file.write_all(contents)?;
+    file.sync_all()?;
     Ok(())
 }
 
@@ -291,8 +293,8 @@ fn permissive_mode(path: &Path) -> Option<u32> {
 
 #[cfg(unix)]
 fn fsync_dir(dir: &Path) -> io::Result<()> {
-    let d = fs::File::open(dir)?;
-    d.sync_all()
+    let handle = fs::File::open(dir)?;
+    handle.sync_all()
 }
 
 /// Does nothing: only Unix can flush a directory.
@@ -357,10 +359,10 @@ mod tests {
     use std::process;
 
     fn tmpdir(tag: &str) -> Result<PathBuf> {
-        let p = env::temp_dir().join(format!("acme-fs-secure-{}-{tag}", process::id()));
-        let _unused = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p)?;
-        Ok(p)
+        let path = env::temp_dir().join(format!("acme-fs-secure-{}-{tag}", process::id()));
+        let _unused = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path)?;
+        Ok(path)
     }
 
     #[test]
@@ -368,9 +370,9 @@ mod tests {
         let dir = tmpdir("writes_0600")?;
         let path = dir.join("k.pem");
         write_secret_file(&path, b"hello", Overwrite::Forbid)?;
-        let mut s = String::new();
-        let _: usize = File::open(&path)?.read_to_string(&mut s)?;
-        assert_eq!(s, "hello");
+        let mut text = String::new();
+        let _: usize = File::open(&path)?.read_to_string(&mut text)?;
+        assert_eq!(text, "hello");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -390,7 +392,7 @@ mod tests {
             check_secret_target(path),
             check_plain_target(path),
         ] {
-            let err = result.map_or_else(|e| format!("{e:#}"), |()| "no error".to_owned());
+            let err = result.map_or_else(|error| format!("{error:#}"), |()| "no error".to_owned());
             assert!(err.contains("refusing to write to"), "{err}");
         }
     }
@@ -413,9 +415,9 @@ mod tests {
         let path = dir.join("k.pem");
         write_secret_file(&path, b"first", Overwrite::Forbid)?;
         write_secret_file(&path, b"second", Overwrite::Allow)?;
-        let mut s = String::new();
-        let _: usize = File::open(&path)?.read_to_string(&mut s)?;
-        assert_eq!(s, "second");
+        let mut text = String::new();
+        let _: usize = File::open(&path)?.read_to_string(&mut text)?;
+        assert_eq!(text, "second");
         Ok(())
     }
 
@@ -457,12 +459,12 @@ mod tests {
 
     #[test]
     fn m4_random_suffix_is_unpredictable() {
-        let a = random_suffix();
-        let b = random_suffix();
-        assert_eq!(a.len(), 16);
-        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        let first = random_suffix();
+        let second = random_suffix();
+        assert_eq!(first.len(), 16);
+        assert!(first.chars().all(|symbol| symbol.is_ascii_hexdigit()));
         assert_ne!(
-            a, b,
+            first, second,
             "two suffixes must differ (random, not pid-deterministic)"
         );
     }
@@ -474,7 +476,7 @@ mod tests {
         write_secret_file(&path, b"secret", Overwrite::Forbid)?;
         let leftover: Vec<_> = fs::read_dir(&dir)?
             .filter_map(result::Result::ok)
-            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .filter(|n| n.contains("acme-tmp"))
             .collect();
         assert!(
