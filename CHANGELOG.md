@@ -29,6 +29,10 @@ are documented only in git history and GitHub releases.
 
 ### Fixed
 
+- Commands that load an unencrypted account key with a password now warn that
+  the key is NOT encrypted and the password is ignored, and show how to
+  encrypt it in place without changing the account:
+  `openssl pkcs8 -topk8 -v2 aes-256-cbc`.
 - **`generate-key` wrote an unencrypted account key when
   `--account-key-password-file` had a blank first line, and `key-rollover`
   accepted a blank `--new-key-password-file`.** Both now refuse it before
