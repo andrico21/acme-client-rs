@@ -43,6 +43,10 @@ const ACME_SECRET_ENV_VARS: &[&str] = &[
     "ACME_EAB_HMAC_KEY",
 ];
 
+/// Removes the ACME secret env vars from `cmd` and sets `kill_on_drop(true)`.
+///
+/// `kill_on_drop` makes tokio kill the spawned hook process if the future or
+/// child handle is dropped before it exits.
 // W7: kill_on_drop ensures HOOK_TIMEOUT expiry or future cancellation reaps
 // the child process; without it tokio drops the handle but leaves the OS
 // process running until it self-exits or is reaped by init.
@@ -68,6 +72,14 @@ fn scrub_secret_env(cmd: &mut process::Command) {
 /// window where an unprivileged user swaps the hook script between preflight
 /// and spawn. The residual stat→exec race (documented in `hook_check.rs`) is
 /// unclosable without fexecve, which would require unsafe — forbidden.
+///
+/// # Errors
+///
+/// On Unix, fails if [`check_hook_path`] cannot resolve or inspect `script` or
+/// an ancestor directory, or if it reports violations — relative path, owner
+/// other than the effective user or root, group/world-writable script, or a
+/// foreign-owned or non-sticky group/world-writable ancestor — and
+/// `unsafe_hooks` is `false`.
 fn revalidate_hook(script: &Path, unsafe_hooks: bool) -> Result<()> {
     match check_hook_path(script)? {
         HookCheck::Ok => Ok(()),
@@ -105,6 +117,12 @@ fn revalidate_hook(script: &Path, unsafe_hooks: bool) -> Result<()> {
 /// Build a validated, scrubbed `tokio::process::Command` for an async hook
 /// spawn. Fails before any process is created if `script` does not pass
 /// [`revalidate_hook`].
+///
+/// # Errors
+///
+/// Fails under the same conditions as [`revalidate_hook`]: `check_hook_path`
+/// cannot resolve or inspect `script` or an ancestor, or it reports
+/// violations and `unsafe_hooks` is `false`.
 fn new_async_hook_command(script: &Path, unsafe_hooks: bool) -> Result<Command> {
     revalidate_hook(script, unsafe_hooks)?;
     let mut cmd = Command::new(script);
@@ -119,6 +137,12 @@ fn new_async_hook_command(script: &Path, unsafe_hooks: bool) -> Result<Command> 
 ///
 /// Fails before any process is created if `script`
 /// does not pass [`revalidate_hook`].
+///
+/// # Errors
+///
+/// Fails under the same conditions as [`revalidate_hook`]: `check_hook_path`
+/// cannot resolve or inspect `script` or an ancestor, or it reports
+/// violations and `unsafe_hooks` is `false`.
 pub(crate) fn new_sync_hook_command(script: &Path, unsafe_hooks: bool) -> Result<process::Command> {
     revalidate_hook(script, unsafe_hooks)?;
     let mut cmd = process::Command::new(script);
@@ -126,6 +150,16 @@ pub(crate) fn new_sync_hook_command(script: &Path, unsafe_hooks: bool) -> Result
     Ok(cmd)
 }
 
+/// Runs `script` with extra environment variables and waits up to
+/// [`HOOK_TIMEOUT`] (300 seconds) for it to exit.
+///
+/// Returns the exit status without checking whether it indicates success.
+///
+/// # Errors
+///
+/// Fails if [`new_async_hook_command`] rejects `script` (see
+/// [`revalidate_hook`]), if spawning or waiting for the process fails, or if
+/// it does not exit within `HOOK_TIMEOUT`.
 // NOT cancel-safe: drop between spawn and exit-status leaves an orphaned
 // child process. Callers must run to completion or kill the child.
 async fn run_with_timeout(
@@ -150,6 +184,14 @@ async fn run_with_timeout(
         .with_context(|| format!("failed to run {label}: {}", script.display()))
 }
 
+/// Runs a hook script with extra environment variables and requires exit
+/// status zero.
+///
+/// # Errors
+///
+/// Fails under the same conditions as [`run_with_timeout`] — validation,
+/// spawn/wait failure, or timeout — or if the hook does not exit successfully
+/// (non-zero exit code or signal).
 // NOT cancel-safe: drop between spawn and timeout-wrap leaves an orphaned
 // child running until OS reaps it. Callers must run to completion.
 pub(crate) async fn run_hook(
@@ -170,6 +212,13 @@ pub(crate) async fn run_hook(
 /// `ACME_ACTION=create` env contract documented in README. Returns an error
 /// if the hook fails to spawn or exits non-zero — callers MUST treat that
 /// as fatal because the upcoming validation will fail without the record.
+///
+/// # Errors
+///
+/// Fails if [`run_with_timeout`] fails — [`revalidate_hook`] rejects the
+/// script or cannot validate it, spawning or waiting for the process fails, or
+/// it does not exit within [`HOOK_TIMEOUT`] (300 seconds) — or if the hook
+/// does not exit successfully (non-zero exit code or signal).
 // NOT cancel-safe: dropping after spawn may leak DNS record if hook had
 // already mutated remote state. Pair with run_dns_hook_cleanup_* on error.
 pub(crate) async fn run_dns_hook_create(

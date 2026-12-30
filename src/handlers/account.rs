@@ -14,6 +14,20 @@ use crate::jws::{AccountKey, KeyAlgorithm};
 use crate::{build_client, outln};
 
 use super::parse_eab;
+/// Generates a new account key, optionally encrypts it with `password`, and writes it to `path`.
+///
+/// # Errors
+///
+/// Fails if key generation or PEM encoding fails, if `password` is `Some` and
+/// PBES2 (scrypt + AES-256-CBC) encryption fails, or if the write fails: a path
+/// rejected by the path guard (on Linux: system location or `.ssh`), an existing file
+/// without `force` (a symlink is refused even with `force`), an invalid target
+/// path, or an I/O error creating the parent directory or writing the file.
+/// A panic in a blocking task is returned as an error.
+///
+/// # Panics
+///
+/// Never panics; panics in the blocking encryption or write tasks are converted to errors.
 // cancel-safe before the final `spawn_blocking` write: pure compute (and an
 // off-runtime scrypt task) with no external side effects. NOT cancel-safe
 // once the write task is spawned: `spawn_blocking` detaches, so a dropped
@@ -84,6 +98,18 @@ pub(crate) async fn cmd_generate_key(
     Ok(())
 }
 
+/// Registers an ACME account (or retrieves the existing account for the key,
+/// RFC 8555 §7.3) and prints its status and URL unless `--silent` is set.
+///
+/// `contact` addresses are sent as `mailto:` URLs; `eab_kid` and `eab_hmac_key`
+/// must be given together.
+///
+/// # Errors
+///
+/// Fails if `build_client` fails (directory URL, account key/password, directory
+/// fetch, or invalid account URL), if `parse_eab` rejects the EAB arguments, or
+/// if `create_account` fails (EAB signing, server-required EAB, transport, CA
+/// rejection, invalid account location, or invalid response JSON).
 // NOT cancel-safe: creates ACME account on CA + EAB binding. Drop after
 // POST leaves account registered remotely; caller loses the account URL.
 pub(crate) async fn cmd_account(
@@ -129,6 +155,16 @@ pub(crate) async fn cmd_account(
     Ok(())
 }
 
+/// Irreversibly deactivates the current ACME account on the CA (RFC 8555 §7.3.6)
+/// and prints the returned status unless `--silent` is set.
+///
+/// # Errors
+///
+/// Fails if `build_client` fails (directory URL, account key/password, directory
+/// fetch, or invalid account URL), if no account URL is configured
+/// (`--account-url`, `ACME_ACCOUNT_URL`, or config `account_url`; this command
+/// does not look the account up), or if `deactivate_account` fails (transport,
+/// CA rejection, or invalid response JSON).
 // NOT cancel-safe: deactivates account on CA — irreversible side effect.
 pub(crate) async fn cmd_deactivate(cli: &Cli) -> Result<()> {
     let mut client = build_client(cli).await?;
@@ -146,6 +182,23 @@ pub(crate) async fn cmd_deactivate(cli: &Cli) -> Result<()> {
     Ok(())
 }
 
+/// Rotates the account key on the CA to the key stored at `new_key_path`
+/// (RFC 8555 §7.3.5).
+///
+/// If no account URL is configured, looks up the account for the current key,
+/// or registers one when `agree_tos` is true (creation sends no contact or EAB).
+/// Neither the old nor the new key file is modified; the caller must switch to
+/// the new key afterwards. Prints a confirmation unless `--silent` is set.
+///
+/// # Errors
+///
+/// Fails if reading the new key password file fails, the new key file cannot be
+/// read, parsed, or decrypted, or `build_client` fails (directory URL, current account
+/// key/password, directory fetch, or invalid account URL); if account lookup
+/// fails (including no existing account) or creation fails (transport, CA
+/// rejection, EAB-required CA, or invalid account location/response JSON); or if
+/// `key_change` fails (JWK/signing errors, transport, or CA rejection). The
+/// account URL is always set before `key_change` is called.
 // NOT cancel-safe: rotates account key on CA. Drop after key-change POST
 // but before caller saves the new key reference leaves account using new
 // key with no local record.
