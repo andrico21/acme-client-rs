@@ -221,7 +221,7 @@ mod tests {
 
         assert_eq!(super::cert_days_remaining(&path).await?, 30);
         let ids = super::cert_san_identifiers(&path).await?;
-        assert!(ids.contains("a.example"), "got {ids:?}");
+        assert!(ids.iter().eq(["a.example"]), "only the name in it");
         Ok(())
     }
 
