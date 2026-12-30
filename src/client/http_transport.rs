@@ -25,6 +25,7 @@ use crate::types::AcmeError;
 
 use super::net_policy::is_private_or_special_ip;
 
+/// `User-Agent` header value sent on every request: `acme-client-rs/<crate version>`.
 const USER_AGENT_VALUE: &str = concat!("acme-client-rs/", env!("CARGO_PKG_VERSION"));
 
 /// reqwest DNS resolver that rejects hostnames resolving to private,
@@ -33,10 +34,12 @@ const USER_AGENT_VALUE: &str = concat!("acme-client-rs/", env!("CARGO_PKG_VERSIO
 /// This is the connect-time half of SSRF defense and closes the
 /// DNS-rebinding race that a synchronous pre-check cannot.
 pub(super) struct SsrfSafeResolver {
+    /// Policy deciding whether private and special-purpose resolved addresses are allowed.
     network: super::net_policy::NetworkPolicy,
 }
 
 impl SsrfSafeResolver {
+    /// Creates a resolver enforcing `network` and returns it in an `Arc` for reqwest to share.
     pub(super) fn new(network: super::net_policy::NetworkPolicy) -> Arc<Self> {
         Arc::new(Self { network })
     }
@@ -95,6 +98,11 @@ fn install_tls_provider() {
 /// drives its own resource navigation via `Location` headers on
 /// non-redirect responses (newAccount, newOrder); transparent 30x
 /// following would corrupt nonce handling and hide CA misconfiguration.
+///
+/// # Errors
+///
+/// Fails if `reqwest::Client::builder().build()` cannot initialize the TLS
+/// backend or rejects the configuration.
 pub(crate) fn build_http_client(
     tls: super::net_policy::TlsPolicy,
     connect_timeout_secs: u64,
@@ -117,12 +125,21 @@ pub(crate) fn build_http_client(
 
 /// Parsed ACME response (status + headers + body bytes).
 pub(crate) struct AcmeResponse {
+    /// HTTP status code returned by the ACME server.
     pub status: reqwest::StatusCode,
+    /// Response headers, including `Location` on resource-creation responses.
     pub headers: HeaderMap,
+    /// Response body bytes as received, not parsed as JSON or text.
     pub body: Vec<u8>,
 }
 
 impl AcmeResponse {
+    /// Deserializes the response body as JSON into `T`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the body is not valid JSON or does not deserialize into `T`;
+    /// the error includes a sanitized rendering of the body.
     pub(crate) fn json<T>(&self) -> Result<T>
     where
         T: DeserializeOwned,
@@ -135,6 +152,12 @@ impl AcmeResponse {
         })
     }
 
+    /// Extracts and parses the `Location` response header as a URL.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the header is absent, its value is not valid visible ASCII,
+    /// or it does not parse as a URL.
     pub(crate) fn location(&self) -> Result<url::Url> {
         let raw = self
             .headers
@@ -152,6 +175,15 @@ impl AcmeResponse {
     /// (account/order/authz URLs) at internal services via the `Location`
     /// header; this closes that SSRF vector at the boundary where the URL
     /// first enters the client.
+    ///
+    /// # Errors
+    ///
+    /// Fails if [`location`](Self::location) fails, or if
+    /// `validate_acme_url` rejects the URL: over 8000 octets, scheme other
+    /// than `http`/`https`, userinfo present, `http` when `tls` is
+    /// `RequireHttps` or the host is not loopback, or a private/special-purpose
+    /// IP literal when the effective network policy is `PublicOnly`
+    /// (`AllowHttpLoopback` implies `AllowPrivate`).
     pub(crate) fn validated_location(
         &self,
         tls: super::net_policy::TlsPolicy,
@@ -163,6 +195,13 @@ impl AcmeResponse {
         Ok(url)
     }
 
+    /// Checks the status, converting a 4xx or 5xx response into an error.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `status` is a client (4xx) or server (5xx) error. The message
+    /// uses a parsed [`AcmeError`] when the body deserializes as one, otherwise
+    /// a sanitized body excerpt. Other statuses, including 3xx, succeed.
     pub(crate) fn ensure_success(&self) -> Result<()> {
         if self.status.is_client_error() || self.status.is_server_error() {
             if let Ok(err) = serde_json::from_slice::<AcmeError>(&self.body) {
