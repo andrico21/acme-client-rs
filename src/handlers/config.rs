@@ -631,7 +631,9 @@ fn run_push_misc(push: &mut RunPush<'_>, r: &RunConfig) {
 
 /// JSON-side source quirk: the legacy renderer decided `(config|default)` by
 /// comparing every rendered `[run]` value against ONE keyless chain of ALL
-/// `[run]` defaults — not against the field's own default. This false-matches
+/// `[run]` defaults — not against the field's own default.
+///
+/// This false-matches
 /// across keys: e.g. `days = 300` collides with the `challenge_timeout` default
 /// (300) and annotates `(default)` in verbose JSON while text (`Option::is_some`)
 /// says `(config)`. Replicated verbatim — cross-key false matches included —

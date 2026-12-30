@@ -50,9 +50,11 @@ pub(crate) async fn check(path: &Path) -> Result<()> {
         .context("path check task panicked")?
 }
 
-/// Fail if `path` is in a system location. Does nothing except on Linux.
+/// Does nothing: the list of system locations is for Linux.
 ///
-/// `path` may be a file or a directory and does not have to exist.
+/// # Errors
+///
+/// Never fails.
 #[cfg(not(target_os = "linux"))]
 #[expect(
     clippy::unnecessary_wraps,

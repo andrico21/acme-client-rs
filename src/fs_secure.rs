@@ -146,7 +146,9 @@ pub(crate) fn check_plain_target(path: &Path) -> Result<()> {
 const TEMP_NAME_RETRIES: u32 = 8;
 
 /// Write `contents` to a freshly created, randomly named temp file in `parent`
-/// and return its path. Each attempt uses `O_EXCL`/`create_new`; an
+/// and return its path.
+///
+/// Each attempt uses `O_EXCL`/`create_new`; an
 /// `AlreadyExists` collision (random-name clash or attacker-planted path) is
 /// retried with a fresh suffix up to [`TEMP_NAME_RETRIES`] times.
 fn write_unique_temp_file(parent: &Path, file_name: &str, contents: &[u8]) -> Result<PathBuf> {
@@ -207,15 +209,20 @@ fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Write a new file and flush it to disk; other systems have no Unix file mode.
+///
+/// # Errors
+///
+/// Fails if `tmp_path` already exists or cannot be written.
 #[cfg(not(unix))]
 fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
-    let mut f = OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(tmp_path)?;
-    f.write_all(contents)?;
-    f.sync_all()?;
+    file.write_all(contents)?;
+    file.sync_all()?;
     Ok(())
 }
 
@@ -288,6 +295,11 @@ fn fsync_dir(dir: &Path) -> io::Result<()> {
     d.sync_all()
 }
 
+/// Does nothing: only Unix can flush a directory.
+///
+/// # Errors
+///
+/// Never fails.
 #[cfg(not(unix))]
 #[expect(
     clippy::unnecessary_wraps,

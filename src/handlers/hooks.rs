@@ -27,7 +27,9 @@ use crate::hook_check::{HookCheck, check_hook_path};
 use crate::types::DnsName;
 
 /// Env vars holding ACME-client secrets that MUST NOT be inherited by hook
-/// subprocesses. Documented hook env vars (`ACME_DOMAIN`, `ACME_TXT_*`,
+/// subprocesses.
+///
+/// Documented hook env vars (`ACME_DOMAIN`, `ACME_TXT_*`,
 /// `ACME_ACTION`, `ACME_CERT_PATH`, etc.) are set explicitly per call and
 /// are unaffected.
 const ACME_SECRET_ENV_VARS: &[&str] = &[
@@ -60,7 +62,9 @@ fn scrub_secret_env(cmd: &mut process::Command) {
 
 /// W8: re-run the full `hook_check::check_hook_path` validation at the spawn
 /// chokepoint, honoring --unsafe-hooks downgrade-to-warning semantics exactly
-/// as preflight does. Closes the meaningful validation→execution TOCTOU
+/// as preflight does.
+///
+/// Closes the meaningful validation→execution TOCTOU
 /// window where an unprivileged user swaps the hook script between preflight
 /// and spawn. The residual stat→exec race (documented in `hook_check.rs`) is
 /// unclosable without fexecve, which would require unsafe — forbidden.
@@ -108,10 +112,12 @@ fn new_async_hook_command(script: &Path, unsafe_hooks: bool) -> Result<Command> 
     Ok(cmd)
 }
 
-/// Build a validated, scrubbed `std::process::Command` for the synchronous
-/// SIGINT/error-recovery cleanup-drain spawn (`cleanup::run_one`),
-/// which cannot use `tokio::process` because it runs outside the tokio
-/// runtime after Ctrl-C. Fails before any process is created if `script`
+/// Build a validated, scrubbed command for the synchronous cleanup.
+///
+/// `cleanup::run_one` cannot use `tokio::process`, because it runs outside
+/// the tokio runtime after Ctrl-C.
+///
+/// Fails before any process is created if `script`
 /// does not pass [`revalidate_hook`].
 pub(crate) fn new_sync_hook_command(script: &Path, unsafe_hooks: bool) -> Result<process::Command> {
     revalidate_hook(script, unsafe_hooks)?;
@@ -192,7 +198,9 @@ pub(crate) async fn run_dns_hook_create(
 }
 
 /// Invoke a DNS hook to delete a previously-created DNS-01 TXT record,
-/// logging any failure as a warning. Errors are intentionally non-fatal:
+/// logging any failure as a warning.
+///
+/// Errors are intentionally non-fatal:
 /// callers are usually already on an error path (challenge timed out,
 /// validation failed) and a missing cleanup must not mask the original
 /// failure cause.
@@ -228,9 +236,10 @@ pub(crate) async fn run_dns_hook_cleanup_logged(
     }
 }
 
-/// Best-effort DNS cleanup hook for parallel-DNS rollback paths where any
-/// hook failure would be immediately followed by `anyhow::bail!` anyway,
-/// making logging redundant. Use [`run_dns_hook_cleanup_logged`] elsewhere.
+/// Best-effort DNS cleanup hook that does not log.
+///
+/// For parallel-DNS rollback paths, where a failure is followed by
+/// `anyhow::bail!` anyway. Use [`run_dns_hook_cleanup_logged`] elsewhere.
 // NOT cancel-safe: drop leaves orphaned child; DNS record may persist.
 pub(crate) async fn run_dns_hook_cleanup_silent(
     hook: &Path,

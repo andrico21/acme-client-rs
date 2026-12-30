@@ -99,6 +99,7 @@ pub(crate) fn check_hook_path(path: &Path) -> Result<HookCheck> {
     }
 }
 
+/// Warns once per run that hook files are not checked on this platform.
 #[cfg(not(unix))]
 fn windows_advisory_once() {
     use std::sync::Once;
@@ -179,7 +180,9 @@ fn check_hook_path_unix(path: &Path) -> Result<HookCheck> {
 }
 
 /// Walk every ancestor of `from` up to `/`, checking ownership and
-/// group/world write bits. `hook` (only used in messages) is the path as
+/// group/world write bits.
+///
+/// `hook` (only used in messages) is the path as
 /// originally configured, which may differ from `from` when this is the
 /// resolved-target chain rather than the lexical one.
 #[cfg(unix)]

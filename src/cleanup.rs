@@ -182,7 +182,9 @@ fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
     }
 }
 
-/// Spawn `cmd` and wait at most `timeout` for it to exit. If the deadline
+/// Spawn `cmd` and wait at most `timeout` for it to exit.
+///
+/// If the deadline
 /// passes, kill the child and reap it; if spawn or wait fails, log and
 /// continue. Synchronous by design: it runs from the registry drain, which
 /// happens either outside the runtime after a Ctrl-C or on a runtime thread

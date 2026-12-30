@@ -214,7 +214,9 @@ fn build_system_resolver(dnssec: Dnssec) -> Result<TokioResolver> {
 }
 
 /// True iff the concatenation of a TXT record's `<character-string>` chunks
-/// equals `expected`. RFC 1035 §3.3.14 caps each chunk at 255 bytes, so a
+/// equals `expected`.
+///
+/// RFC 1035 §3.3.14 caps each chunk at 255 bytes, so a
 /// longer value (e.g. a dns-persist token) is split and MUST be rejoined
 /// before comparison; comparing chunks individually would never match it.
 fn joined_txt_matches<C>(chunks: &[C], expected: &[u8]) -> bool

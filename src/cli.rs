@@ -89,7 +89,7 @@ Examples:
 pub(crate) struct Cli {
     /// Path to a TOML config file.
     #[arg(long, global = true, env = "ACME_CONFIG")]
-    pub(crate) config: Option<PathBuf>,
+    pub config: Option<PathBuf>,
 
     /// ACME server directory URL.
     #[arg(
@@ -99,7 +99,7 @@ pub(crate) struct Cli {
         env = "ACME_DIRECTORY_URL",
         default_value = crate::defaults::global::DIRECTORY_URL
     )]
-    pub(crate) directory: String,
+    pub directory: String,
 
     /// Path to the account key (PKCS#8 PEM).
     #[arg(
@@ -109,7 +109,7 @@ pub(crate) struct Cli {
         env = "ACME_ACCOUNT_KEY_FILE",
         default_value = crate::defaults::global::ACCOUNT_KEY_FILE
     )]
-    pub(crate) account_key: PathBuf,
+    pub account_key: PathBuf,
 
     /// Password to decrypt the account key (visible in process list - prefer --account-key-password-file).
     #[arg(
@@ -119,7 +119,7 @@ pub(crate) struct Cli {
         value_parser = parse_secret_string,
         conflicts_with = "account_key_password_file"
     )]
-    pub(crate) account_key_password: Option<secrecy::SecretString>,
+    pub account_key_password: Option<secrecy::SecretString>,
 
     /// Read the account key decryption password from a file (first non-empty line).
     #[arg(
@@ -128,19 +128,19 @@ pub(crate) struct Cli {
         env = "ACME_ACCOUNT_KEY_PASSWORD_FILE",
         conflicts_with = "account_key_password"
     )]
-    pub(crate) account_key_password_file: Option<PathBuf>,
+    pub account_key_password_file: Option<PathBuf>,
 
     /// Account URL (required after account creation).
     #[arg(short = 'a', long, global = true, env = "ACME_ACCOUNT_URL")]
-    pub(crate) account_url: Option<String>,
+    pub account_url: Option<String>,
 
     /// Output format (text or json).
     #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text, env = "ACME_OUTPUT_FORMAT")]
-    pub(crate) output_format: OutputFormat,
+    pub output_format: OutputFormat,
 
     /// Disable TLS certificate verification (for testing with self-signed CAs like Pebble).
     #[arg(long, global = true, env = "ACME_INSECURE")]
-    pub(crate) insecure: bool,
+    pub insecure: bool,
 
     /// HTTP connect timeout in seconds (TCP + TLS handshake). The whole-request timeout is fixed at 120s.
     #[arg(
@@ -149,30 +149,30 @@ pub(crate) struct Cli {
         default_value_t = crate::defaults::global::CONNECT_TIMEOUT_SECS,
         env = "ACME_CONNECT_TIMEOUT"
     )]
-    pub(crate) connect_timeout: u64,
+    pub connect_timeout: u64,
 
     /// Allow contacting private/loopback/link-local IP addresses (RFC1918, 127/8, 169.254/16, `::1`, `fc00::/7`, `fe80::/10`, etc.). Default: BLOCK to prevent SSRF. Implied by --insecure. Set this for internal/on-prem ACME deployments.
     #[arg(long, global = true, env = "ACME_ALLOW_PRIVATE_NETWORK")]
-    pub(crate) allow_private_network: bool,
+    pub allow_private_network: bool,
 
     /// Downgrade hook-script ownership/permission violations (SEC-13) from hard errors to stderr warnings. Default: refuse to run if any configured hook is not absolute, not owned by current user or root, group/world-writable, or sits under a directory (up to `/`) that is not owned by the current user or root or that is itself group/world-writable. Set this only if you accept the privilege-escalation risk.
     #[arg(long, global = true, env = "ACME_UNSAFE_HOOKS")]
-    pub(crate) unsafe_hooks: bool,
+    pub unsafe_hooks: bool,
 
     /// Resolver strategy for DNS-01 propagation checks. Default `authoritative` queries the zone's NS directly (bypasses caches, matches CA-side reads). `cached` uses public resolvers (1.1.1.1/8.8.8.8/9.9.9.9). `system` uses the host's resolv.conf.
     #[arg(long, global = true, value_enum, default_value_t = DnsCheckMode::Authoritative, env = "ACME_DNS_CHECK_MODE")]
-    pub(crate) dns_check_mode: DnsCheckMode,
+    pub dns_check_mode: DnsCheckMode,
 
     /// Enable DNSSEC validation on DNS-01 propagation checks. Off by default (parent-zone DNSSEC misconfig outside our control would cause spurious failures).
     #[arg(long, global = true, env = "ACME_DNS_CHECK_DNSSEC")]
-    pub(crate) dns_check_dnssec: bool,
+    pub dns_check_dnssec: bool,
 
     /// Suppress all stdout output (exit codes still signal success/failure).
     #[arg(long, global = true)]
-    pub(crate) silent: bool,
+    pub silent: bool,
 
     #[command(subcommand)]
-    pub(crate) command: Commands,
+    pub command: Commands,
 }
 
 #[derive(Subcommand)]
@@ -626,88 +626,88 @@ Examples:
 )]
 pub(crate) struct RunArgs {
     /// Domain names (can also be set in the config file as `run.domains`).
-    pub(crate) domains: Vec<String>,
+    pub domains: Vec<String>,
     /// Contact email.
     #[arg(long)]
-    pub(crate) contact: Option<String>,
+    pub contact: Option<String>,
     /// Challenge type to use (http-01 | dns-01 | tls-alpn-01 | dns-persist-01).
     #[arg(long, default_value = crate::defaults::run::CHALLENGE_TYPE)]
-    pub(crate) challenge_type: String,
+    pub challenge_type: String,
     /// HTTP-01 server port (standalone mode).
     #[arg(long, default_value_t = crate::defaults::run::HTTP_PORT)]
-    pub(crate) http_port: u16,
+    pub http_port: u16,
     /// Write HTTP-01 challenge files to this directory instead of starting a server.
     #[arg(long)]
-    pub(crate) challenge_dir: Option<PathBuf>,
+    pub challenge_dir: Option<PathBuf>,
     /// Path to a DNS-01 hook script (called with `ACME_ACTION=create|cleanup`).
     #[arg(long)]
-    pub(crate) dns_hook: Option<PathBuf>,
+    pub dns_hook: Option<PathBuf>,
     /// Wait up to N seconds for DNS TXT propagation (polls every 5s).
     #[arg(long)]
-    pub(crate) dns_wait: Option<u64>,
+    pub dns_wait: Option<u64>,
     /// Max concurrent DNS propagation checks (default: 5, must be non-zero).
     #[arg(long, default_value_t = crate::defaults::run::DNS_PROPAGATION_CONCURRENCY)]
-    pub(crate) dns_propagation_concurrency: NonZeroUsize,
+    pub dns_propagation_concurrency: NonZeroUsize,
     /// Max seconds to wait for challenge validation (default: 300).
     #[arg(long, default_value_t = crate::defaults::run::CHALLENGE_TIMEOUT_SECS)]
-    pub(crate) challenge_timeout: u64,
+    pub challenge_timeout: u64,
     /// Save the certificate to this file.
     #[arg(long, default_value = crate::defaults::run::CERT_OUTPUT_FILE)]
-    pub(crate) cert_output: PathBuf,
+    pub cert_output: PathBuf,
     /// Save the private key to this file.
     #[arg(long, default_value = crate::defaults::run::KEY_OUTPUT_FILE)]
-    pub(crate) key_output: PathBuf,
+    pub key_output: PathBuf,
     /// Reuse an existing unencrypted PKCS#8 PEM key for the CSR instead of generating a fresh one (e.g. for DANE TLSA pinning). If this path differs from --key-output the key is copied through.
     #[arg(long)]
-    pub(crate) reuse_key: Option<PathBuf>,
+    pub reuse_key: Option<PathBuf>,
     /// Skip renewal if existing certificate has more than N days remaining.
     #[arg(long)]
-    pub(crate) days: Option<u32>,
+    pub days: Option<u32>,
     /// Password to encrypt the private key (visible in process list - prefer --key-password-file).
     #[arg(long, conflicts_with = "key_password_file", value_parser = parse_secret_string)]
-    pub(crate) key_password: Option<secrecy::SecretString>,
+    pub key_password: Option<secrecy::SecretString>,
     /// Read the private key encryption password from a file (first line, trailing newline stripped).
     #[arg(long, conflicts_with = "key_password", env = "ACME_KEY_PASSWORD_FILE")]
-    pub(crate) key_password_file: Option<PathBuf>,
+    pub key_password_file: Option<PathBuf>,
     /// Run a script after each challenge is ready for validation.
     #[arg(long)]
-    pub(crate) on_challenge_ready: Option<PathBuf>,
+    pub on_challenge_ready: Option<PathBuf>,
     /// Run a script after the certificate is issued and saved.
     #[arg(long)]
-    pub(crate) on_cert_issued: Option<PathBuf>,
+    pub on_cert_issued: Option<PathBuf>,
     /// EAB Key ID from the CA (for CAs that require External Account Binding).
     #[arg(long, requires = "eab_hmac_key", env = "ACME_EAB_KID")]
-    pub(crate) eab_kid: Option<String>,
+    pub eab_kid: Option<String>,
     /// EAB HMAC key (base64url-encoded, from the CA).
     #[arg(long, requires = "eab_kid", env = "ACME_EAB_HMAC_KEY", value_parser = parse_secret_string)]
-    pub(crate) eab_hmac_key: Option<secrecy::SecretString>,
+    pub eab_hmac_key: Option<secrecy::SecretString>,
     /// Pre-authorize identifiers via newAuthz before creating the order.
     #[arg(long)]
-    pub(crate) pre_authorize: bool,
+    pub pre_authorize: bool,
     /// Use ACME Renewal Information (RFC 9773) to decide when to renew.
     #[arg(long)]
-    pub(crate) ari: bool,
+    pub ari: bool,
     /// Reissue the certificate if requested domains differ from existing cert's SANs.
     #[arg(long)]
-    pub(crate) reissue_on_mismatch: bool,
+    pub reissue_on_mismatch: bool,
     /// Print the certificate PEM to stdout after issuance.
     #[arg(long)]
-    pub(crate) print_cert: bool,
+    pub print_cert: bool,
     /// Policy for dns-persist-01 records (e.g., "wildcard" for wildcard + subdomain scope).
     #[arg(long)]
-    pub(crate) persist_policy: Option<String>,
+    pub persist_policy: Option<String>,
     /// Unix timestamp for dns-persist-01 persistUntil parameter.
     #[arg(long)]
-    pub(crate) persist_until: Option<u64>,
+    pub persist_until: Option<u64>,
     /// Certificate key algorithm (ec-p256 | ec-p384 | ed25519).
     #[arg(long, default_value = crate::defaults::run::CERT_KEY_ALGORITHM)]
-    pub(crate) cert_key_algorithm: CertKeyAlgorithm,
+    pub cert_key_algorithm: CertKeyAlgorithm,
     /// Certificate profile (draft-ietf-acme-profiles-01).
     #[arg(long, env = "ACME_PROFILE")]
-    pub(crate) profile: Option<String>,
+    pub profile: Option<String>,
     /// Overwrite the private key file even if there is no certificate yet. A renewal replaces the key without this flag.
     #[arg(long)]
-    pub(crate) force: bool,
+    pub force: bool,
     /// If the account key file (--account-key) does not exist, generate a
     /// fresh ES256 account key at that path before issuance instead of
     /// erroring out. Intended for single-command container/automation usage
@@ -717,7 +717,7 @@ pub(crate) struct RunArgs {
         env = "ACME_GENERATE_ACCOUNT_KEY_IF_MISSING",
         default_value_t = false
     )]
-    pub(crate) generate_account_key_if_missing: bool,
+    pub generate_account_key_if_missing: bool,
     /// Key algorithm used when --generate-account-key-if-missing creates a new
     /// account key. Ignored when the key already exists.
     #[arg(
@@ -726,7 +726,7 @@ pub(crate) struct RunArgs {
         env = "ACME_ACCOUNT_KEY_ALGORITHM",
         default_value_t = KeyAlgorithm::Es256
     )]
-    pub(crate) account_key_algorithm: KeyAlgorithm,
+    pub account_key_algorithm: KeyAlgorithm,
 }
 
 /// clap value parser that wraps a password argument in [`secrecy::SecretString`]

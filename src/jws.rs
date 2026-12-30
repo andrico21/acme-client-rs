@@ -72,7 +72,9 @@ pub(crate) struct AccountKey {
 }
 
 /// Compile-time proof that every stored key type still zeroizes its secret on
-/// drop. `AccountKey` deliberately does not wrap `KeyInner` in `Zeroizing` —
+/// drop.
+///
+/// `AccountKey` deliberately does not wrap `KeyInner` in `Zeroizing` —
 /// that would require `KeyInner: Zeroize`, which these opaque key types cannot
 /// cheaply provide — so the guarantee is delegated to the crypto crates and
 /// pinned here, where losing it becomes a compile error rather than a silent
@@ -596,11 +598,11 @@ impl AccountKey {
     clippy::panic,
     reason = "a test fails by panicking"
 )]
+#[expect(
+    clippy::missing_panics_doc,
+    reason = "a test fails by panicking and has no published docs"
+)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test fails by panicking and has no published docs"
-    )]
     use super::*;
     use hmac::{Hmac, KeyInit as _, Mac as _};
     use secrecy::SecretSlice;

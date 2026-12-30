@@ -285,13 +285,13 @@ pub(crate) async fn handle_show_dns_persist01(
 /// Exists so [`handle_finalize`] stays within `clippy::too_many_arguments`;
 /// `cmd_finalize` itself carries an explicit allow for the same reason.
 pub(crate) struct FinalizeDispatch<'ctx> {
-    pub(crate) finalize_url: &'ctx str,
-    pub(crate) domains: &'ctx [String],
-    pub(crate) cert_key_algorithm: CertKeyAlgorithm,
-    pub(crate) key_output: &'ctx Path,
-    pub(crate) key_password: Option<&'ctx SecretString>,
-    pub(crate) key_password_file: Option<&'ctx Path>,
-    pub(crate) force: bool,
+    pub finalize_url: &'ctx str,
+    pub domains: &'ctx [String],
+    pub cert_key_algorithm: CertKeyAlgorithm,
+    pub key_output: &'ctx Path,
+    pub key_password: Option<&'ctx SecretString>,
+    pub key_password_file: Option<&'ctx Path>,
+    pub force: bool,
 }
 
 // NOT cancel-safe: generates key off-runtime, submits CSR, writes private

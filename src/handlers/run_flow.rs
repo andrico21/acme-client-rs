@@ -1,0 +1,28 @@
+//! Full end-to-end issuance/renewal flow (the 'run' subcommand).
+//!
+//! This is the largest handler — it orchestrates account lookup, ARI-driven
+//! renewal decisions, order placement, challenge fulfillment (HTTP-01,
+//! DNS-01, DNS-PERSIST-01, TLS-ALPN-01), CSR generation, finalization,
+//! and post-issuance hook invocation.
+//!
+//! `cmd_run` is a thin dispatcher: preflight → context build → renewal
+//! check → account → optional preauth → order → authorize → finalize.
+//! Each phase lives in a sibling module and borrows the shared `RunContext`.
+
+mod account_step;
+mod authorize;
+mod command;
+mod context;
+mod deadline;
+mod finalize;
+#[cfg(test)]
+mod flow_tests;
+mod order_step;
+mod poll_delay;
+mod preauth;
+mod preflight;
+mod renewal;
+
+pub(crate) use command::cmd_run;
+use context::RunContext;
+use poll_delay::next_poll_delay;

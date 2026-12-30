@@ -43,7 +43,9 @@ pub(crate) fn is_silent() -> bool {
     SILENT.load(Ordering::Relaxed)
 }
 
-/// Latched once stdout returns `BrokenPipe`. Every later write is dropped at
+/// Latched once stdout returns `BrokenPipe`.
+///
+/// Every later write is dropped at
 /// the sink instead of retried, and `main` consults it to decide whether a
 /// successful run still lost a result the caller explicitly asked for.
 static STDOUT_DEAD: AtomicBool = AtomicBool::new(false);
