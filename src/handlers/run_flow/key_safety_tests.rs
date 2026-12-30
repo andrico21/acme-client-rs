@@ -762,3 +762,67 @@ async fn revoke_cert_registers_no_account_if_the_ca_cannot_revoke() -> Result<()
     assert_eq!(flow.requested_paths()?, ["/directory", "/directory"]);
     Ok(())
 }
+
+// ── Only a certificate may be sent to the CA ────────────────────────────────
+
+/// Files without a certificate that can be revoked. All but the first two hold
+/// a private key.
+fn files_without_a_certificate(cert: &str, key: &str) -> Vec<String> {
+    let body =
+        |pem: &str| -> String { pem.lines().filter(|line| !line.starts_with('-')).collect() };
+    vec![
+        "placeholder\n".to_owned(),
+        cert.replace("CERTIFICATE", "CERTIFICATE REQUEST"),
+        key.to_owned(),
+        // The wrong label.
+        format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            body(key)
+        ),
+        // No end of the certificate.
+        format!("{}{key}", cert.replace("-----END CERTIFICATE-----\n", "")),
+    ]
+}
+
+#[tokio::test]
+async fn file_without_a_certificate_is_not_sent_to_the_ca() -> Result<()> {
+    let flow = Flow::new().await?;
+    let (cert, key) = new_pair()?;
+    let path = flow.path("wrong.pem").display().to_string();
+    for content in files_without_a_certificate(&cert, &key) {
+        fs::write(&path, &content)?;
+        for command in ["revoke-cert", "renewal-info"] {
+            let err = error_of(flow.command(&[command, &path]).await);
+            assert!(err.contains("wrong.pem"), "{content}\n{err}");
+        }
+    }
+    assert_ca_not_contacted(&flow)
+}
+
+#[tokio::test]
+async fn revoke_cert_sends_only_the_first_certificate_of_the_file() -> Result<()> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let flow = Flow::new().await?;
+    let (cert, key) = new_pair()?;
+    let (issuer, _) = new_pair()?;
+    let path = flow.path("combined.pem").display().to_string();
+    let contents = [
+        cert.clone(),
+        format!("{key}{cert}{issuer}"),
+        format!("{cert}{issuer}{key}"),
+        format!("some text\n{cert}{key}"),
+    ];
+    for content in &contents {
+        fs::write(&path, content)?;
+        flow.command(&["revoke-cert", &path]).await?;
+        flow.command(&["renewal-info", &path]).await?;
+    }
+    let expected = serde_json::json!({
+        "certificate": URL_SAFE_NO_PAD.encode(pem::parse(&cert)?.contents()),
+    });
+    let sent = flow.payloads("/revoke-cert")?;
+    assert_eq!(sent, vec![expected; contents.len()]);
+    Ok(())
+}

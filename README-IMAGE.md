@@ -1068,7 +1068,7 @@ Global options can be placed before or after the subcommand.
 | `pre-authorize` | Pre-authorize an identifier before creating an order (RFC 8555 §7.4.1; `--domain` required). `--agree-tos` (default `false`) permits registering an account if this key has none |
 | `renewal-info <path>` | Query ACME Renewal Information for a certificate (RFC 9773) |
 | `list-profiles` | List certificate profiles advertised by the server (draft-ietf-acme-profiles-01) |
-| `revoke-cert <path>` | Revoke a certificate. `--reason` sets an RFC 5280 reason code; `--agree-tos` (default `false`) permits registering an account if this key has none |
+| `revoke-cert <path>` | Revoke a certificate. Sends only the first certificate in the file, never a private key. `--reason` sets an RFC 5280 reason code; `--agree-tos` (default `false`) permits registering an account if this key has none |
 | `run <domains...>` | Run the full ACME flow end-to-end |
 
 ### `run` Options

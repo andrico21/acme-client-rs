@@ -555,11 +555,12 @@ graph TD
 ```mermaid
 graph TD
     %% === revoke-cert ===
-    RV["revoke-cert"] --> RV_URL{"account_url<br/>known?"}
+    RV["revoke-cert"] --> RV_READ{"file has a valid<br/>certificate?"}
+    RV_READ -- No --> RV_BAIL["ERROR: CA not contacted"]
+    RV_READ -- "Yes: use the first one" --> RV_URL{"account_url<br/>known?"}
     RV_URL -- No --> RV_LOOKUP["Auto-lookup account<br/>(KID signing required<br/>per RFC 8555 §7.6)"]
-    RV_URL -- Yes --> RV_READ
-    RV_LOOKUP --> RV_READ["Read cert PEM → DER"]
-    RV_READ --> RV_CALL["revoke_certificate()<br/>(optional --reason code)"]
+    RV_URL -- Yes --> RV_CALL
+    RV_LOOKUP --> RV_CALL["revoke_certificate()<br/>(optional --reason code)"]
     RV_CALL --> RV_FMT{"--output-format?"}
     RV_FMT -- json --> RV_JSON["JSON: command='revoke-cert',<br/>path, reason"]
     RV_FMT -- text --> RV_TEXT["Text: revoked"]
@@ -611,9 +612,9 @@ graph TD
     classDef error fill:#f44,color:white,stroke:#d32f2f
     classDef skip fill:#ff9800,color:white,stroke:#e65100
     class RV_DONE,PA_DONE,RI_DONE success
-    class RI_OVERDUE error
+    class RV_BAIL,RI_OVERDUE error
     class RI_WAIT skip
-    class RV_URL,RV_FMT,PA_URL,PA_FMT,PA_MATCH,RI_FMT,RI_PARSE_END,RI_PARSE_START,RI_RETRY decision
+    class RV_READ,RV_URL,RV_FMT,PA_URL,PA_FMT,PA_MATCH,RI_FMT,RI_PARSE_END,RI_PARSE_START,RI_RETRY decision
 ```
 
 ## Legend

@@ -1,9 +1,11 @@
 //! Tell whether a certificate, a CSR and a private key belong together.
 
 use core::str;
+use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use rcgen::PublicKeyData as _;
+use tokio::fs;
 use x509_parser::prelude::{FromDer as _, X509Certificate, X509CertificationRequest};
 use x509_parser::x509::SubjectPublicKeyInfo;
 
@@ -45,6 +47,45 @@ pub(crate) fn of_certificate(pem: &str) -> Result<PublicKey> {
     let (_, cert) = X509Certificate::from_der(block.contents())
         .map_err(|error| anyhow::anyhow!("its first certificate is invalid: {error}"))?;
     Ok(PublicKey::from(cert.public_key()))
+}
+
+/// The DER encoding of the first certificate in `pem`. Skips everything before
+/// it, such as a private key.
+///
+/// The result may be sent to the CA, so it is never anything but a certificate.
+///
+/// # Errors
+///
+/// Fails if there is no PEM block with the label `CERTIFICATE`, or if the first
+/// one is not an X.509 certificate.
+pub(crate) fn first_certificate(pem: &str) -> Result<Vec<u8>> {
+    let block = pem
+        .find("-----BEGIN CERTIFICATE-----")
+        .and_then(|start| pem.get(start..))
+        .context("it holds no PEM block of the type \"CERTIFICATE\"")
+        .and_then(|rest| pem::parse(rest).context("its first certificate is not valid PEM"))?;
+    let (rest, _) = X509Certificate::from_der(block.contents())
+        .map_err(|error| anyhow::anyhow!("its first certificate is invalid: {error}"))?;
+    anyhow::ensure!(
+        rest.is_empty(),
+        "there is other data after its first certificate"
+    );
+    Ok(block.into_contents())
+}
+
+/// Read a file and return its [`first_certificate`].
+///
+/// # Errors
+///
+/// Fails if the file cannot be read or has no valid certificate.
+// cancel-safe: only reads.
+pub(crate) async fn read_first_certificate(path: &Path) -> Result<Vec<u8>> {
+    let pem = zeroize::Zeroizing::new(
+        fs::read_to_string(path)
+            .await
+            .with_context(|| format!("failed to read certificate from {}", path.display()))?,
+    );
+    first_certificate(&pem).with_context(|| format!("no certificate found in {}", path.display()))
 }
 
 /// The public key that a CSR asks a certificate for.
