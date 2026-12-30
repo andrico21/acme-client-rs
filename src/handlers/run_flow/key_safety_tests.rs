@@ -383,12 +383,11 @@ async fn unencrypted_account_key_warning_recommends_a_new_key() -> Result<()> {
 
 /// The project's own documents. The folder can also hold local notes, which
 /// are nobody's advice to users.
-const DOCUMENTS: [&str; 12] = [
+const DOCUMENTS: [&str; 11] = [
     "AGENTS.md",
     "CHANGELOG.md",
+    "OPEN-ITEMS.md",
     "PARAMETER-FLOW.md",
-    "PATH-GUARD.md",
-    "PQC-PHASE-0.md",
     "PQC-PLAN.md",
     "README-IMAGE.md",
     "README.RUS.md",
