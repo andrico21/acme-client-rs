@@ -42,6 +42,11 @@ const SHARED_MEMORY: &str = "/dev/shm";
 const MAX_SYMLINKS: u32 = 40;
 
 /// Async form of [`check_blocking`].
+///
+/// # Errors
+///
+/// Fails if [`check_blocking`] rejects the path, or if the blocking task
+/// panics or is cancelled.
 // cancel-safe: only reads metadata.
 pub(crate) async fn check(path: &Path) -> Result<()> {
     let owned = path.to_path_buf();
@@ -68,6 +73,14 @@ pub(crate) const fn check_blocking(path: &Path) -> Result<()> {
 /// Fail if `path` is in a system location. Does nothing except on Linux.
 ///
 /// `path` may be a file or a directory and does not have to exist.
+///
+/// # Errors
+///
+/// Fails if `path` cannot be made absolute, if resolving symlinks exceeds
+/// [`MAX_SYMLINKS`] levels, if the resolved path is on a system filesystem, if
+/// either `path` or its resolved target has an `.ssh` component, or if the
+/// resolved path is at or below a path in [`SYSTEM_PATHS`] other than
+/// [`SHARED_MEMORY`].
 #[cfg(target_os = "linux")]
 pub(crate) fn check_blocking(path: &Path) -> Result<()> {
     let refuse = |reason: &str| {
@@ -112,6 +125,10 @@ fn is_below(real: &Path, entry: &str) -> bool {
 /// Where a write to `path` would end up. Unlike `canonicalize`, this works if
 /// the file or its directories do not exist yet, and follows a symlink whose
 /// target does not exist.
+///
+/// # Errors
+///
+/// Fails if resolving the path follows more than `symlinks_left` symlinks.
 #[cfg(target_os = "linux")]
 fn resolve(path: &Path, symlinks_left: u32) -> Result<PathBuf> {
     use std::path::Component;

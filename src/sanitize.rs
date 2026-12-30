@@ -122,6 +122,8 @@ const fn steers_terminal(symbol: char) -> bool {
     symbol.is_control() || matches!(symbol, '\u{2028}' | '\u{2029}')
 }
 
+/// Replaces terminal-steering characters in `symbol` with [`REPLACEMENT`],
+/// keeping `\n` and `\t` only when `whitespace` is [`Whitespace::Preserve`].
 fn scrub_char(symbol: char, whitespace: Whitespace) -> char {
     if whitespace == Whitespace::Preserve && matches!(symbol, '\n' | '\t') {
         return symbol;
@@ -133,6 +135,10 @@ fn scrub_char(symbol: char, whitespace: Whitespace) -> char {
     }
 }
 
+/// Appends the `… [truncated, {total_bytes} bytes total]` marker to `out`.
+///
+/// `total_bytes` is the full size of the original input in bytes, not the
+/// length of the kept text. The write to a `String` cannot fail.
 fn append_truncation_note(out: &mut String, total_bytes: usize) {
     // Deliberately ignores the `fmt::Result`: writing to a `String` is
     // infallible, and this runs on an error-reporting path that must not
