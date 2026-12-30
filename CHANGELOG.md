@@ -8,6 +8,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Tags are bare semver (e.g. `2.2.2`, no `v` prefix). Releases prior to 2.2.0
 are documented only in git history and GitHub releases.
 
+## [Unreleased]
+
+### Changed
+
+- **The default certificate key is now ECDSA P-384** (`ec-p384`). Some old
+  devices support only P-256; pass `--cert-key-algorithm ec-p256` for them.
+  Users of 2.5.4 already got P-384 keys by default, see below.
+- A renewal replaces the private key without `--force`. Fresh issuance still
+  refuses to overwrite an existing key.
+- `run` checks that both output files can be written before it orders a
+  certificate, and refuses `--key-output` paths that are a symlink or the
+  account key.
+
+### Fixed
+
+- **MIPS binaries crashed on first network use** with "No rustls crypto provider
+  is configured". They are now built with the new `tls-ring` Cargo feature.
+- **`--cert-key-algorithm ec-p256` created P-384 keys in 2.5.4.** Only 2.5.4 is
+  affected.
+- **Renewal without `--force` ordered a certificate and then discarded it**
+  because the old key file existed.
+- With `--ari`, a renewal no longer keeps failing with `alreadyReplaced` after
+  an earlier run lost its certificate; it orders once more without `replaces`.
+- If the certificate cannot be saved, the old certificate and key are restored.
+  On first issuance the new key is kept and the error shows the command that
+  downloads the certificate.
+- IP addresses and names longer than 64 bytes are no longer put in the CSR
+  common name. Let's Encrypt rejects an IP address there.
+- ACME servers whose directory has no `revokeCert` now work.
+
 ## [2.5.4] - 2026-12-29
 
 ### Changed

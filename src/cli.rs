@@ -691,7 +691,7 @@ pub(crate) struct RunArgs {
     /// Certificate profile (draft-ietf-acme-profiles-01)
     #[arg(long, env = "ACME_PROFILE")]
     pub(crate) profile: Option<String>,
-    /// Overwrite the private key file if it already exists.
+    /// Overwrite the private key file even if there is no certificate yet. A renewal replaces the key without this flag.
     #[arg(long)]
     pub(crate) force: bool,
     /// If the account key file (--account-key) does not exist, generate a
