@@ -13,7 +13,9 @@ pub(crate) fn generate_csr(
     use rcgen::KeyPair;
 
     let key_pair = match alg {
-        CertKeyAlgorithm::EcP256 => KeyPair::generate(),
+        // Name the curve: `KeyPair::generate()` follows rcgen's default, which
+        // changed from P-256 to P-384 in rcgen 0.14.12.
+        CertKeyAlgorithm::EcP256 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256),
         CertKeyAlgorithm::EcP384 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384),
         CertKeyAlgorithm::Ed25519 => KeyPair::generate_for(&rcgen::PKCS_ED25519),
     }
@@ -146,6 +148,40 @@ mod tests {
             csr_spki(&csr_fresh),
             "fresh generate_csr must produce a different pubkey from the reused key"
         );
+        Ok(())
+    }
+
+    /// rcgen's own default curve changed between two patch releases, so the
+    /// requested algorithm must be checked in the CSR itself.
+    #[test]
+    fn cert_key_curve_matches_option() -> Result<()> {
+        use x509_parser::prelude::*;
+
+        const EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
+        for (alg, key_oid, curve_oid) in [
+            (
+                CertKeyAlgorithm::EcP256,
+                EC_PUBLIC_KEY,
+                Some("1.2.840.10045.3.1.7"),
+            ),
+            (
+                CertKeyAlgorithm::EcP384,
+                EC_PUBLIC_KEY,
+                Some("1.3.132.0.34"),
+            ),
+            (CertKeyAlgorithm::Ed25519, "1.3.101.112", None),
+        ] {
+            let (der, _) = generate_csr(&["example.com".to_owned()], alg)?;
+            let (_, csr) = X509CertificationRequest::from_der(&der).expect("parse CSR DER");
+            let key_alg = &csr.certification_request_info.subject_pki.algorithm;
+            let curve = key_alg
+                .parameters
+                .as_ref()
+                .and_then(|p| p.as_oid().ok())
+                .map(|oid| oid.to_id_string());
+            assert_eq!(key_alg.algorithm.to_id_string(), key_oid, "{alg}: key type");
+            assert_eq!(curve.as_deref(), curve_oid, "{alg}: curve");
+        }
         Ok(())
     }
 
