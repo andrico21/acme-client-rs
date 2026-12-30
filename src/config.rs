@@ -1,5 +1,7 @@
+use crate::fs_secure;
 use core::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use tokio::fs;
 
 use anyhow::{Context as _, Result};
 use secrecy::SecretString;
@@ -132,7 +134,7 @@ impl Config {
     /// cannot be read or parsed.
     // cancel-safe: reads and parses a file; mutates no external state.
     pub(crate) async fn load(path: &Path) -> Result<Self> {
-        let content = tokio::fs::read_to_string(path)
+        let content = fs::read_to_string(path)
             .await
             .with_context(|| format!("failed to read config file: {}", path.display()))?;
         let config: Self = toml::from_str(&content)
@@ -143,7 +145,7 @@ impl Config {
     /// Check whether the default config file exists in the current directory.
     // cancel-safe: metadata probe only.
     pub(crate) async fn default_exists() -> bool {
-        crate::fs_secure::path_exists(Path::new(DEFAULT_CONFIG_FILE)).await
+        fs_secure::path_exists(Path::new(DEFAULT_CONFIG_FILE)).await
     }
 }
 

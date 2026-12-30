@@ -1,4 +1,6 @@
+use std::fs;
 use std::path::{Path, PathBuf};
+use tokio::task;
 
 use anyhow::{Context as _, Result};
 
@@ -12,8 +14,8 @@ pub(crate) async fn load_account_key_with_password(
 ) -> Result<AccountKey> {
     fs_secure::warn_if_world_readable_async(path, "account key").await;
     let path_buf: PathBuf = path.to_path_buf();
-    let pem = tokio::task::spawn_blocking(move || {
-        std::fs::read_to_string(&path_buf)
+    let pem = task::spawn_blocking(move || {
+        fs::read_to_string(&path_buf)
             .with_context(|| format!("failed to read account key from {}", path_buf.display()))
             .map(zeroize::Zeroizing::new)
     })
@@ -36,8 +38,8 @@ pub(crate) async fn resolve_account_key_password(
     if let Some(path) = file {
         fs_secure::warn_if_world_readable_async(path, "password").await;
         let path_buf: PathBuf = path.to_path_buf();
-        let content = tokio::task::spawn_blocking(move || {
-            std::fs::read_to_string(&path_buf)
+        let content = task::spawn_blocking(move || {
+            fs::read_to_string(&path_buf)
                 .with_context(|| {
                     format!(
                         "failed to read account-key password file: {}",

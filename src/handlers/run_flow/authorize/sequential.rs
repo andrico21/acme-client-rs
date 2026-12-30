@@ -4,7 +4,11 @@
 //! then poll the authorization to a terminal state with appropriate teardown
 //! (HTTP server task abort, challenge file removal).
 
+use crate::challenge::http01;
 use anyhow::{Context as _, Result};
+use core::time::Duration;
+use std::time::Instant;
+use tokio::time::sleep;
 
 use crate::client::AcmeClient;
 use crate::outln;
@@ -108,12 +112,11 @@ async fn poll_authorization_until_valid(
     cleanup: &mut ProvisionResult,
 ) -> Result<()> {
     // Poll authorization until terminal (max ctx.challenge_timeout)
-    let poll_deadline =
-        std::time::Instant::now() + core::time::Duration::from_secs(ctx.challenge_timeout);
-    let mut retry_after: Option<core::time::Duration> = None;
+    let poll_deadline = Instant::now() + Duration::from_secs(ctx.challenge_timeout);
+    let mut retry_after: Option<Duration> = None;
     loop {
         let remaining = poll_deadline
-            .checked_duration_since(std::time::Instant::now())
+            .checked_duration_since(Instant::now())
             .filter(|r| !r.is_zero());
         let Some(remaining) = remaining else {
             cleanup_provision_result(cleanup);
@@ -122,7 +125,7 @@ async fn poll_authorization_until_valid(
                 ctx.challenge_timeout
             );
         };
-        tokio::time::sleep(super::super::next_poll_delay(retry_after, remaining)).await;
+        sleep(super::super::next_poll_delay(retry_after, remaining)).await;
         let (a, next_retry_after) = client.get_authorization_with_retry_after(authz_url).await?;
         retry_after = next_retry_after;
         if !ctx.json && !ctx.silent {
@@ -181,7 +184,7 @@ fn cleanup_provision_result(cleanup: &mut ProvisionResult) {
         handle.abort();
     }
     if let Some(ref f) = cleanup.challenge_file {
-        crate::challenge::http01::cleanup_challenge_file(f);
+        http01::cleanup_challenge_file(f);
     }
     if let Some(handle) = cleanup.cleanup_handle.take() {
         handle.complete();
@@ -194,12 +197,13 @@ mod tests {
 
     use super::{ProvisionResult, cleanup_provision_result};
     use crate::cleanup::{CleanupAction, CleanupRegistry};
+    use std::fs;
 
     #[test]
     fn i10_cleanup_provision_result_deregisters_the_http01_action() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let token_file = tmp.path().join("token");
-        std::fs::write(&token_file, "key-authorization")?;
+        fs::write(&token_file, "key-authorization")?;
 
         let registry = CleanupRegistry::new();
         let mut cleanup = ProvisionResult {
@@ -218,7 +222,7 @@ mod tests {
 
         // A later SIGINT must not re-fire an action for a resource already
         // released: re-create the file and prove the drain leaves it alone.
-        std::fs::write(&token_file, "unrelated")?;
+        fs::write(&token_file, "unrelated")?;
         registry.run_all_sync(false);
         assert!(
             token_file.exists(),

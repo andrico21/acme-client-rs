@@ -1,6 +1,9 @@
 //! Certificate-management subcommands (revoke, renewal-info).
 
+use crate::sanitize;
 use std::path::Path;
+use time::format_description::well_known::Rfc3339;
+use tokio::fs;
 
 use anyhow::{Context as _, Result};
 
@@ -28,7 +31,7 @@ pub(crate) async fn cmd_revoke(
         }
     }
 
-    let pem_data = tokio::fs::read_to_string(cert_path)
+    let pem_data = fs::read_to_string(cert_path)
         .await
         .with_context(|| format!("failed to read certificate from {}", cert_path.display()))?;
     let cert_der = pem_to_der(&pem_data)?;
@@ -51,7 +54,7 @@ pub(crate) async fn cmd_revoke(
 pub(crate) async fn cmd_renewal_info(cli: &Cli, cert_path: &Path) -> Result<()> {
     let mut client = build_client(cli).await?;
 
-    let pem_data = tokio::fs::read_to_string(cert_path)
+    let pem_data = fs::read_to_string(cert_path)
         .await
         .with_context(|| format!("failed to read certificate from {}", cert_path.display()))?;
     let cert_der = pem_to_der(&pem_data)?;
@@ -78,21 +81,17 @@ pub(crate) async fn cmd_renewal_info(cli: &Cli, cert_path: &Path) -> Result<()> 
             outln!("  Start:  {}", info.suggested_window.start);
             outln!("  End:    {}", info.suggested_window.end);
             if let Some(ref url) = info.explanation_url {
-                outln!("  Explanation: {}", crate::sanitize::untrusted_inline(url));
+                outln!("  Explanation: {}", sanitize::untrusted_inline(url));
             }
 
             // Show whether renewal is due
-            if let Ok(end) = time::OffsetDateTime::parse(
-                &info.suggested_window.end,
-                &time::format_description::well_known::Rfc3339,
-            ) {
+            if let Ok(end) = time::OffsetDateTime::parse(&info.suggested_window.end, &Rfc3339) {
                 let now = time::OffsetDateTime::now_utc();
                 if now >= end {
                     outln!("Status:   renewal overdue (window has passed)");
-                } else if let Ok(start) = time::OffsetDateTime::parse(
-                    &info.suggested_window.start,
-                    &time::format_description::well_known::Rfc3339,
-                ) {
+                } else if let Ok(start) =
+                    time::OffsetDateTime::parse(&info.suggested_window.start, &Rfc3339)
+                {
                     if now >= start {
                         outln!("Status:   renewal recommended (within window)");
                     } else {

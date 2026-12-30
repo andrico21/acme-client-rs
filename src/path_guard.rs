@@ -9,7 +9,12 @@
 //! Do not add paths that differ between distributions, such as cron or systemd
 //! directories, or `/usr/lib`, where applications keep their own data.
 
+#[cfg(target_os = "linux")]
+use std::fs;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::{self, PathBuf};
+use tokio::task;
 
 use anyhow::{Context as _, Result};
 
@@ -40,7 +45,7 @@ const MAX_SYMLINKS: u32 = 40;
 // cancel-safe: only reads metadata.
 pub(crate) async fn check(path: &Path) -> Result<()> {
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || check_blocking(&path))
+    task::spawn_blocking(move || check_blocking(&path))
         .await
         .context("path check task panicked")?
 }
@@ -65,7 +70,7 @@ pub(crate) fn check_blocking(path: &Path) -> Result<()> {
             path.display()
         )
     };
-    let absolute = std::path::absolute(path)
+    let absolute = path::absolute(path)
         .with_context(|| format!("invalid output path {:?}", path.display()))?;
     let real = resolve(&absolute, MAX_SYMLINKS)?;
 
@@ -92,17 +97,17 @@ pub(crate) fn check_blocking(path: &Path) -> Result<()> {
 /// others.
 #[cfg(target_os = "linux")]
 fn is_below(real: &Path, entry: &str) -> bool {
-    std::fs::canonicalize(entry).is_ok_and(|entry| real.starts_with(entry))
+    fs::canonicalize(entry).is_ok_and(|entry| real.starts_with(entry))
 }
 
 /// Where a write to `path` would end up. Unlike `canonicalize`, this works if
 /// the file or its directories do not exist yet, and follows a symlink whose
 /// target does not exist.
 #[cfg(target_os = "linux")]
-fn resolve(path: &Path, symlinks_left: u32) -> Result<std::path::PathBuf> {
+fn resolve(path: &Path, symlinks_left: u32) -> Result<PathBuf> {
     use std::path::Component;
 
-    if let Ok(real) = std::fs::canonicalize(path) {
+    if let Ok(real) = fs::canonicalize(path) {
         return Ok(real);
     }
     let (Some(parent), Some(last)) = (path.parent(), path.components().next_back()) else {
@@ -113,7 +118,7 @@ fn resolve(path: &Path, symlinks_left: u32) -> Result<std::path::PathBuf> {
         real.pop();
         return Ok(real);
     }
-    if let Ok(target) = std::fs::read_link(path) {
+    if let Ok(target) = fs::read_link(path) {
         anyhow::ensure!(
             symlinks_left > 0,
             "too many levels of symbolic links in {}",
@@ -257,7 +262,7 @@ mod tests {
         }
         assert!(check_blocking(&tmp.path().join("loop")).is_err());
 
-        std::fs::create_dir(tmp.path().join("real"))?;
+        fs::create_dir(tmp.path().join("real"))?;
         link("real", "good")?;
         assert_allowed(tmp.path().join("good/x.pem"));
         Ok(())
@@ -278,7 +283,7 @@ mod tests {
     fn ssh_directories_are_refused() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         assert_refused(tmp.path().join(".ssh/id_ed25519"));
-        std::fs::create_dir(tmp.path().join(".ssh"))?;
+        fs::create_dir(tmp.path().join(".ssh"))?;
         symlink(".ssh", tmp.path().join("keys"))?;
         assert_refused(tmp.path().join("keys/x.pem"));
         assert_allowed(tmp.path().join("my.ssh/x.pem"));

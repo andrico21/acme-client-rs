@@ -180,6 +180,13 @@ mod tests {
     #![allow(clippy::expect_used, clippy::panic)]
 
     use super::*;
+    use alloc::sync::Arc;
+    use core::iter;
+    use std::io;
+    use std::io::Write;
+    use std::sync::Mutex;
+    use tracing::subscriber;
+    use tracing_subscriber::fmt::MakeWriter;
 
     // ── untrusted_block: behaviour moved verbatim from the former
     //    `client::http_transport::truncate_for_log` (SEC-15) ──────────────────
@@ -304,7 +311,7 @@ mod tests {
 
     fn pem(line_ending: &str) -> String {
         let le = line_ending;
-        let body: String = core::iter::repeat_n("MIIFazCCA1OgAwIBAgIRAKc", 60)
+        let body: String = iter::repeat_n("MIIFazCCA1OgAwIBAgIRAKc", 60)
             .collect::<Vec<_>>()
             .join(le);
         format!("-----BEGIN CERTIFICATE-----{le}{body}{le}-----END CERTIFICATE-----{le}")
@@ -408,37 +415,37 @@ mod tests {
     //    source, it never emits a raw ESC, so a test through it would pass
     //    for the wrong reason and stop guarding this property.
 
-    struct SharedBufWriter(alloc::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    struct SharedBufWriter(Arc<Mutex<Vec<u8>>>);
 
-    impl std::io::Write for SharedBufWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    impl Write for SharedBufWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.0.lock().expect("lock").extend_from_slice(buf);
             Ok(buf.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> {
+        fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
 
     #[derive(Clone)]
-    struct SharedBufMakeWriter(alloc::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    struct SharedBufMakeWriter(Arc<Mutex<Vec<u8>>>);
 
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBufMakeWriter {
+    impl<'a> MakeWriter<'a> for SharedBufMakeWriter {
         type Writer = SharedBufWriter;
         fn make_writer(&'a self) -> Self::Writer {
-            SharedBufWriter(alloc::sync::Arc::clone(&self.0))
+            SharedBufWriter(Arc::clone(&self.0))
         }
     }
 
     #[test]
     fn message_field_escape_guard_scrubs_a_raw_esc_byte() {
-        let buf = alloc::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let buf = Arc::new(Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
-            .with_writer(SharedBufMakeWriter(alloc::sync::Arc::clone(&buf)))
+            .with_writer(SharedBufMakeWriter(Arc::clone(&buf)))
             .with_ansi(false)
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        subscriber::with_default(subscriber, || {
             tracing::warn!("hostile\u{1b}[31mred\u{1b}[0mtext");
         });
 
@@ -492,12 +499,13 @@ mod tests {
 #[cfg(test)]
 mod proptests {
     use super::*;
+    use proptest::collection;
     use proptest::prelude::*;
 
     /// Arbitrary `String` including control characters, which the default `.*`
     /// regex strategy never produces.
     fn arb_string() -> impl Strategy<Value = String> {
-        proptest::collection::vec(any::<char>(), 0..200).prop_map(|v| v.into_iter().collect())
+        collection::vec(any::<char>(), 0..200).prop_map(|v| v.into_iter().collect())
     }
 
     proptest! {
@@ -507,7 +515,7 @@ mod proptests {
         }
 
         #[test]
-        fn block_keeps_only_newline_and_tab(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
+        fn block_keeps_only_newline_and_tab(bytes in collection::vec(any::<u8>(), 0..4096)) {
             let out = untrusted_block(&bytes);
             prop_assert!(
                 out.chars().all(|c| !steers_terminal(c) || c == '\n' || c == '\t')

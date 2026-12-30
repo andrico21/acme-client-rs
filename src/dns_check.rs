@@ -15,6 +15,7 @@
 //! All modes compare TXT record values to the expected key authorization
 //! string (RFC 8555 §8.4) using **byte-exact equality**, not substring match.
 
+use crate::types::DnsName;
 use alloc::sync::Arc;
 use anyhow::{Context as _, Result, anyhow};
 use clap::ValueEnum;
@@ -80,11 +81,7 @@ impl DnsChecker {
 
     /// Return true iff any TXT record at `name` exactly matches `expected`.
     // cancel-safe: single DNS TXT lookup, byte-exact comparison. Pure read.
-    pub(crate) async fn txt_matches(
-        &self,
-        name: &crate::types::DnsName,
-        expected: &str,
-    ) -> Result<bool> {
+    pub(crate) async fn txt_matches(&self, name: &DnsName, expected: &str) -> Result<bool> {
         let fqdn =
             Name::from_str(name.as_str()).with_context(|| format!("invalid DNS name: {name}"))?;
 
@@ -235,6 +232,7 @@ where
 mod tests {
     #![allow(clippy::expect_used)]
     use super::*;
+    use core::slice;
 
     #[test]
     fn dns_check_mode_variants_are_distinct() -> Result<()> {
@@ -246,10 +244,7 @@ mod tests {
     #[test]
     fn m2_concatenated_txt_chunks_match() {
         let single = b"short-token".to_vec();
-        assert!(joined_txt_matches(
-            core::slice::from_ref(&single),
-            b"short-token"
-        ));
+        assert!(joined_txt_matches(slice::from_ref(&single), b"short-token"));
         assert!(!joined_txt_matches(&[single], b"short"));
 
         let long: Vec<u8> = (0_i32..600_i32)
@@ -275,10 +270,7 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_name_rejected_at_parse() -> Result<()> {
-        assert!(
-            crate::types::DnsName::parse("foo..example.com").is_err(),
-            "must fail"
-        );
+        assert!(DnsName::parse("foo..example.com").is_err(), "must fail");
         Ok(())
     }
 
@@ -287,7 +279,7 @@ mod tests {
     async fn smoke_cached_mode_finds_real_txt() -> Result<()> {
         let checker = DnsChecker::new(DnsCheckMode::Cached, Dnssec::Off)?;
         let expected = "v=spf1 include:_spf.google.com ~all";
-        let name = crate::types::DnsName::parse("google.com").expect("google.com is valid");
+        let name = DnsName::parse("google.com").expect("google.com is valid");
         let found = checker.txt_matches(&name, expected).await?;
         assert!(found, "expected to find Google's SPF TXT record");
         Ok(())
@@ -298,7 +290,7 @@ mod tests {
     async fn smoke_authoritative_mode_finds_real_txt() -> Result<()> {
         let checker = DnsChecker::new(DnsCheckMode::Authoritative, Dnssec::Off)?;
         let expected = "v=spf1 include:_spf.google.com ~all";
-        let name = crate::types::DnsName::parse("google.com").expect("google.com is valid");
+        let name = DnsName::parse("google.com").expect("google.com is valid");
         let found = checker.txt_matches(&name, expected).await?;
         assert!(
             found,
@@ -313,7 +305,7 @@ mod tests {
         let checker = DnsChecker::new(DnsCheckMode::Cached, Dnssec::Off)?;
         // Substring of the real SPF record — old `dig | contains` impl would
         // falsely return true. Exact-match must reject it.
-        let name = crate::types::DnsName::parse("google.com").expect("google.com is valid");
+        let name = DnsName::parse("google.com").expect("google.com is valid");
         let found = checker.txt_matches(&name, "v=spf1").await?;
         assert!(
             !found,

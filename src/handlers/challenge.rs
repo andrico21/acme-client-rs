@@ -1,6 +1,18 @@
 //! Challenge-helper subcommands (serve-http-01, show-dns-01, show-dns-persist-01, pre-authorize).
 
+use crate::challenge;
+use crate::challenge::dns_persist01;
+use crate::challenge::dns01;
+use crate::challenge::http01;
+use crate::client;
+use crate::output;
+use crate::types::ChallengeToken;
+use crate::types::ChallengeType;
+use crate::types::DnsName;
 use anyhow::{Context as _, Result};
+use std::path::Path;
+use tokio::signal;
+use tokio::task;
 
 use crate::account_key::{load_account_key_with_password, resolve_account_key_password};
 use crate::cli::Cli;
@@ -15,9 +27,9 @@ use super::check_wildcard_compatible;
 // challenge file on disk.
 pub(crate) async fn cmd_serve_http01(
     cli: &Cli,
-    token: &crate::types::ChallengeToken,
+    token: &ChallengeToken,
     port: u16,
-    challenge_dir: Option<&std::path::Path>,
+    challenge_dir: Option<&Path>,
 ) -> Result<()> {
     let pw = resolve_account_key_password(
         cli.account_key_password
@@ -32,14 +44,12 @@ pub(crate) async fn cmd_serve_http01(
     )
     .await?;
     if let Some(dir) = challenge_dir {
-        let auth = crate::challenge::http01::response_body(token, &key)?;
-        let file = crate::challenge::http01::challenge_file_path(dir, token);
+        let auth = http01::response_body(token, &key)?;
+        let file = http01::challenge_file_path(dir, token);
         let write_path = file.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::challenge::http01::write_challenge_file_blocking(&write_path, &auth)
-        })
-        .await
-        .context("write_challenge_file task panicked")??;
+        task::spawn_blocking(move || http01::write_challenge_file_blocking(&write_path, &auth))
+            .await
+            .context("write_challenge_file task panicked")??;
         super::emit_result(
             cli,
             || {
@@ -57,31 +67,26 @@ pub(crate) async fn cmd_serve_http01(
         // A dead stdout is handled like --silent rather than as an error: the
         // challenge file must keep existing for the CA to validate, so killing
         // the server would be worse than waiting. Ctrl-C remains the exit.
-        if crate::output::is_silent() || crate::output::stdout_dead() {
-            let _unused = tokio::signal::ctrl_c().await;
+        if output::is_silent() || output::stdout_dead() {
+            let _unused = signal::ctrl_c().await;
         } else {
             outln!("Press Enter after validation to clean up...");
             super::wait_for_enter().await?;
         }
         let file_for_cleanup = file.clone();
-        let _unused = tokio::task::spawn_blocking(move || {
-            crate::challenge::http01::cleanup_challenge_file(&file_for_cleanup);
+        let _unused = task::spawn_blocking(move || {
+            http01::cleanup_challenge_file(&file_for_cleanup);
         })
         .await;
         Ok(())
     } else {
-        crate::challenge::http01::serve(token, &key, port).await
+        http01::serve(token, &key, port).await
     }
 }
 
 // cancel-safe: prints DNS-01 setup instructions; pure compute + stdout.
-pub(crate) async fn cmd_show_dns01(
-    cli: &Cli,
-    domain: &str,
-    token: &crate::types::ChallengeToken,
-) -> Result<()> {
-    let domain =
-        crate::types::DnsName::parse(domain).context("invalid --domain for show-dns-01")?;
+pub(crate) async fn cmd_show_dns01(cli: &Cli, domain: &str, token: &ChallengeToken) -> Result<()> {
+    let domain = DnsName::parse(domain).context("invalid --domain for show-dns-01")?;
     let pw = resolve_account_key_password(
         cli.account_key_password
             .as_ref()
@@ -94,8 +99,8 @@ pub(crate) async fn cmd_show_dns01(
         pw.as_ref().map(secrecy::ExposeSecret::expose_secret),
     )
     .await?;
-    let name = crate::challenge::dns01::record_name(&domain)?;
-    let value = crate::challenge::dns01::txt_record_value(token, &key)?;
+    let name = dns01::record_name(&domain)?;
+    let value = dns01::txt_record_value(token, &key)?;
     super::emit_result(
         cli,
         || {
@@ -131,12 +136,11 @@ pub(crate) async fn cmd_show_dns_persist01(
 ) -> Result<()> {
     use crate::cli::OutputFormat;
 
-    let domain =
-        crate::types::DnsName::parse(domain).context("invalid --domain for show-dns-persist-01")?;
-    let _issuer_check = crate::client::validate_issuer_domain_name(issuer_domain_name)
+    let domain = DnsName::parse(domain).context("invalid --domain for show-dns-persist-01")?;
+    let _issuer_check = client::validate_issuer_domain_name(issuer_domain_name)
         .context("invalid --issuer-domain-name for show-dns-persist-01")?;
     if let Some(p) = persist_policy {
-        crate::client::validate_caa_parameter_value(p)
+        client::validate_caa_parameter_value(p)
             .context("invalid --persist-policy for show-dns-persist-01")?;
     }
     let mut client = build_client(cli).await?;
@@ -154,8 +158,8 @@ pub(crate) async fn cmd_show_dns_persist01(
         .context("account URL not known")?
         .to_owned();
 
-    let name = crate::challenge::dns_persist01::record_name(&domain)?;
-    let value = crate::challenge::dns_persist01::txt_record_value(
+    let name = dns_persist01::record_name(&domain)?;
+    let value = dns_persist01::txt_record_value(
         issuer_domain_name,
         &account_uri,
         persist_policy,
@@ -180,7 +184,7 @@ pub(crate) async fn cmd_show_dns_persist01(
             );
         } else {
             let issuer_names = vec![issuer_domain_name.to_owned()];
-            crate::challenge::dns_persist01::print_instructions(
+            dns_persist01::print_instructions(
                 &domain,
                 &issuer_names,
                 &account_uri,
@@ -199,7 +203,7 @@ pub(crate) async fn cmd_pre_authorize(
     challenge_type: &str,
     agree_tos: bool,
 ) -> Result<()> {
-    let challenge_type = crate::types::ChallengeType::parse_strict(challenge_type)?;
+    let challenge_type = ChallengeType::parse_strict(challenge_type)?;
     check_wildcard_compatible(&[domain], &challenge_type)?;
     let identifier = Identifier::from_str_auto(domain)?;
 
@@ -223,9 +227,7 @@ pub(crate) async fn cmd_pre_authorize(
         .iter()
         .filter(|ch| ch.challenge_type == challenge_type)
         .filter_map(|ch| ch.token.as_ref().map(|t| (t.to_string(), t.clone())))
-        .map(|(s, t)| {
-            crate::challenge::key_authorization(&t, client.account_key()).map(|ka| (s, ka))
-        })
+        .map(|(s, t)| challenge::key_authorization(&t, client.account_key()).map(|ka| (s, ka)))
         .collect::<Result<_>>()?;
 
     super::emit_result(

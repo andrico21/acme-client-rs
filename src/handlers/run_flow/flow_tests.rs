@@ -6,9 +6,16 @@
 
 #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
+use crate::cleanup::CleanupRegistry;
+use crate::jws::AccountKey;
+use crate::jws::KeyAlgorithm;
+use crate::types::ChallengeType;
 use alloc::sync::Arc;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use tokio::net::TcpListener;
 
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
@@ -80,7 +87,7 @@ impl Flow {
         const CREATED: &str = "HTTP/1.1 201 Created";
         const CONFLICT: &str = "HTTP/1.1 409 Conflict";
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
         let issued = leaf_pem()?;
         let order = serde_json::json!({
@@ -171,8 +178,8 @@ impl Flow {
             issued,
             requests: spawn_mock(listener, routes),
         };
-        let account_key = crate::jws::AccountKey::generate(crate::jws::KeyAlgorithm::Es256)?;
-        std::fs::write(flow.path("account.key"), account_key.to_pkcs8_pem()?)?;
+        let account_key = AccountKey::generate(KeyAlgorithm::Es256)?;
+        fs::write(flow.path("account.key"), account_key.to_pkcs8_pem()?)?;
         Ok(flow)
     }
 
@@ -181,14 +188,14 @@ impl Flow {
     }
 
     fn read(&self, name: &str) -> Result<String> {
-        std::fs::read_to_string(self.path(name)).with_context(|| format!("read {name}"))
+        fs::read_to_string(self.path(name)).with_context(|| format!("read {name}"))
     }
 
     /// Put an old certificate and key on disk and return the certificate.
     fn write_old_pair(&self) -> Result<String> {
         let cert = leaf_pem()?;
-        std::fs::write(self.path("cert.pem"), &cert)?;
-        std::fs::write(self.path("key.pem"), OLD_KEY)?;
+        fs::write(self.path("cert.pem"), &cert)?;
+        fs::write(self.path("key.pem"), OLD_KEY)?;
         Ok(cert)
     }
 
@@ -220,7 +227,7 @@ impl Flow {
         let Commands::Run(args) = &cli.command else {
             anyhow::bail!("not a `run` command");
         };
-        cmd_run(&cli, args, &crate::cleanup::CleanupRegistry::new()).await
+        cmd_run(&cli, args, &CleanupRegistry::new()).await
     }
 
     /// The payload of every `newOrder` request, oldest first.
@@ -260,7 +267,7 @@ async fn fresh_issue_writes_both_files() -> Result<()> {
 #[tokio::test]
 async fn fresh_issue_still_refuses_existing_key() -> Result<()> {
     let flow = Flow::new().await?;
-    std::fs::write(flow.path("key.pem"), OLD_KEY)?;
+    fs::write(flow.path("key.pem"), OLD_KEY)?;
     let err = error_of(flow.run(&[]).await);
     assert!(err.contains("private key already exists"), "{err}");
     assert_eq!(flow.read("key.pem")?, OLD_KEY);
@@ -274,7 +281,7 @@ async fn missing_output_dir_is_created() -> Result<()> {
     let dir = flow.path("new/nested");
     flow.run_to(&dir.join("cert.pem"), &dir.join("key.pem"), &[])
         .await?;
-    assert_eq!(std::fs::read_to_string(dir.join("cert.pem"))?, flow.issued);
+    assert_eq!(fs::read_to_string(dir.join("cert.pem"))?, flow.issued);
     assert!(dir.join("key.pem").exists());
     Ok(())
 }
@@ -307,7 +314,7 @@ async fn renewal_overwrites_existing_key_without_force() -> Result<()> {
 async fn unwritable_cert_output_refused_before_order() -> Result<()> {
     let flow = Flow::new().await?;
     let dir = flow.path("cert-dir");
-    std::fs::create_dir(&dir)?;
+    fs::create_dir(&dir)?;
     let err = error_of(flow.run_to(&dir, &flow.path("key.pem"), &[]).await);
     assert!(err.contains("--cert-output"), "{err}");
     assert!(flow.orders()?.is_empty(), "no order may be placed");
@@ -317,7 +324,7 @@ async fn unwritable_cert_output_refused_before_order() -> Result<()> {
 #[tokio::test]
 async fn unwritable_key_dir_refused_before_order() -> Result<()> {
     let flow = Flow::new().await?;
-    std::fs::write(flow.path("file"), "not a directory")?;
+    fs::write(flow.path("file"), "not a directory")?;
     let key = flow.path("file").join("key.pem");
     let err = error_of(flow.run_to(&flow.path("cert.pem"), &key, &[]).await);
     assert!(err.contains("--key-output"), "{err}");
@@ -328,10 +335,11 @@ async fn unwritable_key_dir_refused_before_order() -> Result<()> {
 #[cfg(unix)]
 #[tokio::test]
 async fn symlinked_key_refused_before_order() -> Result<()> {
+    use std::os::unix::fs::symlink;
     let flow = Flow::new().await?;
     flow.write_old_pair()?;
-    std::fs::rename(flow.path("key.pem"), flow.path("real.pem"))?;
-    std::os::unix::fs::symlink(flow.path("real.pem"), flow.path("key.pem"))?;
+    fs::rename(flow.path("key.pem"), flow.path("real.pem"))?;
+    symlink(flow.path("real.pem"), flow.path("key.pem"))?;
     let err = error_of(flow.run(&["--days", "9999"]).await);
     assert!(err.contains("symlink"), "{err}");
     assert_eq!(flow.read("real.pem")?, OLD_KEY);
@@ -362,7 +370,7 @@ async fn account_key_as_key_output_refused() -> Result<()> {
 async fn output_checks_leave_no_files_behind() -> Result<()> {
     let flow = Flow::new().await?;
     flow.run(&[]).await?;
-    let mut names: Vec<String> = std::fs::read_dir(flow.tmp.path())?
+    let mut names: Vec<String> = fs::read_dir(flow.tmp.path())?
         .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
         .collect::<Result<_>>()?;
     names.sort();
@@ -375,9 +383,9 @@ async fn output_checks_leave_no_files_behind() -> Result<()> {
 const NEW_KEY: &str = "new key, not a real one\n";
 
 /// Fails like a full disk: the old content is gone, the new is incomplete.
-fn torn_write(path: &Path, _pem: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, "torn")?;
-    Err(std::io::Error::other("disk full"))
+fn torn_write(path: &Path, _pem: &[u8]) -> io::Result<()> {
+    fs::write(path, "torn")?;
+    Err(io::Error::other("disk full"))
 }
 
 impl Flow {
@@ -395,8 +403,8 @@ impl Flow {
         let Commands::Run(args) = &cli.command else {
             anyhow::bail!("not a `run` command");
         };
-        let registry = crate::cleanup::CleanupRegistry::new();
-        let challenge = crate::types::ChallengeType::parse_strict(&args.challenge_type)?;
+        let registry = CleanupRegistry::new();
+        let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
         let mut ctx = RunContext::build(&cli, args, challenge, &registry)?;
         ctx.replacing_existing = self.path("cert.pem").exists();
         let issued = Issued {
@@ -448,8 +456,8 @@ fn recovery_command_is_complete_and_quoted() -> Result<()> {
     let Commands::Run(args) = &cli.command else {
         anyhow::bail!("not a `run` command");
     };
-    let registry = crate::cleanup::CleanupRegistry::new();
-    let challenge = crate::types::ChallengeType::parse_strict(&args.challenge_type)?;
+    let registry = CleanupRegistry::new();
+    let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
     let ctx = RunContext::build(&cli, args, challenge, &registry)?;
     assert_eq!(
         recovery_command(
@@ -520,7 +528,7 @@ async fn system_locations_refused_before_anything_happens() -> Result<()> {
         ),
     ] {
         let flow = Flow::new().await?;
-        std::fs::remove_file(flow.path("account.key"))?;
+        fs::remove_file(flow.path("account.key"))?;
         let mut args = vec!["--generate-account-key-if-missing"];
         args.extend(extra);
         let result = flow
@@ -548,6 +556,7 @@ async fn system_locations_refused_before_anything_happens() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn download_cert_refuses_system_locations() -> Result<()> {
+    use crate::handlers::order::cmd_download_cert;
     let flow = Flow::new().await?;
     let directory = format!("{}/directory", flow.base);
     let account_key = flow.path("account.key").display().to_string();
@@ -562,8 +571,7 @@ async fn download_cert_refuses_system_locations() -> Result<()> {
         "list-profiles",
     ])?;
     let url = format!("{}/cert/1", flow.base);
-    let result =
-        crate::handlers::order::cmd_download_cert(&cli, &url, Path::new(SYSTEM_PATH)).await;
+    let result = cmd_download_cert(&cli, &url, Path::new(SYSTEM_PATH)).await;
     let err = error_of(result);
     assert!(err.contains("refusing to write to"), "{err}");
     assert!(

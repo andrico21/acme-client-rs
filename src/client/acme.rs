@@ -19,10 +19,14 @@
 //! for Independent Borrowing" pattern (`RUST_GUIDELINES` §6) and is what
 //! lets the URL fields be typed as `url::Url` end-to-end instead of `String`.
 
+use crate::sanitize;
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use core::time::Duration;
+use reqwest::header;
 use reqwest::header::CONTENT_TYPE;
+use reqwest::header::HeaderMap;
 use std::collections::HashMap;
 use tracing::{debug, info, warn};
 use url::Url;
@@ -44,11 +48,11 @@ use super::url_validation::validate_acme_url;
 /// §5.6.7 also permits. A date already in the past yields `None` rather than
 /// `Duration::ZERO`, so a server stuck on a stale date cannot drive a polling
 /// loop into repeated zero-length sleeps.
-fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<core::time::Duration> {
-    let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let raw = headers.get(header::RETRY_AFTER)?.to_str().ok()?;
     let raw = raw.trim();
     if let Ok(secs) = raw.parse::<u64>() {
-        return Some(core::time::Duration::from_secs(secs));
+        return Some(Duration::from_secs(secs));
     }
     let fmt = time::macros::format_description!(
         "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
@@ -58,7 +62,7 @@ fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<core::time:
     if delta.is_positive() {
         u64::try_from(delta.whole_seconds())
             .ok()
-            .map(core::time::Duration::from_secs)
+            .map(Duration::from_secs)
     } else {
         None
     }
@@ -145,7 +149,7 @@ impl Transport {
         }
     }
 
-    fn save_nonce(&mut self, headers: &reqwest::header::HeaderMap) {
+    fn save_nonce(&mut self, headers: &HeaderMap) {
         if let Some(val) = headers.get("replay-nonce")
             && let Ok(s) = val.to_str()
         {
@@ -294,7 +298,7 @@ impl AcmeClient {
             let body = resp.bytes().await.unwrap_or_default();
             bail!(
                 "ACME directory request failed (HTTP {status}): {}",
-                crate::sanitize::untrusted_block(&body)
+                sanitize::untrusted_block(&body)
             );
         }
 
@@ -606,7 +610,7 @@ impl AcmeClient {
     pub(crate) async fn poll_order_with_retry_after(
         &mut self,
         order_url: &Url,
-    ) -> Result<(Order, Option<core::time::Duration>)> {
+    ) -> Result<(Order, Option<Duration>)> {
         debug!("Polling order: {order_url}");
         let resp = self
             .transport
@@ -633,7 +637,7 @@ impl AcmeClient {
     pub(crate) async fn get_authorization_with_retry_after(
         &mut self,
         authz_url: &Url,
-    ) -> Result<(Authorization, Option<core::time::Duration>)> {
+    ) -> Result<(Authorization, Option<Duration>)> {
         debug!("Fetching authorization: {authz_url}");
         let resp = self
             .transport
@@ -907,10 +911,9 @@ pub(crate) fn compute_cert_id(cert_der: &[u8]) -> Result<String> {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
-    use crate::jws::{AccountKey, KeyAlgorithm};
+    use crate::jws::KeyAlgorithm;
     use crate::test_support::{Route, collect_captured, spawn_mock};
-    use anyhow::{Result, anyhow};
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use anyhow::anyhow;
 
     use tokio::net::TcpListener;
 
@@ -1250,6 +1253,7 @@ mod retry_after_tests {
     #![allow(clippy::expect_used)]
 
     use super::parse_retry_after;
+    use core::time::Duration;
     use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
     fn headers_with(value: &str) -> HeaderMap {
@@ -1263,7 +1267,7 @@ mod retry_after_tests {
     #[test]
     fn w2_parses_delta_seconds() {
         let got = parse_retry_after(&headers_with("30"));
-        assert_eq!(got, Some(core::time::Duration::from_secs(30)));
+        assert_eq!(got, Some(Duration::from_secs(30)));
     }
 
     #[test]

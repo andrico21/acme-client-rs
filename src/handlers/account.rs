@@ -1,6 +1,9 @@
 //! Account-management subcommands (generate-key, account, deactivate-account, key-rollover).
 
+use crate::fs_secure;
+use crate::fs_secure::Overwrite;
 use std::path::Path;
+use tokio::task;
 
 use anyhow::{Context as _, Result};
 
@@ -33,7 +36,7 @@ pub(crate) async fn cmd_generate_key(
         // scrypt N=16384 ≈ 16 MiB / hundreds of ms — must not block reactor.
         let pem_for_task = pem.clone();
         let pw_for_task = pw.clone();
-        let encrypted_pem = tokio::task::spawn_blocking(move || {
+        let encrypted_pem = task::spawn_blocking(move || {
             encrypt_private_key(&pem_for_task, pw_for_task.expose_secret())
         })
         .await
@@ -44,14 +47,14 @@ pub(crate) async fn cmd_generate_key(
     };
     let path_owned = path.to_path_buf();
     let path_display = path.display().to_string();
-    tokio::task::spawn_blocking(move || {
-        crate::fs_secure::write_secret_file(
+    task::spawn_blocking(move || {
+        fs_secure::write_secret_file(
             &path_owned,
             &bytes_to_write,
             if force {
-                crate::fs_secure::Overwrite::Allow
+                Overwrite::Allow
             } else {
-                crate::fs_secure::Overwrite::Forbid
+                Overwrite::Forbid
             },
         )
     })

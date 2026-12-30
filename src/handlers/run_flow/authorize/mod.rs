@@ -8,6 +8,7 @@
 //! - **Sequential** (HTTP-01, TLS-ALPN-01, manual DNS): provision + validate
 //!   one identifier at a time.
 
+use crate::cleanup::CleanupHandle;
 use anyhow::Result;
 use tracing::info;
 
@@ -32,7 +33,7 @@ pub(super) struct DnsPending {
     pub token: Option<ChallengeToken>,
     pub txt_name: DnsName,
     pub txt_value: String,
-    pub cleanup_handle: Option<crate::cleanup::CleanupHandle>,
+    pub cleanup_handle: Option<CleanupHandle>,
 }
 
 // NOT cancel-safe: thin dispatcher to run_phased_dns / run_sequential.

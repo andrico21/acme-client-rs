@@ -9,6 +9,9 @@
 //! invoking this module so that wildcard rejection happens before any
 //! side-effect (e.g. account-key file creation).
 
+use crate::fs_secure;
+use crate::hook_check;
+use crate::path_guard;
 use anyhow::{Context as _, Result};
 use tracing::info;
 
@@ -24,13 +27,13 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
         ("--challenge-dir", args.challenge_dir.as_ref()),
     ] {
         if let Some(path) = path {
-            crate::path_guard::check(path)
+            path_guard::check(path)
                 .await
                 .with_context(|| format!("cannot use {option}"))?;
         }
     }
 
-    crate::hook_check::validate_all_hooks(
+    hook_check::validate_all_hooks(
         &[
             ("dns_hook", args.dns_hook.as_deref()),
             ("on_challenge_ready", args.on_challenge_ready.as_deref()),
@@ -39,9 +42,7 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
         cli.unsafe_hooks,
     )?;
 
-    if args.generate_account_key_if_missing
-        && !crate::fs_secure::path_exists(&cli.account_key).await
-    {
+    if args.generate_account_key_if_missing && !fs_secure::path_exists(&cli.account_key).await {
         info!(
             "--generate-account-key-if-missing set and {} does not exist: generating {} account key",
             cli.account_key.display(),
@@ -68,8 +69,8 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
     // without --force (`RunContext::replacing_existing`).
     if !args.force
         && args.reuse_key.is_none()
-        && !crate::fs_secure::path_exists(&args.cert_output).await
-        && crate::fs_secure::path_exists(&args.key_output).await
+        && !fs_secure::path_exists(&args.cert_output).await
+        && fs_secure::path_exists(&args.key_output).await
     {
         anyhow::bail!(
             "private key already exists at {} but no certificate found at {}: \

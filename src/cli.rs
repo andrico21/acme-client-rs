@@ -5,6 +5,12 @@
 //! access happens from main.rs; everything declared here is therefore
 //! `pub(crate)` (or contains `pub(crate)` fields) rather than fully `pub`.
 
+use crate::types::ChallengeToken;
+use core::convert::Infallible;
+use core::fmt;
+use core::fmt::Debug;
+use core::fmt::Display;
+use core::fmt::Formatter;
 use core::num::NonZeroUsize;
 use std::path::PathBuf;
 
@@ -36,8 +42,8 @@ pub(crate) enum CertKeyAlgorithm {
     Ed25519,
 }
 
-impl core::fmt::Display for CertKeyAlgorithm {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for CertKeyAlgorithm {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::EcP256 => write!(f, "ec-p256"),
             Self::EcP384 => write!(f, "ec-p384"),
@@ -306,7 +312,7 @@ Examples:
     ServeHttp01 {
         /// Challenge token.
         #[arg(long, value_parser = crate::types::ChallengeToken::parse)]
-        token: crate::types::ChallengeToken,
+        token: ChallengeToken,
         /// Port to listen on (standalone mode).
         #[arg(long, default_value_t = crate::defaults::run::HTTP_PORT)]
         port: u16,
@@ -326,7 +332,7 @@ Examples:
         domain: String,
         /// Challenge token.
         #[arg(long, value_parser = crate::types::ChallengeToken::parse)]
-        token: crate::types::ChallengeToken,
+        token: ChallengeToken,
     },
 
     /// Show DNS-PERSIST-01 setup instructions (draft-ietf-acme-dns-persist).
@@ -717,7 +723,7 @@ pub(crate) struct RunArgs {
 
 /// clap value parser that wraps a password argument in [`secrecy::SecretString`]
 /// so it is zeroized on drop and cannot be accidentally logged in full.
-fn parse_secret_string(raw: &str) -> Result<secrecy::SecretString, core::convert::Infallible> {
+fn parse_secret_string(raw: &str) -> Result<secrecy::SecretString, Infallible> {
     Ok(secrecy::SecretString::from(raw.to_owned()))
 }
 
@@ -734,8 +740,8 @@ fn parse_secret_string(raw: &str) -> Result<secrecy::SecretString, core::convert
 /// `ArgMatches` retains raw argv/env copies internally, so the goal is "no
 /// rendered leak + minimized plaintext copies", NOT perfect zeroization of
 /// process memory.
-impl core::fmt::Debug for RunArgs {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Debug for RunArgs {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let Self {
             domains,
             contact,
@@ -810,6 +816,8 @@ impl core::fmt::Debug for RunArgs {
 #[allow(clippy::panic, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::defaults::global;
+    use crate::defaults::run;
     use anyhow::Context as _;
     use clap::CommandFactory as _;
 
@@ -821,12 +829,9 @@ mod tests {
         let cmd = Cli::command();
 
         let global_expected: &[(&str, &str)] = &[
-            ("directory", crate::defaults::global::DIRECTORY_URL),
-            ("account_key", crate::defaults::global::ACCOUNT_KEY_FILE),
-            (
-                "connect_timeout",
-                &crate::defaults::global::CONNECT_TIMEOUT_SECS.to_string(),
-            ),
+            ("directory", global::DIRECTORY_URL),
+            ("account_key", global::ACCOUNT_KEY_FILE),
+            ("connect_timeout", &global::CONNECT_TIMEOUT_SECS.to_string()),
         ];
         for (arg_id, expected) in global_expected {
             let arg = cmd
@@ -846,22 +851,19 @@ mod tests {
         }
 
         let run_expected: &[(&str, &str)] = &[
-            ("challenge_type", crate::defaults::run::CHALLENGE_TYPE),
-            ("http_port", &crate::defaults::run::HTTP_PORT.to_string()),
+            ("challenge_type", run::CHALLENGE_TYPE),
+            ("http_port", &run::HTTP_PORT.to_string()),
             (
                 "dns_propagation_concurrency",
-                &crate::defaults::run::DNS_PROPAGATION_CONCURRENCY.to_string(),
+                &run::DNS_PROPAGATION_CONCURRENCY.to_string(),
             ),
             (
                 "challenge_timeout",
-                &crate::defaults::run::CHALLENGE_TIMEOUT_SECS.to_string(),
+                &run::CHALLENGE_TIMEOUT_SECS.to_string(),
             ),
-            ("cert_output", crate::defaults::run::CERT_OUTPUT_FILE),
-            ("key_output", crate::defaults::run::KEY_OUTPUT_FILE),
-            (
-                "cert_key_algorithm",
-                crate::defaults::run::CERT_KEY_ALGORITHM,
-            ),
+            ("cert_output", run::CERT_OUTPUT_FILE),
+            ("key_output", run::KEY_OUTPUT_FILE),
+            ("cert_key_algorithm", run::CERT_KEY_ALGORITHM),
         ];
         let run = cmd
             .find_subcommand("run")

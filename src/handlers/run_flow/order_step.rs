@@ -4,6 +4,8 @@
 //! the identifier vector, and submits either a fresh `newOrder` or an
 //! ARI-driven `newOrder` carrying the `replaces` field.
 
+use crate::handlers;
+use crate::sanitize;
 use anyhow::Result;
 use tracing::info;
 
@@ -32,7 +34,7 @@ pub(super) async fn place(
     {
         tracing::warn!(
             "Profile {p:?} is not advertised by the server (available: {})",
-            crate::handlers::advertised_profile_names(available)
+            handlers::advertised_profile_names(available)
         );
     }
 
@@ -65,7 +67,7 @@ pub(super) async fn place(
     if !ctx.json && !ctx.silent {
         outln!("Order URL:  {order_url}");
         if let Some(ref p) = order.profile {
-            outln!("Profile:    {}", crate::sanitize::untrusted_inline(p));
+            outln!("Profile:    {}", sanitize::untrusted_inline(p));
         }
         outln!("Order status: {}", order.status);
     }

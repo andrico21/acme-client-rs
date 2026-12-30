@@ -8,8 +8,19 @@
 //! - Refuses to overwrite an existing file unless `force = true`. This
 //!   prevents accidental clobbering of an in-use account or private key.
 
+use crate::path_guard;
+use alloc::borrow::Cow;
 use anyhow::{Context as _, Result, bail};
+use std::fs;
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::fs::Permissions;
+use std::io;
+use std::io::ErrorKind;
 use std::path::Path;
+use std::path::PathBuf;
+use tokio::fs::try_exists;
+use tokio::task;
 
 /// Whether `write_secret_file` may overwrite an existing file at `path`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,17 +35,17 @@ pub(crate) enum Overwrite {
 /// out of scope for this client; the atomic-rename + no-overwrite checks
 /// still apply).
 pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwrite) -> Result<()> {
-    crate::path_guard::check_blocking(path)?;
+    path_guard::check_blocking(path)?;
     if overwrite == Overwrite::Forbid {
-        match std::fs::symlink_metadata(path) {
+        match fs::symlink_metadata(path) {
             Ok(_) => bail!(
                 "refusing to overwrite existing file {} (pass --force to override)",
                 path.display()
             ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e).with_context(|| format!("failed to stat {}", path.display())),
         }
-    } else if let Ok(meta) = std::fs::symlink_metadata(path)
+    } else if let Ok(meta) = fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
     {
         bail!(
@@ -52,8 +63,8 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
     // the rare `AlreadyExists` collision rather than clobbering.
     let tmp_path = write_unique_temp_file(parent, &file_name, contents)?;
 
-    if let Err(e) = std::fs::rename(&tmp_path, path) {
-        if let Err(rm_err) = std::fs::remove_file(&tmp_path) {
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        if let Err(rm_err) = fs::remove_file(&tmp_path) {
             tracing::warn!(
                 "failed to remove leftover temp file {} after failed rename: {}",
                 tmp_path.display(),
@@ -71,13 +82,13 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
 
 /// Create the parent directory of `path` if it is missing, and return it with
 /// the file name.
-fn ensure_parent_dir(path: &Path) -> Result<(&Path, alloc::borrow::Cow<'_, str>)> {
+fn ensure_parent_dir(path: &Path) -> Result<(&Path, Cow<'_, str>)> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     if !parent.exists() {
-        std::fs::create_dir_all(parent)
+        fs::create_dir_all(parent)
             .with_context(|| format!("failed to create parent directory {}", parent.display()))?;
     }
     let file_name = path
@@ -92,15 +103,15 @@ fn ensure_parent_dir(path: &Path) -> Result<(&Path, alloc::borrow::Cow<'_, str>)
 fn check_can_create(path: &Path) -> Result<()> {
     let (parent, file_name) = ensure_parent_dir(path)?;
     let tmp_path = write_unique_temp_file(parent, &file_name, b"")?;
-    std::fs::remove_file(&tmp_path)
+    fs::remove_file(&tmp_path)
         .with_context(|| format!("failed to remove temp file {}", tmp_path.display()))
 }
 
 /// Check that [`write_secret_file`] with [`Overwrite::Allow`] could write
 /// `path`, without changing it.
 pub(crate) fn check_secret_target(path: &Path) -> Result<()> {
-    crate::path_guard::check_blocking(path)?;
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
+    path_guard::check_blocking(path)?;
+    if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
             bail!(
                 "refusing to overwrite symlink {} (remove it manually)",
@@ -114,12 +125,12 @@ pub(crate) fn check_secret_target(path: &Path) -> Result<()> {
     check_can_create(path)
 }
 
-/// Check that `std::fs::write` could write `path`, without changing it.
+/// Check that `fs::write` could write `path`, without changing it.
 pub(crate) fn check_plain_target(path: &Path) -> Result<()> {
-    crate::path_guard::check_blocking(path)?;
-    match std::fs::metadata(path) {
+    path_guard::check_blocking(path)?;
+    match fs::metadata(path) {
         Ok(meta) if meta.is_dir() => bail!("{} is a directory", path.display()),
-        Ok(meta) if meta.is_file() => std::fs::OpenOptions::new()
+        Ok(meta) if meta.is_file() => OpenOptions::new()
             .write(true)
             .open(path)
             .map(drop)
@@ -136,18 +147,14 @@ const TEMP_NAME_RETRIES: u32 = 8;
 /// and return its path. Each attempt uses `O_EXCL`/`create_new`; an
 /// `AlreadyExists` collision (random-name clash or attacker-planted path) is
 /// retried with a fresh suffix up to [`TEMP_NAME_RETRIES`] times.
-fn write_unique_temp_file(
-    parent: &Path,
-    file_name: &str,
-    contents: &[u8],
-) -> Result<std::path::PathBuf> {
-    let mut last_err: Option<std::io::Error> = None;
+fn write_unique_temp_file(parent: &Path, file_name: &str, contents: &[u8]) -> Result<PathBuf> {
+    let mut last_err: Option<io::Error> = None;
     for _ in 0..TEMP_NAME_RETRIES {
         let tmp_name = format!(".{file_name}.acme-tmp.{}", random_suffix());
         let tmp_path = parent.join(tmp_name);
         match write_temp_file(&tmp_path, contents) {
             Ok(()) => return Ok(tmp_path),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 last_err = Some(e);
             }
             Err(e) => {
@@ -183,8 +190,7 @@ fn random_suffix() -> String {
 }
 
 #[cfg(unix)]
-fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::fs::OpenOptions;
+fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
 
@@ -200,9 +206,8 @@ fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::fs::OpenOptions;
-    use std::io::Write;
+fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -246,14 +251,14 @@ pub(crate) fn warn_if_world_readable(path: &Path, kind: &str) {
 pub(crate) async fn warn_if_world_readable_async(path: &Path, kind: &str) {
     let path = path.to_path_buf();
     let kind = kind.to_owned();
-    let _unused = tokio::task::spawn_blocking(move || warn_if_world_readable(&path, &kind)).await;
+    let _unused = task::spawn_blocking(move || warn_if_world_readable(&path, &kind)).await;
 }
 
 /// Async `Path::exists()`, keeping the blocking `stat(2)` off a runtime worker.
 /// Mirrors std semantics, including reporting I/O errors as `false`.
 // cancel-safe: pure metadata probe; dropping the future has no side effect.
 pub(crate) async fn path_exists(path: &Path) -> bool {
-    tokio::fs::try_exists(path).await.unwrap_or(false)
+    try_exists(path).await.unwrap_or(false)
 }
 
 /// Group/world-accessible `0o777` bits of `path`, or `None`. Uses
@@ -262,19 +267,19 @@ pub(crate) async fn path_exists(path: &Path) -> bool {
 #[cfg(unix)]
 fn permissive_mode(path: &Path) -> Option<u32> {
     use std::os::unix::fs::MetadataExt as _;
-    let meta = std::fs::symlink_metadata(path).ok()?;
+    let meta = fs::symlink_metadata(path).ok()?;
     let mode = meta.mode() & 0o777;
     (mode & 0o077 != 0).then_some(mode)
 }
 
 #[cfg(unix)]
-fn fsync_dir(dir: &Path) -> std::io::Result<()> {
-    let d = std::fs::File::open(dir)?;
+fn fsync_dir(dir: &Path) -> io::Result<()> {
+    let d = fs::File::open(dir)?;
     d.sync_all()
 }
 
 #[cfg(not(unix))]
-fn fsync_dir(_dir: &Path) -> std::io::Result<()> {
+fn fsync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
@@ -291,7 +296,7 @@ pub(crate) fn ensure_secret_perms(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        fs::set_permissions(path, Permissions::from_mode(0o600))
             .with_context(|| format!("failed to chmod 0600 on {}", path.display()))?;
     }
     #[cfg(not(unix))]
@@ -305,12 +310,16 @@ pub(crate) fn ensure_secret_perms(path: &Path) -> Result<()> {
 #[allow(clippy::panic)]
 mod tests {
     use super::*;
+    use core::result;
+    use std::env;
+    use std::fs::File;
     use std::io::Read as _;
+    use std::process;
 
-    fn tmpdir(tag: &str) -> Result<std::path::PathBuf> {
-        let p = std::env::temp_dir().join(format!("acme-fs-secure-{}-{tag}", std::process::id()));
-        let _unused = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p)?;
+    fn tmpdir(tag: &str) -> Result<PathBuf> {
+        let p = env::temp_dir().join(format!("acme-fs-secure-{}-{tag}", process::id()));
+        let _unused = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p)?;
         Ok(p)
     }
 
@@ -320,12 +329,12 @@ mod tests {
         let path = dir.join("k.pem");
         write_secret_file(&path, b"hello", Overwrite::Forbid)?;
         let mut s = String::new();
-        std::fs::File::open(&path)?.read_to_string(&mut s)?;
+        File::open(&path)?.read_to_string(&mut s)?;
         assert_eq!(s, "hello");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
+            let mode = fs::metadata(&path)?.permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
         Ok(())
@@ -365,7 +374,7 @@ mod tests {
         write_secret_file(&path, b"first", Overwrite::Forbid)?;
         write_secret_file(&path, b"second", Overwrite::Allow)?;
         let mut s = String::new();
-        std::fs::File::open(&path)?.read_to_string(&mut s)?;
+        File::open(&path)?.read_to_string(&mut s)?;
         assert_eq!(s, "second");
         Ok(())
     }
@@ -373,11 +382,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn force_refuses_symlink() -> Result<()> {
+        use std::os::unix::fs::symlink;
         let dir = tmpdir("force_refuses_symlink")?;
         let target = dir.join("real");
-        std::fs::write(&target, b"x")?;
+        fs::write(&target, b"x")?;
         let link = dir.join("k.pem");
-        std::os::unix::fs::symlink(&target, &link)?;
+        symlink(&target, &link)?;
         let Err(err) = write_secret_file(&link, b"second", Overwrite::Allow) else {
             panic!("expected refusal on symlink");
         };
@@ -389,14 +399,15 @@ mod tests {
     #[test]
     fn l4_symlink_metadata_used() -> Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::symlink;
         let dir = tmpdir("l4_symlink_metadata")?;
         let target = dir.join("secret");
-        std::fs::write(&target, b"x")?;
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+        fs::write(&target, b"x")?;
+        fs::set_permissions(&target, Permissions::from_mode(0o600))?;
         assert_eq!(permissive_mode(&target), None);
 
         let link = dir.join("link");
-        std::os::unix::fs::symlink(&target, &link)?;
+        symlink(&target, &link)?;
         assert!(
             permissive_mode(&link).is_some(),
             "symlink must be flagged via symlink_metadata (metadata would follow to the 0600 target)"
@@ -421,8 +432,8 @@ mod tests {
         let dir = tmpdir("m4_no_leftover")?;
         let path = dir.join("k.pem");
         write_secret_file(&path, b"secret", Overwrite::Forbid)?;
-        let leftover: Vec<_> = std::fs::read_dir(&dir)?
-            .filter_map(core::result::Result::ok)
+        let leftover: Vec<_> = fs::read_dir(&dir)?
+            .filter_map(result::Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.contains("acme-tmp"))
             .collect();
@@ -439,15 +450,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tmpdir("w17_ensure_perms")?;
         let path = dir.join("reused.key");
-        std::fs::write(&path, b"PEM")?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
-        assert_eq!(
-            std::fs::metadata(&path)?.permissions().mode() & 0o777,
-            0o644
-        );
+        fs::write(&path, b"PEM")?;
+        fs::set_permissions(&path, Permissions::from_mode(0o644))?;
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o644);
         ensure_secret_perms(&path)?;
         assert_eq!(
-            std::fs::metadata(&path)?.permissions().mode() & 0o777,
+            fs::metadata(&path)?.permissions().mode() & 0o777,
             0o600,
             "ensure_secret_perms must chmod to 0600"
         );

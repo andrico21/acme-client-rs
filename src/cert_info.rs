@@ -1,9 +1,15 @@
+use alloc::collections::BTreeSet;
 use anyhow::{Context as _, Result};
+use core::net::IpAddr;
+use core::net::Ipv4Addr;
+use core::net::Ipv6Addr;
+use std::path::Path;
+use tokio::fs;
 
 /// Parse a PEM certificate and return the number of days until expiry.
 // cancel-safe: reads cert from disk + parses. Pure read.
-pub(crate) async fn cert_days_remaining(path: &std::path::Path) -> Result<i64> {
-    let pem_data = tokio::fs::read_to_string(path)
+pub(crate) async fn cert_days_remaining(path: &Path) -> Result<i64> {
+    let pem_data = fs::read_to_string(path)
         .await
         .with_context(|| format!("failed to read {}", path.display()))?;
     // Parse the first PEM block (the end-entity cert) to extract notAfter
@@ -20,21 +26,19 @@ pub(crate) async fn cert_days_remaining(path: &std::path::Path) -> Result<i64> {
 ///
 /// DNS names are lowercased; IP addresses are canonicalized via `std::net::IpAddr`.
 // cancel-safe: reads cert from disk + parses SAN list. Pure read.
-pub(crate) async fn cert_san_identifiers(
-    path: &std::path::Path,
-) -> Result<alloc::collections::BTreeSet<String>> {
+pub(crate) async fn cert_san_identifiers(path: &Path) -> Result<BTreeSet<String>> {
     use x509_parser::prelude::{
         FromDer as _, GeneralName, ParsedExtension, X509Certificate, oid_registry,
     };
 
-    let pem_data = tokio::fs::read_to_string(path)
+    let pem_data = fs::read_to_string(path)
         .await
         .with_context(|| format!("failed to read {}", path.display()))?;
     let parsed = ::pem::parse(&pem_data).context("failed to parse certificate PEM")?;
     let (_, cert) = X509Certificate::from_der(parsed.contents())
         .map_err(|e| anyhow::anyhow!("failed to parse X.509 certificate: {e}"))?;
 
-    let mut ids = alloc::collections::BTreeSet::new();
+    let mut ids = BTreeSet::new();
 
     let Some(san_ext) = cert
         .extensions()
@@ -75,11 +79,11 @@ pub(crate) async fn cert_san_identifiers(
 ///
 /// Per RFC 5280 §4.2.1.6, SAN iPAddress is exactly 4 octets (IPv4) or 16 octets
 /// (IPv6). Anything else is malformed and ignored.
-fn decode_san_ip(bytes: &[u8]) -> Option<core::net::IpAddr> {
+fn decode_san_ip(bytes: &[u8]) -> Option<IpAddr> {
     if let Ok(octets) = <[u8; 4]>::try_from(bytes) {
-        Some(core::net::IpAddr::V4(core::net::Ipv4Addr::from(octets)))
+        Some(IpAddr::V4(Ipv4Addr::from(octets)))
     } else if let Ok(octets) = <[u8; 16]>::try_from(bytes) {
-        Some(core::net::IpAddr::V6(core::net::Ipv6Addr::from(octets)))
+        Some(IpAddr::V6(Ipv6Addr::from(octets)))
     } else {
         None
     }
@@ -91,7 +95,7 @@ pub(crate) fn normalize_identifier(value: &str) -> String {
     // not used: an unbalanced bracket is not an IP, falls through to the DNS
     // branch, and compares unequal — a malformed SAN must not abort a renewal.
     let candidate = value.strip_circumfix("[", "]").unwrap_or(value);
-    if let Ok(ip) = candidate.parse::<core::net::IpAddr>() {
+    if let Ok(ip) = candidate.parse::<IpAddr>() {
         ip.to_string()
     } else {
         value.to_lowercase()
@@ -103,6 +107,8 @@ mod tests {
     use super::decode_san_ip;
     use anyhow::Context as _;
     use core::net::IpAddr;
+    use std::fs;
+    use std::path::Path;
 
     #[test]
     fn decode_san_ip_v4() -> anyhow::Result<()> {
@@ -152,7 +158,7 @@ mod tests {
     }
 
     fn write_cert(
-        path: &std::path::Path,
+        path: &Path,
         dns: &[&str],
         ips: &[IpAddr],
         not_after: time::OffsetDateTime,
@@ -166,7 +172,7 @@ mod tests {
             params.subject_alt_names.push(SanType::IpAddress(*ip));
         }
         params.not_after = not_after;
-        std::fs::write(path, params.self_signed(&key)?.pem())?;
+        fs::write(path, params.self_signed(&key)?.pem())?;
         Ok(())
     }
 

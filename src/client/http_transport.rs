@@ -3,7 +3,22 @@
 
 use alloc::sync::Arc;
 use anyhow::{Context as _, Result, bail};
+use core::error;
 use core::net::SocketAddr;
+use core::time::Duration;
+use reqwest::dns::Addrs;
+use reqwest::dns::Name;
+use reqwest::dns::Resolve;
+use reqwest::dns::Resolving;
+use reqwest::header::HeaderMap;
+use reqwest::redirect::Policy;
+use reqwest::tls::Version;
+#[cfg(feature = "tls-aws-lc")]
+use rustls::crypto::aws_lc_rs;
+#[cfg(not(feature = "tls-aws-lc"))]
+use rustls::crypto::ring;
+use serde::de::DeserializeOwned;
+use tokio::net;
 
 use crate::sanitize::untrusted_block;
 use crate::types::AcmeError;
@@ -26,12 +41,12 @@ impl SsrfSafeResolver {
     }
 }
 
-impl reqwest::dns::Resolve for SsrfSafeResolver {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+impl Resolve for SsrfSafeResolver {
+    fn resolve(&self, name: Name) -> Resolving {
         let allow_private = self.network.allows_private();
         Box::pin(async move {
             let host = name.as_str().to_owned();
-            let resolved = tokio::net::lookup_host((host.as_str(), 0)).await?;
+            let resolved = net::lookup_host((host.as_str(), 0)).await?;
             let filtered: Vec<SocketAddr> = if allow_private {
                 resolved.collect()
             } else {
@@ -40,14 +55,14 @@ impl reqwest::dns::Resolve for SsrfSafeResolver {
                     .collect()
             };
             if filtered.is_empty() {
-                let err: Box<dyn core::error::Error + Send + Sync> = format!(
+                let err: Box<dyn error::Error + Send + Sync> = format!(
                     "host {host:?} resolved only to private/loopback/special-purpose addresses; \
                      pass --allow-private-network to override"
                 )
                 .into();
                 return Err(err);
             }
-            let iter: reqwest::dns::Addrs = Box::new(filtered.into_iter());
+            let iter: Addrs = Box::new(filtered.into_iter());
             Ok(iter)
         })
     }
@@ -60,10 +75,10 @@ compile_error!("enable one TLS provider feature: `tls-aws-lc` (default) or `tls-
 /// panics when a client is built.
 fn install_tls_provider() {
     #[cfg(feature = "tls-aws-lc")]
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let provider = aws_lc_rs::default_provider();
     #[cfg(all(feature = "tls-ring", not(feature = "tls-aws-lc")))]
     #[expect(deprecated, reason = "ring is the only provider that builds for MIPS")]
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = ring::default_provider();
     // An error means that a provider is already installed.
     let _unused = provider.install_default();
 }
@@ -85,12 +100,12 @@ pub(crate) fn build_http_client(
     install_tls_provider();
     reqwest::Client::builder()
         .user_agent(USER_AGENT_VALUE)
-        .connect_timeout(core::time::Duration::from_secs(connect_timeout_secs))
-        .timeout(core::time::Duration::from_mins(2))
-        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(connect_timeout_secs))
+        .timeout(Duration::from_mins(2))
+        .redirect(Policy::none())
         // README security posture promises a TLS 1.2 minimum; make the floor
         // explicit instead of relying on the backend default.
-        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .min_tls_version(Version::TLS_1_2)
         .danger_accept_invalid_certs(tls.accepts_invalid_certs())
         .dns_resolver(SsrfSafeResolver::new(network))
         .build()
@@ -100,14 +115,14 @@ pub(crate) fn build_http_client(
 /// Parsed ACME response (status + headers + body bytes).
 pub(crate) struct AcmeResponse {
     pub(crate) status: reqwest::StatusCode,
-    pub(crate) headers: reqwest::header::HeaderMap,
+    pub(crate) headers: HeaderMap,
     pub(crate) body: Vec<u8>,
 }
 
 impl AcmeResponse {
     pub(crate) fn json<T>(&self) -> Result<T>
     where
-        T: serde::de::DeserializeOwned,
+        T: DeserializeOwned,
     {
         serde_json::from_slice(&self.body).with_context(|| {
             format!(
@@ -164,12 +179,13 @@ impl AcmeResponse {
 mod tests {
     #![allow(clippy::expect_used)]
     use super::*;
+    use reqwest::header::HeaderValue;
 
     fn response_with_location(loc: &str) -> AcmeResponse {
-        let mut headers = reqwest::header::HeaderMap::new();
+        let mut headers = HeaderMap::new();
         headers.insert(
             "location",
-            reqwest::header::HeaderValue::from_str(loc).expect("valid header"),
+            HeaderValue::from_str(loc).expect("valid header"),
         );
         AcmeResponse {
             status: reqwest::StatusCode::CREATED,

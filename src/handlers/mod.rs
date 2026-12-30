@@ -9,13 +9,19 @@
 //!   - [`challenge`] challenge-helper subcommands (serve, show, pre-authorize)
 //!   - [`config`]    config-file generation and inspection
 //!   - [`order`]     order placement, authorization, and finalization
-//!   - [`run_flow`]  the full end-to-end issuance/renewal flow
+//!   - [`run_flow`]      the full end-to-end issuance/renewal flow
 //!
 //! Helpers used by more than one submodule (DNS TXT propagation check, EAB
 //! parsing, hook invocation, the DNS-01 cleanup hook entry-point, wildcard
 //! compatibility check, and the RFC 8555 §7.5.1 challenge-terminality check)
 //! live in this file and are re-exported to siblings via `pub(super)`.
 
+use crate::output;
+use crate::sanitize;
+use crate::types::DnsName;
+use std::collections::HashMap;
+use std::io;
+use tokio::task;
 pub(crate) mod account;
 pub(crate) mod cert;
 pub(crate) mod challenge;
@@ -65,12 +71,10 @@ pub(super) fn emit_result(
 }
 
 /// Scrubbed, comma-joined list of the profile names a CA advertises.
-pub(super) fn advertised_profile_names(
-    available: &std::collections::HashMap<String, String>,
-) -> String {
+pub(super) fn advertised_profile_names(available: &HashMap<String, String>) -> String {
     available
         .keys()
-        .map(|name| crate::sanitize::untrusted_inline(name))
+        .map(|name| sanitize::untrusted_inline(name))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -82,7 +86,7 @@ pub(super) fn advertised_profile_names(
 // cancel-safe: single DNS lookup; pure read.
 pub(super) async fn dns_txt_check(
     checker: &DnsChecker,
-    name: &crate::types::DnsName,
+    name: &DnsName,
     expected: &str,
 ) -> Result<bool> {
     checker.txt_matches(name, expected).await
@@ -175,21 +179,18 @@ pub(super) fn is_challenge_failed(ch: &Challenge) -> bool {
 // spawn_blocking task, which stays parked until the process exits.
 pub(super) async fn wait_for_enter() -> Result<()> {
     anyhow::ensure!(
-        !crate::output::stdout_dead(),
+        !output::stdout_dead(),
         "stdout closed, so the interactive prompt could not be shown; \
          interactive challenge modes need a terminal \u{2014} use --dns-hook or --dns-wait"
     );
-    let _unused =
-        tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new())).await;
+    let _unused = task::spawn_blocking(|| io::stdin().read_line(&mut String::new())).await;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{
-        AcmeError, AcmeErrorType, Challenge, ChallengeStatus, ChallengeToken, ChallengeType,
-    };
+    use crate::types::{AcmeError, AcmeErrorType, ChallengeToken};
 
     fn make_challenge(status: ChallengeStatus, error: Option<AcmeError>) -> Result<Challenge> {
         Ok(Challenge {
@@ -257,7 +258,7 @@ mod tests {
 
     #[test]
     fn e1_advertised_profile_names_are_scrubbed() {
-        let mut available = std::collections::HashMap::new();
+        let mut available = HashMap::new();
         available.insert(
             "\u{1b}[2Jtlsserver\rSPOOFED\u{7}".to_owned(),
             "desc".to_owned(),

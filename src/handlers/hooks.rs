@@ -15,6 +15,10 @@
 //! for when to pick which.
 
 use std::path::Path;
+use std::process;
+use std::process::ExitStatus;
+use tokio::process::Command;
+use tokio::time::timeout;
 
 use anyhow::{Context as _, Result, bail};
 
@@ -40,7 +44,7 @@ const ACME_SECRET_ENV_VARS: &[&str] = &[
 // W7: kill_on_drop ensures HOOK_TIMEOUT expiry or future cancellation reaps
 // the child process; without it tokio drops the handle but leaves the OS
 // process running until it self-exits or is reaped by init.
-fn scrub_async(cmd: &mut tokio::process::Command) {
+fn scrub_async(cmd: &mut Command) {
     for var in ACME_SECRET_ENV_VARS {
         cmd.env_remove(var);
     }
@@ -48,7 +52,7 @@ fn scrub_async(cmd: &mut tokio::process::Command) {
 }
 
 /// Strip ACME secret env vars from `cmd` in place.
-fn scrub_secret_env(cmd: &mut std::process::Command) {
+fn scrub_secret_env(cmd: &mut process::Command) {
     for var in ACME_SECRET_ENV_VARS {
         cmd.env_remove(var);
     }
@@ -97,9 +101,9 @@ fn revalidate_hook(script: &Path, unsafe_hooks: bool) -> Result<()> {
 /// Build a validated, scrubbed `tokio::process::Command` for an async hook
 /// spawn. Fails before any process is created if `script` does not pass
 /// [`revalidate_hook`].
-fn new_async_hook_command(script: &Path, unsafe_hooks: bool) -> Result<tokio::process::Command> {
+fn new_async_hook_command(script: &Path, unsafe_hooks: bool) -> Result<Command> {
     revalidate_hook(script, unsafe_hooks)?;
-    let mut cmd = tokio::process::Command::new(script);
+    let mut cmd = Command::new(script);
     scrub_async(&mut cmd);
     Ok(cmd)
 }
@@ -109,12 +113,9 @@ fn new_async_hook_command(script: &Path, unsafe_hooks: bool) -> Result<tokio::pr
 /// which cannot use `tokio::process` because it runs outside the tokio
 /// runtime after Ctrl-C. Fails before any process is created if `script`
 /// does not pass [`revalidate_hook`].
-pub(crate) fn new_sync_hook_command(
-    script: &Path,
-    unsafe_hooks: bool,
-) -> Result<std::process::Command> {
+pub(crate) fn new_sync_hook_command(script: &Path, unsafe_hooks: bool) -> Result<process::Command> {
     revalidate_hook(script, unsafe_hooks)?;
-    let mut cmd = std::process::Command::new(script);
+    let mut cmd = process::Command::new(script);
     scrub_secret_env(&mut cmd);
     Ok(cmd)
 }
@@ -126,12 +127,12 @@ async fn run_with_timeout(
     env_vars: &[(&str, &str)],
     label: &str,
     unsafe_hooks: bool,
-) -> Result<std::process::ExitStatus> {
+) -> Result<ExitStatus> {
     let mut cmd = new_async_hook_command(script, unsafe_hooks)?;
     for &(key, val) in env_vars {
         cmd.env(key, val);
     }
-    tokio::time::timeout(HOOK_TIMEOUT, cmd.status())
+    timeout(HOOK_TIMEOUT, cmd.status())
         .await
         .with_context(|| {
             format!(
@@ -215,7 +216,7 @@ pub(crate) async fn run_dns_hook_cleanup_logged(
         .env("ACME_TXT_NAME", txt_name.as_str())
         .env("ACME_TXT_VALUE", txt_value)
         .env("ACME_ACTION", "cleanup");
-    match tokio::time::timeout(HOOK_TIMEOUT, cmd.status()).await {
+    match timeout(HOOK_TIMEOUT, cmd.status()).await {
         Ok(Ok(s)) if !s.success() => tracing::warn!("DNS hook (cleanup) exited with {s}"),
         Ok(Err(e)) => tracing::warn!("DNS hook (cleanup) failed: {e}"),
         Err(_) => tracing::warn!(
@@ -244,7 +245,7 @@ pub(crate) async fn run_dns_hook_cleanup_silent(
         .env("ACME_TXT_NAME", txt_name.as_str())
         .env("ACME_TXT_VALUE", txt_value)
         .env("ACME_ACTION", "cleanup");
-    let _unused = tokio::time::timeout(HOOK_TIMEOUT, cmd.status()).await;
+    let _unused = timeout(HOOK_TIMEOUT, cmd.status()).await;
 }
 
 #[cfg(test)]
@@ -252,25 +253,29 @@ mod tests {
     #![allow(clippy::expect_used, clippy::panic)]
 
     use super::*;
+    #[cfg(unix)]
+    use core::time::Duration;
+    #[cfg(unix)]
+    use std::fs::{self, Permissions};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
 
     #[cfg(unix)]
     #[tokio::test]
     async fn scrub_async_removes_secret_env_set_on_command() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let tmp = tempfile::tempdir()?;
         let log = tmp.path().join("env.log");
         let script = tmp.path().join("scrub.sh");
-        std::fs::write(
+        fs::write(
             &script,
             format!(
                 "#!/bin/sh\nprintf 'kid=%s pw=%s hmac=%s safe=%s\\n' \"${{ACME_EAB_KID-}}\" \"${{ACME_ACCOUNT_KEY_PASSWORD-}}\" \"${{ACME_EAB_HMAC_KEY-}}\" \"${{ACME_DOMAIN-}}\" > {}\n",
                 log.display()
             ),
         )?;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        fs::set_permissions(&script, Permissions::from_mode(0o755))?;
 
-        let mut cmd = tokio::process::Command::new(&script);
+        let mut cmd = Command::new(&script);
         cmd.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("ACME_EAB_KID", "leaked-kid")
@@ -282,7 +287,7 @@ mod tests {
         let status = cmd.status().await?;
         assert!(status.success());
 
-        let observed = std::fs::read_to_string(&log)?;
+        let observed = fs::read_to_string(&log)?;
         assert_eq!(observed.trim(), "kid= pw= hmac= safe=example.com");
         Ok(())
     }
@@ -290,19 +295,17 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn run_hook_times_out_on_hung_script() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let tmp = tempfile::tempdir()?;
         let script = tmp.path().join("hang.sh");
-        std::fs::write(&script, "#!/bin/sh\nexec sleep 600\n")?;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        fs::write(&script, "#!/bin/sh\nexec sleep 600\n")?;
+        fs::set_permissions(&script, Permissions::from_mode(0o755))?;
 
-        let mut cmd = tokio::process::Command::new(&script);
+        let mut cmd = Command::new(&script);
         cmd.kill_on_drop(true);
         scrub_async(&mut cmd);
 
         let mut child = cmd.spawn()?;
-        let res = tokio::time::timeout(core::time::Duration::from_millis(150), child.wait()).await;
+        let res = timeout(Duration::from_millis(150), child.wait()).await;
         assert!(res.is_err(), "hung script should not finish within 150ms");
 
         child.kill().await?;
@@ -316,13 +319,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn w8_revalidation_rejects_post_preflight_chmod_in_default_mode() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let tmp = tempfile::tempdir()?;
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755))?;
+        fs::set_permissions(tmp.path(), Permissions::from_mode(0o755))?;
         let hook = tmp.path().join("hook.sh");
-        std::fs::write(&hook, "#!/bin/sh\nexit 0\n")?;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+        fs::write(&hook, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(&hook, Permissions::from_mode(0o755))?;
 
         match check_hook_path(&hook)? {
             HookCheck::Ok => {}
@@ -331,7 +332,7 @@ mod tests {
             }
         }
 
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o777))?;
+        fs::set_permissions(&hook, Permissions::from_mode(0o777))?;
 
         let Err(err) = run_hook(&hook, &[], false).await else {
             panic!("expected hook spawn to be refused in default mode");
@@ -349,19 +350,17 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn w8_revalidation_warns_and_proceeds_in_unsafe_mode() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let tmp = tempfile::tempdir()?;
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755))?;
+        fs::set_permissions(tmp.path(), Permissions::from_mode(0o755))?;
         let log = tmp.path().join("ran.log");
         let hook = tmp.path().join("hook.sh");
-        std::fs::write(
+        fs::write(
             &hook,
             format!("#!/bin/sh\necho ran > {}\nexit 0\n", log.display()),
         )?;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+        fs::set_permissions(&hook, Permissions::from_mode(0o755))?;
 
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o777))?;
+        fs::set_permissions(&hook, Permissions::from_mode(0o777))?;
 
         run_hook(&hook, &[], true).await?;
         assert!(log.exists(), "hook must execute under --unsafe-hooks");

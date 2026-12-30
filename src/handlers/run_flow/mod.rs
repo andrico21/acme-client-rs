@@ -9,6 +9,14 @@
 //! check → account → optional preauth → order → authorize → finalize.
 //! Each phase lives in a sibling module and borrows the shared `RunContext`.
 
+use crate::cleanup::CleanupRegistry;
+use crate::defaults::polling;
+use crate::dns_check::Dnssec;
+use crate::fs_secure;
+use alloc::sync::Arc;
+use core::num::NonZeroUsize;
+use core::time::Duration;
+use std::path::Path;
 mod account_step;
 mod authorize;
 mod finalize;
@@ -38,19 +46,19 @@ pub(super) struct RunContext<'a> {
     pub cli: &'a Cli,
     pub challenge_type: ChallengeType,
     pub http_port: u16,
-    pub challenge_dir: Option<&'a std::path::Path>,
-    pub dns_hook: Option<&'a std::path::Path>,
+    pub challenge_dir: Option<&'a Path>,
+    pub dns_hook: Option<&'a Path>,
     pub dns_wait: Option<u64>,
-    pub dns_propagation_concurrency: core::num::NonZeroUsize,
+    pub dns_propagation_concurrency: NonZeroUsize,
     pub challenge_timeout: u64,
-    pub cert_output: &'a std::path::Path,
-    pub key_output: &'a std::path::Path,
-    pub reuse_key: Option<&'a std::path::Path>,
+    pub cert_output: &'a Path,
+    pub key_output: &'a Path,
+    pub reuse_key: Option<&'a Path>,
     pub days: Option<u32>,
     pub key_password: Option<secrecy::SecretString>,
-    pub key_password_file: Option<&'a std::path::Path>,
-    pub on_challenge_ready: Option<&'a std::path::Path>,
-    pub on_cert_issued: Option<&'a std::path::Path>,
+    pub key_password_file: Option<&'a Path>,
+    pub on_challenge_ready: Option<&'a Path>,
+    pub on_cert_issued: Option<&'a Path>,
     pub eab_kid: Option<&'a str>,
     pub eab_hmac_key: Option<secrecy::SecretString>,
     pub pre_authorize: bool,
@@ -66,10 +74,10 @@ pub(super) struct RunContext<'a> {
     /// certificate and may overwrite its key. Set in `cmd_run`.
     pub replacing_existing: bool,
     pub contact: Option<&'a str>,
-    pub cleanup_registry: &'a crate::cleanup::CleanupRegistry,
+    pub cleanup_registry: &'a CleanupRegistry,
 
     pub domains: Vec<String>,
-    pub dns_checker_cell: OnceCell<alloc::sync::Arc<DnsChecker>>,
+    pub dns_checker_cell: OnceCell<Arc<DnsChecker>>,
     pub json: bool,
     pub silent: bool,
 
@@ -89,7 +97,7 @@ impl<'a> RunContext<'a> {
         cli: &'a Cli,
         args: &'a RunArgs,
         challenge_type: ChallengeType,
-        cleanup_registry: &'a crate::cleanup::CleanupRegistry,
+        cleanup_registry: &'a CleanupRegistry,
     ) -> Result<Self> {
         let domains: Vec<String> = args
             .domains
@@ -147,16 +155,16 @@ impl<'a> RunContext<'a> {
     /// `resolv.conf` they would not have read.
     // cancel-safe: init closure is synchronous resolver construction (no I/O
     // awaits); once initialized, returns the cached Arc immediately.
-    pub(super) async fn dns_checker(&self) -> Result<&alloc::sync::Arc<DnsChecker>> {
+    pub(super) async fn dns_checker(&self) -> Result<&Arc<DnsChecker>> {
         self.dns_checker_cell
             .get_or_try_init(async || {
-                Ok(alloc::sync::Arc::new(
+                Ok(Arc::new(
                     DnsChecker::new(
                         self.cli.dns_check_mode,
                         if self.cli.dns_check_dnssec {
-                            crate::dns_check::Dnssec::On
+                            Dnssec::On
                         } else {
-                            crate::dns_check::Dnssec::Off
+                            Dnssec::Off
                         },
                     )
                     .context("failed to initialize DNS resolver for dns-01 propagation checks")?,
@@ -174,13 +182,10 @@ impl<'a> RunContext<'a> {
 /// budget, so honoring the header can never overshoot `--challenge-timeout`.
 /// Unlike order polling there is no outer `timeout` wrapper here to catch an
 /// overshoot, which is why the remaining-budget term is load-bearing.
-fn next_poll_delay(
-    retry_after: Option<core::time::Duration>,
-    remaining: core::time::Duration,
-) -> core::time::Duration {
+fn next_poll_delay(retry_after: Option<Duration>, remaining: Duration) -> Duration {
     retry_after
-        .unwrap_or(crate::defaults::polling::ACME_RESOURCE_POLL)
-        .min(crate::defaults::polling::ACME_RESOURCE_POLL_MAX)
+        .unwrap_or(polling::ACME_RESOURCE_POLL)
+        .min(polling::ACME_RESOURCE_POLL_MAX)
         .min(remaining)
 }
 
@@ -195,7 +200,7 @@ fn next_poll_delay(
 pub(crate) async fn cmd_run(
     cli: &Cli,
     args: &RunArgs,
-    cleanup_registry: &crate::cleanup::CleanupRegistry,
+    cleanup_registry: &CleanupRegistry,
 ) -> Result<()> {
     let challenge_type = ChallengeType::parse_strict(&args.challenge_type)?;
     // Wildcard / challenge-type compatibility runs BEFORE preflight so that
@@ -205,7 +210,7 @@ pub(crate) async fn cmd_run(
     preflight::run(cli, args).await?;
 
     let mut ctx = RunContext::build(cli, args, challenge_type, cleanup_registry)?;
-    ctx.replacing_existing = crate::fs_secure::path_exists(ctx.cert_output).await;
+    ctx.replacing_existing = fs_secure::path_exists(ctx.cert_output).await;
 
     match renewal::check(&mut ctx).await? {
         renewal::RenewalDecision::Skip => return Ok(()),
