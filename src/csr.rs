@@ -23,6 +23,18 @@ pub(crate) fn generate_csr(
     build_csr_with_keypair(domains, &key_pair)
 }
 
+/// The CSR common name: the first DNS name that fits in 64 bytes.
+///
+/// Boulder rejects a CSR with an IP address in the common name, and RFC 5280
+/// limits it to 64 characters. `None` means an empty subject, which is valid
+/// because every name is also in the SAN extension.
+fn csr_common_name(domains: &[String]) -> Option<&str> {
+    domains
+        .iter()
+        .map(String::as_str)
+        .find(|name| name.len() <= 64 && name.parse::<std::net::IpAddr>().is_err())
+}
+
 /// Build a CSR over `domains` using the supplied `key_pair`.
 ///
 /// Used by both the fresh-keygen path ([`generate_csr`]) and the
@@ -36,14 +48,13 @@ pub(crate) fn build_csr_with_keypair(
 ) -> Result<(Vec<u8>, zeroize::Zeroizing<String>)> {
     use rcgen::{CertificateParams, DistinguishedName, DnType};
 
-    let common_name = domains
-        .first()
-        .context("CSR requires at least one domain")?
-        .clone();
+    anyhow::ensure!(!domains.is_empty(), "CSR requires at least one domain");
     let mut params =
         CertificateParams::new(domains.to_vec()).context("failed to create CSR parameters")?;
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, common_name);
+    if let Some(common_name) = csr_common_name(domains) {
+        dn.push(DnType::CommonName, common_name);
+    }
     params.distinguished_name = dn;
     let key_pem = zeroize::Zeroizing::new(key_pair.serialize_pem());
     let csr = params
@@ -148,6 +159,74 @@ mod tests {
             csr_spki(&csr_fresh),
             "fresh generate_csr must produce a different pubkey from the reused key"
         );
+        Ok(())
+    }
+
+    /// Common names in the CSR subject, and the number of SAN entries.
+    fn csr_names(domains: &[&str]) -> Result<(Vec<String>, usize)> {
+        use x509_parser::prelude::*;
+
+        let domains: Vec<String> = domains.iter().map(|d| (*d).to_owned()).collect();
+        let (der, _) = generate_csr(&domains, CertKeyAlgorithm::EcP384)?;
+        let (_, csr) = X509CertificationRequest::from_der(&der).expect("parse CSR DER");
+        let common_names = csr
+            .certification_request_info
+            .subject
+            .iter_common_name()
+            .map(|cn| cn.as_str().expect("CN is a string").to_owned())
+            .collect();
+        let san_count = csr
+            .requested_extensions()
+            .into_iter()
+            .flatten()
+            .map(|ext| {
+                if let ParsedExtension::SubjectAlternativeName(san) = ext {
+                    san.general_names.len()
+                } else {
+                    0
+                }
+            })
+            .sum();
+        Ok((common_names, san_count))
+    }
+
+    #[test]
+    fn csr_dns_name_stays_the_common_name() -> Result<()> {
+        let (cn, sans) = csr_names(&["example.com", "www.example.com"])?;
+        assert_eq!(cn, ["example.com"]);
+        assert_eq!(sans, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn csr_ip_only_has_empty_subject() -> Result<()> {
+        for ip in ["192.0.2.1", "2001:db8::1"] {
+            let (cn, sans) = csr_names(&[ip])?;
+            assert!(cn.is_empty(), "{ip} must not be a common name: {cn:?}");
+            assert_eq!(sans, 1, "{ip} must stay in the SAN extension");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn csr_ip_then_dns_uses_dns_cn() -> Result<()> {
+        let (cn, sans) = csr_names(&["192.0.2.1", "example.com"])?;
+        assert_eq!(cn, ["example.com"]);
+        assert_eq!(sans, 2);
+        Ok(())
+    }
+
+    /// RFC 5280 limits a common name to 64 characters.
+    #[test]
+    fn csr_long_first_name_skipped() -> Result<()> {
+        let longest = format!("{}.example.com", "a".repeat(52));
+        assert_eq!(longest.len(), 64);
+        assert_eq!(csr_names(&[&longest])?.0, [longest.as_str()]);
+
+        let too_long = format!("{}.example.com", "a".repeat(53));
+        let (cn, sans) = csr_names(&[&too_long])?;
+        assert!(cn.is_empty(), "65 bytes do not fit in a CN: {cn:?}");
+        assert_eq!(sans, 1);
         Ok(())
     }
 
