@@ -44,9 +44,20 @@ pub(super) async fn place(
 
     let (order, order_url) = if let Some(cert_id) = ctx.ari_cert_id.take() {
         info!("Using ARI replaces field (certID: {cert_id})");
-        client
-            .new_order_replacing(ids, cert_id, profile_owned)
-            .await?
+        let placed = client
+            .new_order_replacing(ids.clone(), cert_id, profile_owned.clone())
+            .await?;
+        if let Some(placed) = placed {
+            placed
+        } else {
+            // An earlier run got a replacement but could not save it. Without
+            // this, every --ari run fails until the old certificate expires.
+            tracing::warn!(
+                "Ordering again without the ARI replaces field; \
+                 the CA's ARI rate-limit exemption does not apply"
+            );
+            client.new_order(ids, profile_owned).await?
+        }
     } else {
         client.new_order(ids, profile_owned).await?
     };

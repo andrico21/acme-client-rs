@@ -700,6 +700,9 @@ pub(crate) struct FinalizeRequest {
 #[serde(from = "String", into = "String")]
 pub enum AcmeErrorType {
     AccountDoesNotExist,
+    /// RFC 9773 §5: the certificate named in `replaces` already has a
+    /// replacement.
+    AlreadyReplaced,
     AlreadyRevoked,
     BadCsr,
     BadNonce,
@@ -746,6 +749,7 @@ impl AcmeErrorType {
     fn wire(&self) -> std::borrow::Cow<'_, str> {
         let kind = match self {
             Self::AccountDoesNotExist => "accountDoesNotExist",
+            Self::AlreadyReplaced => "alreadyReplaced",
             Self::AlreadyRevoked => "alreadyRevoked",
             Self::BadCsr => "badCSR",
             Self::BadNonce => "badNonce",
@@ -777,7 +781,7 @@ impl AcmeErrorType {
 
 impl std::fmt::Display for AcmeErrorType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Identity on the 24 known URNs (all printable ASCII); scrubs `Unknown`.
+        // Identity on the known URNs (all printable ASCII); scrubs `Unknown`.
         f.write_str(&untrusted_inline(&self.wire()))
     }
 }
@@ -792,6 +796,7 @@ impl From<String> for AcmeErrorType {
     fn from(s: String) -> Self {
         match s.strip_prefix(ACME_ERROR_URN_PREFIX) {
             Some("accountDoesNotExist") => Self::AccountDoesNotExist,
+            Some("alreadyReplaced") => Self::AlreadyReplaced,
             Some("alreadyRevoked") => Self::AlreadyRevoked,
             Some("badCSR") => Self::BadCsr,
             Some("badNonce") => Self::BadNonce,
@@ -1463,10 +1468,11 @@ mod tests {
     }
 
     #[test]
-    fn acme_error_type_maps_every_rfc8555_urn_in_both_directions() {
+    fn acme_error_type_maps_every_known_urn_in_both_directions() {
         use AcmeErrorType as E;
         let table: &[(&str, E)] = &[
             ("accountDoesNotExist", E::AccountDoesNotExist),
+            ("alreadyReplaced", E::AlreadyReplaced),
             ("alreadyRevoked", E::AlreadyRevoked),
             ("badCSR", E::BadCsr),
             ("badNonce", E::BadNonce),
@@ -1491,7 +1497,7 @@ mod tests {
             ("unsupportedIdentifier", E::UnsupportedIdentifier),
             ("userActionRequired", E::UserActionRequired),
         ];
-        assert_eq!(table.len(), 24, "RFC 8555 §6.7 defines 24 error types");
+        assert_eq!(table.len(), 25, "24 from RFC 8555 §6.7, 1 from RFC 9773");
 
         for (kind, variant) in table {
             let urn = format!("{ACME_ERROR_URN_PREFIX}{kind}");

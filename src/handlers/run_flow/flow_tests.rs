@@ -460,3 +460,42 @@ fn recovery_command_is_complete_and_quoted() -> Result<()> {
     );
     Ok(())
 }
+
+// ── The CA already issued a replacement (RFC 9773 §5) ───────────────────────
+
+#[tokio::test]
+async fn already_replaced_retries_without_replaces() -> Result<()> {
+    let flow = Flow::with_order_errors(&["alreadyReplaced"]).await?;
+    flow.write_old_pair()?;
+    flow.run(&["--ari"]).await?;
+    let orders = flow.orders()?;
+    assert_eq!(orders.len(), 2);
+    let replaces: Vec<bool> = orders
+        .iter()
+        .map(|order| order.get("replaces").is_some())
+        .collect();
+    assert_eq!(replaces, [true, false]);
+    assert_eq!(flow.read("cert.pem")?, flow.issued);
+    Ok(())
+}
+
+#[tokio::test]
+async fn already_replaced_is_retried_only_once() -> Result<()> {
+    let flow = Flow::with_order_errors(&["alreadyReplaced", "alreadyReplaced"]).await?;
+    let old_cert = flow.write_old_pair()?;
+    let err = error_of(flow.run(&["--ari"]).await);
+    assert!(err.contains("alreadyReplaced"), "{err}");
+    assert_eq!(flow.orders()?.len(), 2);
+    assert_eq!(flow.read("cert.pem")?, old_cert);
+    Ok(())
+}
+
+#[tokio::test]
+async fn other_order_errors_are_not_retried() -> Result<()> {
+    let flow = Flow::with_order_errors(&["rateLimited"]).await?;
+    flow.write_old_pair()?;
+    let err = error_of(flow.run(&["--ari"]).await);
+    assert!(err.contains("rateLimited"), "{err}");
+    assert_eq!(flow.orders()?.len(), 1);
+    Ok(())
+}
