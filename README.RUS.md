@@ -1396,7 +1396,7 @@ acme-client-rs --directory https://acme-server/directory account --contact admin
 acme-client-rs --directory https://acme-server/directory run --contact admin@example.com --challenge-type http-01 --eab-kid my-key-id --eab-hmac-key aBase64urlEncodedHmacKey example.com
 ```
 
-> **Примечание:** `--eab-kid` и `--eab-hmac-key` должны указываться вместе. HMAC-ключ должен быть в кодировке base64url (как предоставлено CA). EAB нужен только для начальной регистрации аккаунта - последующие запросы используют ключ аккаунта.
+> **Примечание:** `--eab-kid` и `--eab-hmac-key` должны указываться вместе. HMAC-ключ должен быть в кодировке base64url (как предоставлено CA). Если CA требует EAB, командам `run` и `account` обе опции нужны при каждом запуске, в том числе при продлении. Остальным командам достаточно зарегистрированного ключа аккаунта; не передавайте им `--agree-tos`.
 
 ### Предварительная авторизация (RFC 8555 Section 7.4.1)
 

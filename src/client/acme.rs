@@ -437,8 +437,11 @@ impl AcmeClient {
         {
             bail!(
                 "server requires External Account Binding \
-                 (externalAccountRequired: true) - \
-                 provide --eab-kid and --eab-hmac-key"
+                 (externalAccountRequired: true). `run` and `account` need \
+                 --eab-kid and --eab-hmac-key every time. For other commands, \
+                 register this account key once with \
+                 `account --eab-kid <KID> --eab-hmac-key <KEY>`, then repeat \
+                 the command without --agree-tos or with --account-url <URL>"
             );
         } else {
             None
@@ -1188,6 +1191,52 @@ mod regression_tests {
             requests_before,
             "no request may be sent"
         );
+        Ok(())
+    }
+
+    /// `run` and `account` take EAB options. The other commands that reach
+    /// `create_account` do not, so the advice must work for them too.
+    #[tokio::test]
+    async fn eab_required_error_helps_every_command() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let mut directory: serde_json::Value =
+            serde_json::from_slice(&directory_json(port, false))?;
+        drop(
+            directory
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("directory is an object"))?
+                .insert(
+                    "meta".to_owned(),
+                    serde_json::json!({ "externalAccountRequired": true }),
+                ),
+        );
+        let mut routes = account_routes(port, false);
+        routes
+            .first_mut()
+            .ok_or_else(|| anyhow!("directory route"))?
+            .body = serde_json::to_vec(&directory)?;
+        let _captured = spawn_mock(listener, routes);
+
+        let mut client = build_client(port).await?;
+        let err = client
+            .create_account(None, true, None)
+            .await
+            .err()
+            .ok_or_else(|| anyhow!("the CA requires EAB"))?
+            .to_string();
+        for part in [
+            "`run` and `account` need --eab-kid and --eab-hmac-key every time",
+            "`account --eab-kid <KID> --eab-hmac-key <KEY>`",
+            "without --agree-tos",
+            "--account-url <URL>",
+        ] {
+            assert!(err.contains(part), "missing {part:?} in: {err}");
+        }
+
+        // The advice for the other commands: a lookup needs no EAB.
+        drop(client.lookup_account().await?);
+        assert!(client.account_url().is_some());
         Ok(())
     }
 
