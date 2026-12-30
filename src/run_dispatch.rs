@@ -18,6 +18,12 @@ use crate::handlers::{
 };
 use crate::jws::KeyAlgorithm;
 
+/// Dispatches the context-free `Commands` variants to their command handlers.
+///
+/// # Errors
+///
+/// Fails when the dispatched command fails, or when `ShowConfig` or `Run`
+/// reaches this router and is rejected by `unexpected_context_command`.
 // NOT cancel-safe: routes to every context-free cmd_*; inherits each one's
 // contract. `ShowConfig` and `Run` are handled by `main::run` because they
 // need config/matches/cleanup-registry context this router does not carry;
@@ -123,6 +129,12 @@ pub(crate) async fn handle_simple_command(cli: &Cli, command: &Commands) -> Resu
     }
 }
 
+/// Dispatches account-lifecycle, authorization, profile, and certificate-maintenance commands.
+///
+/// # Errors
+///
+/// Fails when the dispatched command fails, or when `ShowConfig`, `Run`, or a
+/// command owned by `handle_simple_command` reaches this router.
 // NOT cancel-safe: routes to account-lifecycle and certificate-maintenance
 // commands; inherits each one's contract. Split from `handle_simple_command`
 // only to keep both under the 100-line ceiling.
@@ -210,10 +222,22 @@ async fn handle_account_lifecycle_command(cli: &Cli, command: &Commands) -> Resu
     }
 }
 
+/// Rejects a command that must be handled by `main::run` before simple dispatch.
+///
+/// # Errors
+///
+/// Always fails, with a message that `name` must be handled by `main::run`.
 fn unexpected_context_command(name: &str) -> Result<()> {
     anyhow::bail!("{name} must be handled by main::run before simple dispatch")
 }
 
+/// Resolves the account-key password and generates a key at `cli.account_key`.
+///
+/// # Errors
+///
+/// Fails if the password file cannot be read, key generation or PEM encoding
+/// fails, scrypt encryption fails or panics, or the key cannot be written (for
+/// example because the file exists and `force` is false).
 // cancel-safe before the final `spawn_blocking` write, NOT cancel-safe once it
 // is spawned: the detached blocking task may create the secret file after the
 // caller has gone away. Inherits `cmd_generate_key`'s contract verbatim.
@@ -241,6 +265,14 @@ pub(crate) async fn handle_generate_key(
     .await
 }
 
+/// Creates an ACME account, optionally bound with EAB credentials.
+///
+/// # Errors
+///
+/// Fails if `build_client` fails, the EAB arguments are incomplete or the HMAC
+/// key is not valid base64url, the server requires EAB and none is provided, or
+/// account creation fails (network error, missing or invalid account URL, or
+/// CA rejection).
 // NOT cancel-safe: creates ACME account on CA + EAB binding. Drop after
 // POST leaves account registered remotely; caller loses the account URL.
 pub(crate) async fn handle_account(
@@ -260,6 +292,15 @@ pub(crate) async fn handle_account(
     .await
 }
 
+/// Validates inputs and emits DNS-PERSIST-01 TXT record setup instructions.
+///
+/// # Errors
+///
+/// Fails if `--domain`, `--issuer-domain-name`, or `--persist-policy` is
+/// invalid, `build_client` fails, the account lookup or creation fails, the
+/// account URL is still unknown, or the TXT record name/value cannot be built
+/// (for example a domain too long for the `_validation-persist.` prefix or an
+/// account URL rejected by accounturi validation).
 // cancel-safe: prints DNS-PERSIST-01 setup instructions; pure compute + stdout.
 pub(crate) async fn handle_show_dns_persist01(
     cli: &Cli,
@@ -285,15 +326,33 @@ pub(crate) async fn handle_show_dns_persist01(
 /// Exists so [`handle_finalize`] stays within `clippy::too_many_arguments`;
 /// `cmd_finalize` itself carries an explicit allow for the same reason.
 pub(crate) struct FinalizeDispatch<'ctx> {
+    /// URL of the order's finalize endpoint.
     pub finalize_url: &'ctx str,
+    /// Domains to include in the CSR, as given on the command line.
     pub domains: &'ctx [String],
+    /// Key algorithm for the generated certificate private key.
     pub cert_key_algorithm: CertKeyAlgorithm,
+    /// Path where the private key is written.
     pub key_output: &'ctx Path,
+    /// Inline key password; `None` uses `key_password_file` or no encryption.
     pub key_password: Option<&'ctx SecretString>,
+    /// File whose trimmed first line is the key password, if `key_password` is `None`.
+    ///
+    /// An empty first line yields no password (no encryption).
     pub key_password_file: Option<&'ctx Path>,
+    /// Whether to overwrite an existing key file at `key_output`.
     pub force: bool,
 }
 
+/// Validates inputs, generates a CSR, writes the private key, and finalizes the order.
+///
+/// # Errors
+///
+/// Fails if the finalize URL is malformed or rejected by the URL policy (scheme,
+/// userinfo, length, or private-network policy), a domain is invalid,
+/// `build_client` fails, CSR generation or scrypt encryption fails, the password
+/// file cannot be read, the key cannot be written (for example because the file
+/// exists and `force` is false), or the CA rejects finalization.
 // NOT cancel-safe: generates key off-runtime, submits CSR, writes private
 // key to disk. Drop between key-write and CSR submission orphans key file;
 // drop between submission and exit means caller loses the order URL.
@@ -311,6 +370,13 @@ pub(crate) async fn handle_finalize(cli: &Cli, args: FinalizeDispatch<'_>) -> Re
     .await
 }
 
+/// Rotates the account key on the CA to the key in `new_key`.
+///
+/// # Errors
+///
+/// Fails if the password file cannot be read, the new key cannot be loaded,
+/// `build_client` fails, the account lookup or creation fails, or the CA
+/// rejects the key change.
 // NOT cancel-safe: rotates account key on CA. Drop after key-change POST
 // but before caller saves the new key reference leaves account using new
 // key with no local record.
