@@ -163,6 +163,42 @@ jobs:
           path: target/release/acme-client-rs
           retention-days: 1
 
+  # The MIPS releases use ring instead of aws-lc and are never executed in CI.
+  # This runs the same feature set natively.
+  test-tls-ring:
+    name: Build & Test (tls-ring, as in the MIPS releases)
+    runs-on: ubuntu-26.04
+    env:
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
+        with:
+          toolchain: stable
+
+      - name: aws-lc is not in the dependency tree
+        run: |
+          for crate in aws-lc-rs aws-lc-sys; do
+            out=$(cargo tree --locked --no-default-features --features tls-ring -i "$crate" 2>&1) || true
+            echo "$out"
+            grep -q "did not match any packages" <<<"$out"
+          done
+
+      - name: Run tests
+        run: cargo test --locked --no-default-features --features tls-ring
+
+      - name: Build release binary
+        run: cargo build --locked --release --no-default-features --features tls-ring
+
+      - name: Install Podman
+        run: sudo apt update && sudo apt install -y podman
+
+      - name: Run test suite against Pebble
+        run: |
+          chmod +x tests/test-podman.sh tests/test.sh
+          ./tests/test-podman.sh --no-build
+
   # Native arm64 coverage for Raspberry Pi 3/4/5 (64-bit OS) and other
   # aarch64 hosts. Build+test only: the x86 build-linux job keeps the sole
   # acme-client-rs-linux artifact consumed by integration-test.
