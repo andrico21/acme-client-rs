@@ -38,7 +38,7 @@ pub(crate) mod run {
 
     pub(crate) const KEY_OUTPUT_FILE: &str = "private.key";
 
-    pub(crate) const CERT_KEY_ALGORITHM: &str = "ec-p256";
+    pub(crate) const CERT_KEY_ALGORITHM: &str = "ec-p384";
 }
 
 /// Internal polling intervals. NOT user-configurable — these tune how often
