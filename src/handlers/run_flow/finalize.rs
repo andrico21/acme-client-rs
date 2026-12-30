@@ -5,14 +5,12 @@
 //! (optionally encrypted) private key to disk. Fires the `--on-cert-issued`
 //! hook last.
 
+use std::path::Path;
+
 use crate::defaults::polling;
 use crate::fs_secure;
-use crate::fs_secure::Overwrite;
 use crate::sanitize;
 use anyhow::{Context as _, Result};
-use std::fs;
-use std::io;
-use std::path::Path;
 use tokio::task;
 use tokio::time::sleep;
 use tokio::time::timeout;
@@ -31,6 +29,7 @@ use crate::types::{Order, OrderStatus};
 use super::super::run_hook;
 use super::RunContext;
 use super::key_file::KeyFile;
+use super::save;
 
 /// Runs the finalize phase: builds and submits the CSR, polls until the order
 /// is `valid`, downloads the certificate, saves the key and certificate, then
@@ -63,8 +62,7 @@ pub(super) async fn finalize(
     public_key::check_download(&cert.pem, Some(&csr_key))?;
     let password = key_password(ctx).await?;
     let (key_bytes, key_encrypted) = encode_key_bytes(key_pem, password).await?;
-    let skip_key_write =
-        persist_pair(ctx, key_bytes, &cert, |path, pem| fs::write(path, pem)).await?;
+    let skip_key_write = save::persist_pair(ctx, key_bytes, &cert, save::overwrite).await?;
     report_key_saved(ctx, skip_key_write, key_encrypted);
     report_certificate(ctx, &cert.pem, key_encrypted);
     run_cert_issued_hook(ctx, key_encrypted).await?;
@@ -167,6 +165,7 @@ async fn poll_until_issued(
 }
 
 /// The issued certificate, and the command that downloads it again.
+#[derive(Clone)]
 pub(super) struct Issued {
     /// The PEM-encoded certificate chain returned by the CA.
     pub pem: String,
@@ -175,7 +174,7 @@ pub(super) struct Issued {
 }
 
 /// Quote `value` for a POSIX shell. The certificate URL comes from the server.
-fn shell_quote(value: &str) -> String {
+pub(super) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
@@ -272,44 +271,6 @@ async fn encode_key_bytes(
     Ok((key_bytes, key_encrypted))
 }
 
-/// Writes the private key to `--key-output` with secret permissions, or only
-/// re-asserts `0600` when `--reuse-key` resolves to that same file. Returns
-/// whether the write was skipped.
-///
-/// # Errors
-///
-/// Fails if writing the key (or chmodding the reused key) fails, including
-/// refusing an existing key file that the preflight did not allow to replace,
-/// refusing a symlink or protected path, or
-/// if the blocking task panics.
-// NOT cancel-safe: writes or chmods the private-key path; dropping may leave
-// persistence incomplete even though the order has already been finalized.
-async fn persist_private_key(
-    ctx: &RunContext<'_>,
-    key_bytes: zeroize::Zeroizing<Vec<u8>>,
-) -> Result<bool> {
-    let key_output_owned = ctx.key_output.to_path_buf();
-    let key_display = ctx.key_output.display().to_string();
-    let overwrite = match ctx.key_file {
-        KeyFile::Create => Overwrite::Forbid,
-        KeyFile::Replace => Overwrite::Allow,
-        KeyFile::Keep => {
-            task::spawn_blocking(move || fs_secure::ensure_secret_perms(&key_output_owned))
-                .await
-                .context("ensure_secret_perms task panicked")?
-                .with_context(|| format!("failed to re-assert 0600 on {key_display}"))?;
-            return Ok(true);
-        }
-    };
-    task::spawn_blocking(move || {
-        fs_secure::write_secret_file(&key_output_owned, &key_bytes, overwrite)
-    })
-    .await
-    .context("write_secret_file task panicked")?
-    .with_context(|| format!("failed to write private key to {key_display}"))?;
-    Ok(false)
-}
-
 /// Prints the private-key outcome unless `--json` or `--silent` is set.
 fn report_key_saved(ctx: &RunContext<'_>, skip_key_write: bool, key_encrypted: bool) {
     if !ctx.json && !ctx.silent {
@@ -327,132 +288,6 @@ fn report_key_saved(ctx: &RunContext<'_>, skip_key_write: bool, key_encrypted: b
             outln!("Private key saved to {}", ctx.key_output.display());
         }
     }
-}
-
-/// How the certificate file is written. Tests pass one that fails.
-type CertWriter = fn(&Path, &[u8]) -> io::Result<()>;
-
-/// Write the key, then the certificate. Returns whether the key file was kept
-/// as it is (`--reuse-key`).
-///
-/// After a crash between the two, the old certificate stays next to the new
-/// key, and the next run stops because they do not belong together. With
-/// `--force`, the old certificate is still due and that run repairs the pair.
-///
-/// # Errors
-///
-/// Fails if reading the old pair or writing the key fails. If writing the
-/// certificate fails, returns that error; when an old pair was read, it first
-/// restores it (annotating the error as restored), and if no old pair was read
-/// or restoring fails, it returns the error with the `download-cert` recovery
-/// command (logging any restore failure).
-// NOT cancel-safe: dropping between the two writes leaves a mismatched pair.
-pub(super) async fn persist_pair(
-    ctx: &RunContext<'_>,
-    key_bytes: zeroize::Zeroizing<Vec<u8>>,
-    cert: &Issued,
-    write_cert: CertWriter,
-) -> Result<bool> {
-    let old_pair = read_old_pair(ctx).await?;
-    let skip_key_write = persist_private_key(ctx, key_bytes).await?;
-    let Err(err) = persist_certificate(ctx, &cert.pem, write_cert).await else {
-        return Ok(skip_key_write);
-    };
-    if let Some(pair) = old_pair {
-        match restore_old_pair(ctx, pair, skip_key_write).await {
-            Ok(()) => return Err(err.context("the old certificate and key were restored")),
-            Err(error) => {
-                tracing::warn!("Could not restore the old certificate and key: {error:#}");
-            }
-        }
-    }
-    Err(err.context(format!(
-        "the certificate was issued but could not be saved. Its private key is in {}. \
-         Fix the problem, then download the certificate with this command, adding any \
-         other global options you normally use:\n  {}\n",
-        ctx.key_output.display(),
-        cert.recovery
-    )))
-}
-
-/// The previous certificate and private key read from disk before overwriting.
-struct OldPair {
-    /// Raw certificate file contents.
-    cert: Vec<u8>,
-    /// Raw private-key file contents, zeroized on drop.
-    key: zeroize::Zeroizing<Vec<u8>>,
-}
-
-/// The certificate and key on disk, or `None` unless both paths are files
-/// (symlinks followed) and both can be read.
-///
-/// # Errors
-///
-/// Fails if the blocking read task panics; unreadable files yield `None`.
-// cancel-safe: only reads.
-async fn read_old_pair(ctx: &RunContext<'_>) -> Result<Option<OldPair>> {
-    let cert_path = ctx.cert_output.to_path_buf();
-    let key_path = ctx.key_output.to_path_buf();
-    task::spawn_blocking(move || {
-        if !cert_path.is_file() || !key_path.is_file() {
-            return None;
-        }
-        Some(OldPair {
-            cert: fs::read(&cert_path).ok()?,
-            key: zeroize::Zeroizing::new(fs::read(&key_path).ok()?),
-        })
-    })
-    .await
-    .context("old certificate read task panicked")
-}
-
-/// Put the old pair back. The certificate goes first: if even that fails, the
-/// new key must stay, because only it fits the certificate the CA issued.
-///
-/// # Errors
-///
-/// Fails if writing the certificate fails, if `key_unchanged` is false and
-/// writing the key fails, or if the blocking task panics.
-// NOT cancel-safe: dropping between the two writes leaves a mismatched pair.
-async fn restore_old_pair(
-    ctx: &RunContext<'_>,
-    old_pair: OldPair,
-    key_unchanged: bool,
-) -> Result<()> {
-    let cert_path = ctx.cert_output.to_path_buf();
-    let key_path = ctx.key_output.to_path_buf();
-    task::spawn_blocking(move || {
-        fs::write(&cert_path, &old_pair.cert)
-            .with_context(|| format!("failed to write {}", cert_path.display()))?;
-        if key_unchanged {
-            return Ok(());
-        }
-        fs_secure::write_secret_file(&key_path, &old_pair.key, Overwrite::Allow)
-    })
-    .await
-    .context("restore task panicked")?
-}
-
-/// Writes the issued certificate to `--cert-output` using `write_cert`.
-///
-/// # Errors
-///
-/// Fails if `write_cert` returns an error or the blocking write task panics.
-// NOT cancel-safe: writes the issued certificate to disk; dropping may leave
-// certificate persistence incomplete after successful issuance.
-async fn persist_certificate(
-    ctx: &RunContext<'_>,
-    cert: &str,
-    write_cert: CertWriter,
-) -> Result<()> {
-    let cert_output_owned = ctx.cert_output.to_path_buf();
-    let cert_bytes = cert.as_bytes().to_vec();
-    let cert_display = ctx.cert_output.display().to_string();
-    task::spawn_blocking(move || write_cert(&cert_output_owned, &cert_bytes))
-        .await
-        .context("certificate write task panicked")?
-        .with_context(|| format!("failed to write certificate to {cert_display}"))?;
-    Ok(())
 }
 
 /// Prints the certificate outcome: a JSON summary in `--json` mode, else the

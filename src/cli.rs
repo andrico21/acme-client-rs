@@ -716,7 +716,7 @@ pub(crate) struct RunArgs {
     /// Certificate profile (draft-ietf-acme-profiles-01).
     #[arg(long, env = "ACME_PROFILE")]
     pub profile: Option<String>,
-    /// Replace the private key file even if it is not known to belong to the certificate at --cert-output. A renewal replaces its own key without this flag.
+    /// Replace the private key file even if it is not known to belong to the certificate at --cert-output. A renewal replaces its own key without this flag, also after a renewal that was interrupted.
     #[arg(long)]
     pub force: bool,
     /// If the account key file (--account-key) does not exist, generate a

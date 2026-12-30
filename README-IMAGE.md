@@ -1114,6 +1114,8 @@ This catches mistakes; it is not a sandbox. To print the certificate, use `--pri
 
 The account key, `--cert-output` and `--key-output` must be three different files, also through symlinks and hard links (hard links are not detected on Windows). `run`, `finalize` and `download-cert` check this, and `--force` does not change it.
 
+While `run` replaces a certificate and its key, it keeps the old key next to the new one as `.acme-old.` and 16 hex digits, a hash of the key's file name. If the run is interrupted, do not delete this file: the next run uses it to repair the certificate and the key, and then deletes it. If it is not clear which key belongs to the certificate, the next run stops before it contacts the CA and names the file. `.acme-tmp.` files are what a killed run was writing. They can contain a private key; delete them when no run is active.
+
 ### Key Rollover (RFC 8555 §7.3.5)
 
 Rotate your account key without creating a new account. Both keys must be in the mounted volume:

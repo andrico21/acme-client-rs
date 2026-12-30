@@ -17,6 +17,9 @@ mod deadline;
 mod finalize;
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod interrupted_run_tests;
+mod key_backup;
 mod key_file;
 #[cfg(test)]
 mod key_safety_tests;
@@ -25,6 +28,7 @@ mod poll_delay;
 mod preauth;
 mod preflight;
 mod renewal;
+mod save;
 
 pub(crate) use command::cmd_run;
 use context::RunContext;

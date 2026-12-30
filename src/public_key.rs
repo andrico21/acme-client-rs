@@ -1,5 +1,7 @@
 //! Tell whether a certificate, a CSR and a private key belong together.
 
+use core::str;
+
 use anyhow::{Context as _, Result};
 use rcgen::PublicKeyData as _;
 use x509_parser::prelude::{FromDer as _, X509Certificate, X509CertificationRequest};
@@ -77,17 +79,44 @@ pub(crate) fn of_private_key(pem: &str, password: Option<&str>) -> Result<Public
     Ok(PublicKey::from(&info))
 }
 
+/// Whether `content` is what an interrupted write leaves of a certificate
+/// file: nothing, or certificates of which the last one has no end.
+///
+/// A power loss can also leave a file of the right size that is all zeros.
+pub(crate) fn is_cut_off(content: &[u8]) -> bool {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    if content
+        .iter()
+        .all(|byte| *byte == 0 || byte.is_ascii_whitespace())
+    {
+        return true;
+    }
+    let Ok(text) = str::from_utf8(content) else {
+        return false;
+    };
+    let rest = text
+        .rsplit_once(END)
+        .map_or(text, |(_, after)| after)
+        .trim();
+    rest.contains(BEGIN) || (!rest.is_empty() && BEGIN.starts_with(rest))
+}
+
 /// Check a downloaded certificate before any file is replaced with it.
 ///
 /// `expected` is the key of the CSR, if this process sent it.
 ///
 /// # Errors
 ///
-/// Fails if `pem` holds no valid certificate, or if the first one is not for
-/// the key `expected`.
+/// Fails if `pem` holds no valid certificate, if its last certificate is cut
+/// off, or if the first one is not for the key `expected`.
 pub(crate) fn check_download(pem: &str, expected: Option<&PublicKey>) -> Result<()> {
     let key = of_certificate(pem)
         .context("the CA did not answer with a valid certificate, so no file was changed")?;
+    anyhow::ensure!(
+        !is_cut_off(pem.as_bytes()),
+        "the CA did not answer with a complete certificate, so no file was changed"
+    );
     anyhow::ensure!(
         expected.is_none_or(|wanted| *wanted == key),
         "the CA answered with a certificate for another key, so no file was changed"

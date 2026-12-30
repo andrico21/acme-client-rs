@@ -1,0 +1,502 @@
+//! A run that is killed or fails while it saves must not lose a private key,
+//! and the next run must repair what is left.
+#![expect(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::panic_in_result_fn,
+    reason = "a test fails by panicking and has no published docs"
+)]
+
+use core::time::Duration;
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+
+use anyhow::{Context as _, Result};
+use tokio::time::sleep;
+
+use super::flow_tests::{Flow, error_of, is_pair, new_pair, save_in};
+use super::key_backup;
+use super::key_safety_tests::assert_ca_not_contacted;
+use crate::csr::encrypt_private_key;
+
+/// The backup of `key.pem`.
+fn backup_of(flow: &Flow) -> PathBuf {
+    key_backup::path_for(&flow.path("key.pem"))
+}
+
+/// The certificate and key files are a new pair, and nothing else is left.
+fn assert_renewed(flow: &Flow, old_cert: &str) -> Result<()> {
+    assert_ne!(flow.read("cert.pem")?, old_cert, "renewed");
+    assert!(flow.has_pair()?, "the certificate must fit the key");
+    assert!(!backup_of(flow).exists(), "the backup must be deleted");
+    Ok(())
+}
+
+// ── Killed while saving ─────────────────────────────────────────────────────
+
+/// Tells the child process of [`killed_child`] where to save a new pair.
+const CHILD_FOLDER: &str = "ACME_TEST_CHILD_FOLDER";
+/// Tells it how much of the certificate to write before it stops.
+const CHILD_BYTES: &str = "ACME_TEST_CHILD_BYTES";
+
+/// Write the first `CHILD_BYTES` bytes of the certificate, or do not touch the
+/// file at all. Then report that and wait to be killed.
+fn write_and_wait(path: &Path, pem: &[u8]) -> io::Result<()> {
+    if let Some(count) = env::var(CHILD_BYTES)
+        .ok()
+        .and_then(|text| text.parse().ok())
+    {
+        fs::write(path, pem.get(..count).unwrap_or(pem))?;
+    }
+    fs::write(path.with_file_name("reached"), "")?;
+    thread::sleep(Duration::from_secs(60));
+    Err(io::Error::other("the test did not kill this process"))
+}
+
+/// Not a test of its own: the process that [`kill_while_saving`] kills.
+#[tokio::test]
+async fn killed_child() -> Result<()> {
+    let Ok(folder) = env::var(CHILD_FOLDER) else {
+        return Ok(());
+    };
+    let (leaf, key) = new_pair()?;
+    let chain = format!("{leaf}{}", new_pair()?.0);
+    save_in(Path::new(&folder), &chain, &key, write_and_wait).await
+}
+
+/// Start a process that saves a new pair in the folder of `flow`, and kill it
+/// after it replaced the key and wrote `cert_bytes` bytes of the certificate.
+async fn kill_while_saving(flow: &Flow, cert_bytes: Option<usize>) -> Result<()> {
+    let mut command = Command::new(env::current_exe()?);
+    let _: &mut Command = command
+        .args([
+            "--exact",
+            "handlers::run_flow::interrupted_run_tests::killed_child",
+        ])
+        .env(CHILD_FOLDER, flow.folder())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(count) = cert_bytes {
+        let _: &mut Command = command.env(CHILD_BYTES, count.to_string());
+    }
+    let mut child = command.spawn()?;
+    let reached = flow.path("reached");
+    for _ in 0_u32..600 {
+        if reached.exists() || child.try_wait()?.is_some() {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    let was_running = child.try_wait()?.is_none();
+    child.kill()?;
+    let status = child.wait()?;
+    assert!(was_running && !status.success(), "killed: {status}");
+    fs::remove_file(&reached).context("the process reached the certificate")
+}
+
+#[tokio::test]
+async fn run_killed_between_the_two_files_is_repaired_by_the_next_run() -> Result<()> {
+    for password in [None, Some("hunter2")] {
+        let flow = Flow::new().await?;
+        let (old_cert, plain_key) = flow.write_old_pair()?;
+        let old_key = match password {
+            Some(secret) => encrypt_private_key(&plain_key, secret)?,
+            None => plain_key,
+        };
+        fs::write(flow.path("key.pem"), &old_key)?;
+        let option = password.map(|secret| ["--key-password", secret]);
+        let extra: Vec<&str> = option.iter().flatten().copied().collect();
+
+        kill_while_saving(&flow, None).await?;
+        assert_eq!(flow.read("cert.pem")?, old_cert, "not replaced yet");
+        assert_ne!(flow.read("key.pem")?, old_key, "already replaced");
+        assert_eq!(fs::read_to_string(backup_of(&flow))?, old_key);
+
+        // Not due, so this run only repairs the pair.
+        flow.run(&[&["--days", "30"], extra.as_slice()].concat())
+            .await?;
+        assert_eq!(flow.read("cert.pem")?, old_cert);
+        assert_eq!(flow.read("key.pem")?, old_key);
+        assert!(!backup_of(&flow).exists(), "the backup was moved back");
+        assert_ca_not_contacted(&flow)?;
+
+        // Killed again, and this time the renewal is due.
+        kill_while_saving(&flow, None).await?;
+        flow.run(&[&["--days", "9999"], extra.as_slice()].concat())
+            .await?;
+        assert_ne!(flow.read("cert.pem")?, old_cert, "renewed");
+        assert!(!backup_of(&flow).exists(), "the backup must be deleted");
+        let new_key = flow.read("key.pem")?;
+        assert_ne!(new_key, old_key);
+        assert_eq!(new_key.contains("ENCRYPTED"), password.is_some());
+    }
+    Ok(())
+}
+
+/// The new chain has more than 1000 bytes, and its first certificate fewer.
+#[tokio::test]
+async fn run_killed_while_it_writes_the_certificate_is_repaired() -> Result<()> {
+    for cert_bytes in [0, 10, 300, 1000] {
+        let flow = Flow::new().await?;
+        let (old_cert, old_key) = flow.write_old_pair()?;
+        kill_while_saving(&flow, Some(cert_bytes)).await?;
+        assert_eq!(flow.read("cert.pem")?.len(), cert_bytes);
+        assert_eq!(fs::read_to_string(backup_of(&flow))?, old_key);
+        flow.run(&["--days", "30"]).await?;
+        assert_renewed(&flow, &old_cert)?;
+    }
+    Ok(())
+}
+
+// ── What a backup means at the start of a run ───────────────────────────────
+
+#[tokio::test]
+async fn stale_backup_is_deleted() -> Result<()> {
+    let flow = Flow::new().await?;
+    let (cert, key) = flow.write_old_pair()?;
+    // Killed after the certificate was saved, or before the key was replaced.
+    for is_same_file in [false, true] {
+        if is_same_file {
+            fs::hard_link(flow.path("key.pem"), backup_of(&flow))?;
+        } else {
+            fs::write(backup_of(&flow), new_pair()?.1)?;
+        }
+        flow.run(&["--days", "30"]).await?;
+        assert!(!backup_of(&flow).exists(), "the backup must be deleted");
+        assert_eq!(flow.read("cert.pem")?, cert);
+        assert_eq!(flow.read("key.pem")?, key);
+    }
+    assert_ca_not_contacted(&flow)
+}
+
+#[tokio::test]
+async fn backup_that_fits_the_certificate_is_restored() -> Result<()> {
+    // Where hard links do not work, a killed run can leave no key at all.
+    for has_new_key in [true, false] {
+        let flow = Flow::new().await?;
+        let (cert, key) = flow.write_old_pair()?;
+        fs::rename(flow.path("key.pem"), backup_of(&flow))?;
+        if has_new_key {
+            fs::write(flow.path("key.pem"), new_pair()?.1)?;
+        }
+        flow.run(&["--days", "30"]).await?;
+        assert_eq!(flow.read("key.pem")?, key);
+        assert_eq!(flow.read("cert.pem")?, cert);
+        assert!(!backup_of(&flow).exists(), "the backup was moved back");
+        assert_ca_not_contacted(&flow)?;
+        flow.run(&["--days", "9999"]).await?;
+        assert_renewed(&flow, &cert)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cut_off_certificate_with_a_backup_is_renewed_without_force() -> Result<()> {
+    let (leaf, _) = new_pair()?;
+    let chain = format!("{leaf}{leaf}");
+    let cut = |count: usize| chain.get(..count).unwrap_or_default().to_owned();
+    for content in [
+        String::new(),
+        "\0".repeat(100),
+        cut(5),
+        cut(300),
+        cut(leaf.len().saturating_sub(10)),
+        cut(leaf.len().saturating_add(5)),
+        cut(leaf.len().saturating_add(300)),
+    ] {
+        let flow = Flow::new().await?;
+        fs::write(flow.path("cert.pem"), &content)?;
+        fs::write(flow.path("key.pem"), new_pair()?.1)?;
+        fs::write(backup_of(&flow), new_pair()?.1)?;
+        flow.run(&["--days", "30"]).await?;
+        assert_renewed(&flow, &content)?;
+    }
+    Ok(())
+}
+
+/// The content of the certificate, key and backup files. `None`: no file.
+type Files = [Option<String>; 3];
+
+fn read_files(flow: &Flow) -> Files {
+    [flow.path("cert.pem"), flow.path("key.pem"), backup_of(flow)]
+        .map(|path| fs::read_to_string(path).ok())
+}
+
+/// States in which nobody can tell what the backup is for.
+fn unclear_states() -> Result<Vec<Files>> {
+    let (cert, key) = new_pair()?;
+    let other = || new_pair().map(|pair| pair.1);
+    let locked = encrypt_private_key(&key, "hunter2")?;
+    let complete_junk = "placeholder\n".to_owned();
+    Ok(vec![
+        [Some(cert.clone()), Some(other()?), Some(other()?)],
+        [Some(cert.clone()), None, Some(other()?)],
+        [Some(cert.clone()), Some(other()?), Some(String::new())],
+        [Some(cert), Some(other()?), Some(locked)],
+        [Some(complete_junk), Some(other()?), Some(key.clone())],
+        [None, Some(other()?), Some(key)],
+    ])
+}
+
+fn write_files(flow: &Flow, files: &Files) -> Result<()> {
+    let paths = [flow.path("cert.pem"), flow.path("key.pem"), backup_of(flow)];
+    for (path, content) in paths.iter().zip(files) {
+        if let Some(text) = content {
+            fs::write(path, text)?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unclear_backup_stops_the_run_and_nothing_is_changed() -> Result<()> {
+    for files in unclear_states()? {
+        let flow = Flow::new().await?;
+        write_files(&flow, &files)?;
+        let key_arg = flow.path("key.pem").display().to_string();
+        for extra in [vec![], vec!["--ari"], vec!["--reuse-key", &key_arg]] {
+            let err = error_of(flow.run(&extra).await);
+            let backup = backup_of(&flow).display().to_string();
+            assert!(err.contains(&backup), "{err}");
+            assert_eq!(read_files(&flow), files);
+            assert_ca_not_contacted(&flow)?;
+        }
+    }
+    Ok(())
+}
+
+/// `--force` replaces the key, but the backup may be the only copy of another.
+#[tokio::test]
+async fn force_keeps_an_unclear_backup_under_another_name() -> Result<()> {
+    for files in unclear_states()? {
+        let flow = Flow::new().await?;
+        write_files(&flow, &files)?;
+        flow.run(&["--force"]).await?;
+        assert!(flow.has_pair()?, "the certificate must fit the key");
+        assert!(!backup_of(&flow).exists(), "the backup was renamed");
+        let names = flow.file_names()?;
+        let kept: Vec<_> = names
+            .iter()
+            .filter(|name| name.starts_with(".acme-old."))
+            .collect();
+        let [name] = kept.as_slice() else {
+            anyhow::bail!("one backup expected: {names:?}");
+        };
+        assert_eq!(Some(flow.read(name)?), files[2]);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn backup_that_is_a_link_stops_the_run() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let flow = Flow::new().await?;
+    let (_, key) = flow.write_old_pair()?;
+    fs::rename(flow.path("key.pem"), flow.path("elsewhere"))?;
+    fs::write(flow.path("key.pem"), new_pair()?.1)?;
+    symlink("elsewhere", backup_of(&flow))?;
+    let err = error_of(flow.run(&[]).await);
+    assert!(err.contains("not a regular file"), "{err}");
+    assert_eq!(flow.read("elsewhere")?, key);
+    assert_ca_not_contacted(&flow)
+}
+
+#[tokio::test]
+async fn encrypted_backup_needs_the_key_password() -> Result<()> {
+    let flow = Flow::new().await?;
+    let (_, plain_key) = flow.write_old_pair()?;
+    let locked = encrypt_private_key(&plain_key, "hunter2")?;
+    fs::write(backup_of(&flow), &locked)?;
+    let new_key = encrypt_private_key(&new_pair()?.1, "hunter2")?;
+    fs::write(flow.path("key.pem"), &new_key)?;
+    for extra in [vec![], vec!["--key-password", "wrong"]] {
+        let err = error_of(flow.run(&extra).await);
+        assert!(err.contains("password"), "{err}");
+        assert_eq!(flow.read("key.pem")?, new_key);
+        assert_eq!(fs::read_to_string(backup_of(&flow))?, locked);
+        assert_ca_not_contacted(&flow)?;
+    }
+    flow.run(&["--days", "30", "--key-password", "hunter2"])
+        .await?;
+    assert_eq!(flow.read("key.pem")?, locked);
+    assert!(!backup_of(&flow).exists(), "the backup was moved back");
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_certificates_in_one_folder_never_share_a_backup() -> Result<()> {
+    let flow = Flow::new().await?;
+    let (cert, key) = new_pair()?;
+    let mut backups = Vec::new();
+    for name in ["a", "b"] {
+        let key_path = flow.path(&format!("{name}.key"));
+        fs::write(flow.path(&format!("{name}.pem")), &cert)?;
+        fs::write(&key_path, new_pair()?.1)?;
+        backups.push(key_backup::path_for(&key_path));
+    }
+    let [first, second] = backups.as_slice() else {
+        anyhow::bail!("two backups");
+    };
+    assert_ne!(first, second);
+    let run = async |name: &str| {
+        let cert_path = flow.path(&format!("{name}.pem"));
+        let key_path = flow.path(&format!("{name}.key"));
+        flow.run_to(&cert_path, &key_path, &["--days", "30"]).await
+    };
+
+    // The backup of `a` must not help `b`.
+    fs::write(first, &key)?;
+    let other_key = flow.read("b.key")?;
+    let err = error_of(run("b").await);
+    assert!(err.contains("does not belong to"), "{err}");
+    assert_eq!(flow.read("b.key")?, other_key);
+    assert_eq!(fs::read_to_string(first)?, key);
+
+    run("a").await?;
+    assert_eq!(flow.read("a.key")?, key);
+    assert!(!first.exists(), "the backup was moved back");
+    assert_eq!(flow.read("b.key")?, other_key);
+    Ok(())
+}
+
+#[tokio::test]
+async fn backup_name_has_a_fixed_length() {
+    let length = |key: &str| {
+        key_backup::path_for(Path::new(key))
+            .file_name()
+            .map(OsStr::len)
+    };
+    assert_eq!(length("k"), length(&"k".repeat(255)));
+}
+
+// ── A file that cannot be saved ─────────────────────────────────────────────
+
+/// The owner, mode and other names of the certificate file must stay, so it is
+/// never replaced by another file. This also keeps a mounted file working.
+#[cfg(unix)]
+#[tokio::test]
+async fn certificate_is_overwritten_in_place_and_the_old_key_mode_is_restored() -> Result<()> {
+    use std::fs::Permissions;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    let flow = Flow::new().await?;
+    drop(flow.write_old_pair()?);
+    for name in ["cert.pem", "key.pem"] {
+        fs::set_permissions(flow.path(name), Permissions::from_mode(0o640))?;
+    }
+    fs::hard_link(flow.path("cert.pem"), flow.path("other-name.pem"))?;
+    let key_before = fs::metadata(flow.path("key.pem"))?;
+
+    kill_while_saving(&flow, None).await?;
+    let backup = fs::metadata(backup_of(&flow))?;
+    assert_eq!(backup.mode() & 0o777, 0o640);
+    assert_eq!(
+        (backup.uid(), backup.gid()),
+        (key_before.uid(), key_before.gid())
+    );
+    flow.run(&["--days", "30"]).await?;
+    assert_eq!(fs::metadata(flow.path("key.pem"))?.mode() & 0o777, 0o640);
+
+    flow.run(&[]).await?;
+    assert_eq!(fs::metadata(flow.path("cert.pem"))?.mode() & 0o777, 0o640);
+    assert_eq!(flow.read("other-name.pem")?, flow.read("cert.pem")?);
+    assert!(flow.has_pair()?, "the certificate must fit the key");
+    Ok(())
+}
+
+/// The key is replaced, but its folder cannot be synced: only `root` can open
+/// a folder without the read permission.
+#[cfg(unix)]
+#[tokio::test]
+async fn error_after_the_key_was_replaced_restores_the_old_pair() -> Result<()> {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let flow = Flow::new().await?;
+    let (old_cert, old_key) = flow.write_old_pair()?;
+    let folder = flow.path("keys");
+    fs::create_dir_all(&folder)?;
+    let key = folder.join("key.pem");
+    fs::rename(flow.path("key.pem"), &key)?;
+    fs::set_permissions(&folder, Permissions::from_mode(0o333))?;
+    let is_root = fs::read_dir(&folder).is_ok();
+    let result = flow.run_to(&flow.path("cert.pem"), &key, &[]).await;
+    fs::set_permissions(&folder, Permissions::from_mode(0o755))?;
+    if is_root {
+        return result;
+    }
+    let err = error_of(result);
+    assert!(err.contains("were restored"), "{err}");
+    assert_eq!(fs::read_to_string(&key)?, old_key);
+    assert_eq!(flow.read("cert.pem")?, old_cert);
+    assert_eq!(fs::read_dir(&folder)?.count(), 1, "nothing else is left");
+    Ok(())
+}
+
+/// Like a filesystem that becomes read-only: the old certificate stays, but
+/// cannot be written again either.
+fn refused_write(path: &Path, _pem: &[u8]) -> io::Result<()> {
+    let mut permissions = fs::metadata(path)?.permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions)?;
+    Err(ErrorKind::ReadOnlyFilesystem.into())
+}
+
+#[tokio::test]
+async fn old_key_is_restored_if_the_certificate_file_became_read_only() -> Result<()> {
+    let flow = Flow::new().await?;
+    let (old_cert, old_key) = flow.write_old_pair()?;
+    let (new_cert, new_key) = new_pair()?;
+    let err = error_of(save_in(flow.folder(), &new_cert, &new_key, refused_write).await);
+    assert!(err.contains("were restored"), "{err}");
+    assert_eq!(flow.read("cert.pem")?, old_cert);
+    assert_eq!(flow.read("key.pem")?, old_key);
+    assert_eq!(flow.file_names()?, ["account.key", "cert.pem", "key.pem"]);
+    Ok(())
+}
+
+/// Loses the old certificate and makes it impossible to write it again.
+fn destroying_write(path: &Path, _pem: &[u8]) -> io::Result<()> {
+    fs::remove_file(path)?;
+    fs::create_dir_all(path)?;
+    Err(io::Error::other("disk on fire"))
+}
+
+#[tokio::test]
+async fn nothing_is_deleted_if_the_old_pair_cannot_be_restored() -> Result<()> {
+    let flow = Flow::new().await?;
+    let (_, old_key) = flow.write_old_pair()?;
+    let (new_cert, new_key) = new_pair()?;
+    let err = error_of(save_in(flow.folder(), &new_cert, &new_key, destroying_write).await);
+    assert!(err.contains("disk on fire"), "{err}");
+    assert!(err.contains("RECOVERY COMMAND"), "{err}");
+
+    assert_eq!(flow.read("key.pem")?, new_key);
+    let backup = backup_of(&flow);
+    assert_eq!(fs::read_to_string(&backup)?, old_key);
+    assert!(err.contains(&backup.display().to_string()), "{err}");
+    let names = flow.file_names()?;
+    let temp_name = names
+        .iter()
+        .find(|name| name.starts_with(".acme-tmp."))
+        .context("the new certificate is kept")?;
+    let temp = flow.path(temp_name);
+    assert_eq!(fs::read_to_string(&temp)?, new_cert);
+    assert!(err.contains(&temp.display().to_string()), "{err}");
+
+    // Do what the message says. The next run then deletes the backup.
+    fs::remove_dir(flow.path("cert.pem"))?;
+    let _: u64 = fs::copy(&temp, flow.path("cert.pem"))?;
+    fs::remove_file(&temp)?;
+    flow.run(&["--days", "30"]).await?;
+    assert_eq!(flow.file_names()?, ["account.key", "cert.pem", "key.pem"]);
+    assert!(is_pair(&flow.read("cert.pem")?, &new_key)?, "a pair");
+    Ok(())
+}
