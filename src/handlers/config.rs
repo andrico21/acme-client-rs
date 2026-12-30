@@ -16,6 +16,11 @@ use crate::cli::{Cli, OutputFormat};
 use crate::defaults;
 use crate::{out, outln};
 
+/// Writes the commented TOML template to stdout unless `silent` is true.
+///
+/// # Errors
+///
+/// Never fails; the `Result` exists only because every command handler returns one.
 #[expect(
     clippy::unnecessary_wraps,
     reason = "every command handler returns a `Result`"
@@ -27,6 +32,14 @@ pub(crate) fn cmd_generate_config(silent: bool) -> Result<()> {
     Ok(())
 }
 
+/// Prints the effective configuration as JSON or aligned text for `show-config`.
+///
+/// Returns without output when `cli.silent` is set.
+///
+/// # Errors
+///
+/// Fails only when JSON output is selected and `serde_json::to_string_pretty`
+/// fails to serialize the assembled document.
 pub(crate) fn cmd_show_config(
     cli: &Cli,
     loaded_config: Option<&Config>,
@@ -58,26 +71,39 @@ pub(crate) fn cmd_show_config(
 
 // ─── Shared rendering context ─────────────────────────────────────────────────
 
+/// Rendering state shared by the IR builders and both output emitters.
 struct RenderContext<'ctx> {
+    /// Parsed command-line options after config/env merging.
     cli: &'ctx Cli,
+    /// Loaded config file, or `None` when no config file was given.
     loaded_config: Option<&'ctx Config>,
+    /// Raw clap matches, used to look up each option's value source.
     matches: &'ctx clap::ArgMatches,
+    /// Whether to include per-field source labels (`source` in JSON, appended
+    /// annotations in text).
     verbose: bool,
+    /// Whether secret values are printed instead of `[REDACTED]`.
     show_secrets: bool,
+    /// Whether a config file is loaded (env values other than secrets are ignored).
     config_mode: bool,
+    /// Display path of the loaded config file, or `None` if none was given.
     config_path: Option<String>,
 }
 
 impl RenderContext<'_> {
+    /// Returns the `[global]` section, or `None` when no config file was loaded.
     fn cfg_g(&self) -> Option<&GlobalConfig> {
         self.loaded_config.map(|config| &config.global)
     }
+    /// Returns the `[run]` section, or `None` when no config file was loaded.
     fn cfg_run(&self) -> Option<&RunConfig> {
         self.loaded_config.map(|config| &config.run)
     }
+    /// Returns the `[account]` section, or `None` when no config file was loaded.
     fn cfg_acct(&self) -> Option<&AccountConfig> {
         self.loaded_config.map(|config| &config.account)
     }
+    /// Returns whether a config file was loaded.
     const fn has_config(&self) -> bool {
         self.loaded_config.is_some()
     }
@@ -135,21 +161,27 @@ impl RenderContext<'_> {
 }
 
 // Stateless display helpers (pure, no context needed).
+/// Formats an optional string, rendering `None` as `(not set)`.
 fn opt_str(value: Option<&str>) -> String {
     value.unwrap_or("(not set)").to_owned()
 }
+/// Formats an optional path for display, rendering `None` as `(not set)`.
 fn opt_path(value: Option<&Path>) -> String {
     value.map_or_else(|| "(not set)".to_owned(), |path| path.display().to_string())
 }
+/// Formats an optional `u64`, rendering `None` as `(not set)`.
 fn opt_u64(value: Option<u64>) -> String {
     value.map_or_else(|| "(not set)".to_owned(), |n| n.to_string())
 }
+/// Formats an optional `u32`, rendering `None` as `(not set)`.
 fn opt_u32(value: Option<u32>) -> String {
     value.map_or_else(|| "(not set)".to_owned(), |n| n.to_string())
 }
+/// Formats an optional `u16`, rendering `None` as the default HTTP port (`80`).
 fn opt_u16(value: Option<u16>) -> String {
     value.map_or_else(|| defaults::run::HTTP_PORT.to_string(), |n| n.to_string())
 }
+/// Formats an optional boolean, rendering `None` as `false`.
 fn opt_bool(value: Option<bool>) -> String {
     value.unwrap_or(false).to_string()
 }
@@ -171,21 +203,34 @@ fn opt_bool(value: Option<bool>) -> String {
 // its default — preserved by storing `json_source` and `text_source`
 // independently. The golden fixture exercises this with `connect_timeout = 15`.
 
+/// One rendered configuration field shared by the JSON and text emitters.
 struct FieldEntry {
+    /// JSON key for this field (for `[global]` fields, also the clap argument id).
     key: &'static str,
+    /// Pre-aligned label (including ` = `) for text output.
     text_label: &'static str,
+    /// Typed value emitted in JSON output.
     json_value: JsonValue,
+    /// Pre-formatted value emitted in text output.
     text_value: String,
+    /// Source label for JSON output, or `None` when `verbose` is off.
     json_source: Option<&'static str>,
+    /// Source label for text output, or `None` when `verbose` is off.
     text_source: Option<&'static str>,
 }
 
+/// Intermediate representation of all configuration sections to render.
 struct Ir {
+    /// Fields of the always-present `[global]` section.
     global: Vec<FieldEntry>,
+    /// Fields of the `[run]` section, or `None` when no config file was loaded.
     run: Option<Vec<FieldEntry>>,
+    /// Fields of the `[account]` section, or `None` when no config file was loaded.
     account: Option<Vec<FieldEntry>>,
 }
 
+/// Builds the IR: `[global]` always, `[run]` and `[account]` only when a config
+/// file was loaded.
 fn build_ir(ctx: &RenderContext<'_>) -> Ir {
     Ir {
         global: build_global(ctx),
@@ -195,21 +240,26 @@ fn build_ir(ctx: &RenderContext<'_>) -> Ir {
 }
 
 // Conversions from raw types to JSON values.
+/// Converts any value implementing `Into<String>` into a JSON string.
 fn jstr<S>(text: S) -> JsonValue
 where
     S: Into<String>,
 {
     JsonValue::String(text.into())
 }
+/// Converts an optional string into a JSON string, or `null` for `None`.
 fn jopt_str(text: Option<&str>) -> JsonValue {
     text.map_or(JsonValue::Null, jstr)
 }
+/// Converts an optional path into a JSON string of its display form, or `null` for `None`.
 fn jopt_path(path: Option<&Path>) -> JsonValue {
     path.map_or(JsonValue::Null, |given| jstr(given.display().to_string()))
 }
+/// Converts an optional `u64` into a JSON number, or `null` for `None`.
 fn jopt_u64(value: Option<u64>) -> JsonValue {
     value.map_or(JsonValue::Null, |n| JsonValue::Number(n.into()))
 }
+/// Converts an optional `u32` into a JSON number, or `null` for `None`.
 fn jopt_u32(value: Option<u32>) -> JsonValue {
     value.map_or(JsonValue::Null, |n| JsonValue::Number(n.into()))
 }
@@ -217,6 +267,7 @@ fn jopt_u32(value: Option<u32>) -> JsonValue {
 // Per-field push! macro keeps each section table compact and readable.
 // Without it, rustfmt explodes 5-arg `push(...)` calls into 6 lines apiece,
 // inflating the section tables to ~140 LOC of pure boilerplate.
+/// Pushes a `FieldEntry` with the given key, label, values and source labels.
 macro_rules! field {
     ($vec:ident, $key:literal, $label:literal, $jv:expr, $tv:expr,
      $jsrc:expr, $tsrc:expr) => {
@@ -231,6 +282,7 @@ macro_rules! field {
     };
 }
 
+/// Builds the `[global]` field entries in render order.
 fn build_global(ctx: &RenderContext<'_>) -> Vec<FieldEntry> {
     let mut out = Vec::with_capacity(10);
     global_push_identity(&mut out, ctx);
@@ -378,6 +430,9 @@ fn global_push_network(out: &mut Vec<FieldEntry>, ctx: &RenderContext<'_>) {
     );
 }
 
+/// Builds the `[run]` field entries in render order. JSON sources come from
+/// `json_value_has_non_default`; text sources come from whether the config
+/// field is `Some`.
 fn build_run(ctx: &RenderContext<'_>, cfg_run: &RunConfig) -> Vec<FieldEntry> {
     let mut out = Vec::with_capacity(24);
     {
@@ -413,6 +468,11 @@ fn build_run(ctx: &RenderContext<'_>, cfg_run: &RunConfig) -> Vec<FieldEntry> {
     out
 }
 
+/// Callback used by the `[run]` builders to append one field entry.
+///
+/// The arguments are key, text label, JSON value, text value, and whether the
+/// config file set the field (used for the text source; JSON derives its
+/// source from the value).
 type RunPush<'ctx> = dyn FnMut(&'static str, &'static str, JsonValue, String, bool) + 'ctx;
 
 /// Certificate subject fields, in render order.
@@ -663,6 +723,7 @@ fn json_value_has_non_default(value: &JsonValue) -> bool {
         && *value != serde_json::json!(defaults::run::CERT_KEY_ALGORITHM)
 }
 
+/// Builds the `[account]` field entries in render order.
 fn build_account(ctx: &RenderContext<'_>, account: &AccountConfig) -> Vec<FieldEntry> {
     let mut out = Vec::with_capacity(3);
     let mut push = |key: &'static str,
@@ -719,6 +780,12 @@ fn build_account(ctx: &RenderContext<'_>, account: &AccountConfig) -> Vec<FieldE
 
 // ─── JSON renderer ────────────────────────────────────────────────────────────
 
+/// Writes the intermediate representation as a pretty-printed JSON object.
+///
+/// # Errors
+///
+/// Fails only if `serde_json::to_string_pretty` fails to serialize the assembled
+/// JSON value.
 fn render_json(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
     // Header keys (insertion order is authoritative under serde_json::Map).
     let mut obj = serde_json::json!({
@@ -758,6 +825,7 @@ fn render_json(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
 
 // ─── Text renderer ────────────────────────────────────────────────────────────
 
+/// Writes the intermediate representation as aligned plain text.
 fn render_text(ctx: &RenderContext<'_>, ir: &Ir) {
     outln!("# Effective configuration");
     if ctx.config_mode {

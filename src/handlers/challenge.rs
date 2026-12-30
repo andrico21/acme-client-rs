@@ -20,6 +20,20 @@ use crate::types::Identifier;
 use crate::{build_client, outln};
 
 use super::check_wildcard_compatible;
+/// Serves an HTTP-01 challenge, either from a standalone listener or by
+/// writing a webroot file for an existing web server.
+///
+/// With `challenge_dir` set, writes the key authorization to
+/// `<dir>/.well-known/acme-challenge/<token>`, waits for Enter (or Ctrl-C when
+/// silent or stdout is dead), then removes the file (best-effort); otherwise
+/// binds `0.0.0.0:port` and serves concurrent probes until cancelled.
+///
+/// # Errors
+///
+/// Fails if the password or key file cannot be read or decrypted, the key
+/// authorization cannot be computed, the challenge file cannot be created or
+/// written, `wait_for_enter` sees a closed stdout, or binding/listening on
+/// `port` fails (e.g. in use or privileged).
 // NOT cancel-safe: binds TCP listener and serves a single challenge
 // response, or writes a challenge file via a detached `spawn_blocking`
 // task. Drop releases the listener (CA poll will then fail), and a drop
@@ -84,6 +98,17 @@ pub(crate) async fn cmd_serve_http01(
     }
 }
 
+/// Prints the DNS-01 TXT record name and value for `domain` and `token`.
+///
+/// The record name is `_acme-challenge.<domain>` (with a leading `*.`
+/// stripped); the value is `base64url(SHA-256(keyAuthorization))`. Emits JSON
+/// or text unless `--silent`.
+///
+/// # Errors
+///
+/// Fails if `domain` is not a valid DNS name, the password or account key file
+/// cannot be read or decrypted, or the key thumbprint or record name cannot be
+/// computed.
 // cancel-safe: prints DNS-01 setup instructions; pure compute + stdout.
 pub(crate) async fn cmd_show_dns01(cli: &Cli, domain: &str, token: &ChallengeToken) -> Result<()> {
     let dns = DnsName::parse(domain).context("invalid --domain for show-dns-01")?;
@@ -125,6 +150,18 @@ pub(crate) async fn cmd_show_dns01(cli: &Cli, domain: &str, token: &ChallengeTok
     Ok(())
 }
 
+/// Prints the DNS-PERSIST-01 TXT record for `domain` and the account URI.
+///
+/// `persist_until` is an optional Unix timestamp. If no account URL is
+/// configured, looks up the existing account, or creates one when `agree_tos`
+/// is set. Emits JSON or text unless `--silent`.
+///
+/// # Errors
+///
+/// Fails if the domain, issuer domain name, or policy is invalid; `build_client`
+/// fails (invalid directory or account URL, unreadable password or key file, or
+/// directory fetch/parse); account lookup or creation fails; or the record
+/// name, account URI, or TXT value is rejected.
 // cancel-safe: prints DNS-PERSIST-01 setup instructions; pure compute + stdout.
 pub(crate) async fn cmd_show_dns_persist01(
     cli: &Cli,
@@ -196,6 +233,20 @@ pub(crate) async fn cmd_show_dns_persist01(
     Ok(())
 }
 
+/// Pre-authorizes one identifier via the CA's `newAuthz` endpoint and prints it.
+///
+/// `challenge_type` must be one of `http-01`, `dns-01`, `tls-alpn-01`, or
+/// `dns-persist-01`; wildcards require a DNS-based type. `domain` may be a DNS
+/// name or an IP literal. If no account URL is configured, looks up the
+/// existing account, or creates one when `agree_tos` is set.
+///
+/// # Errors
+///
+/// Fails if `challenge_type` is unknown, a wildcard is paired with a non-DNS
+/// challenge, `domain` is not a valid identifier, `build_client` fails, account
+/// lookup/creation fails, `new_authorization` fails (no `newAuthz` in the
+/// directory, HTTP/ACME error, or invalid response), or key authorization
+/// cannot be computed.
 // NOT cancel-safe: creates newAuthz on CA. Drop after POST cannot undo.
 pub(crate) async fn cmd_pre_authorize(
     cli: &Cli,

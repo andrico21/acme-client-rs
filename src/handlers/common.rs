@@ -46,6 +46,14 @@ pub(crate) fn advertised_profile_names(available: &HashMap<String, String>) -> S
 
 /// Check whether a DNS TXT record with the expected value exists, using the
 /// configured [`DnsChecker`]. Comparison is byte-exact (no substring match).
+///
+/// # Errors
+///
+/// Fails if `name` cannot be converted to a hickory DNS name (not expected for
+/// a validated [`DnsName`]), if `checker` is in authoritative mode and an NS
+/// lookup fails or no authoritative nameserver resolves for the zone, or if
+/// the TXT lookup fails for any reason other than "no records found" (which
+/// yields `Ok(false)`).
 // cancel-safe: single DNS lookup; pure read.
 pub(crate) async fn dns_txt_check(
     checker: &DnsChecker,
@@ -62,6 +70,13 @@ pub(crate) async fn dns_txt_check(
 /// The decoded HMAC bytes are wrapped in [`secrecy::SecretSlice`] immediately
 /// after base64url decode so callers never hold a plain `Vec<u8>`; the only
 /// sanctioned exposure point is [`crate::jws::AccountKey::sign_eab`].
+///
+/// Returns `Ok(None)` when both arguments are `None`.
+///
+/// # Errors
+///
+/// Fails if only one of `kid` and `hmac_key_b64` is `Some`, or if the key is
+/// not valid unpadded base64url.
 pub(crate) fn parse_eab(
     kid: Option<&str>,
     hmac_key_b64: Option<&str>,
@@ -87,6 +102,11 @@ pub(crate) fn parse_eab(
 /// DNS-based challenges. dns-persist-01 (the persistent-DNS draft) is also
 /// accepted because it publishes to the same zone. http-01 and tls-alpn-01
 /// must hit a literal hostname and cannot satisfy `*.example.com`.
+///
+/// # Errors
+///
+/// Fails if any domain starts with `*.` and `challenge_type` is neither
+/// `Dns01` nor `DnsPersist01`.
 pub(crate) fn check_wildcard_compatible<S>(
     domains: &[S],
     challenge_type: &ChallengeType,
@@ -131,6 +151,12 @@ pub(crate) fn is_challenge_failed(ch: &Challenge) -> bool {
 /// Every caller prints its prompt through `outln!`. If stdout is a closed pipe
 /// that prompt was silently dropped, so waiting on stdin would hang forever
 /// with nothing on screen explaining why. Fail with a directive error instead.
+///
+/// # Errors
+///
+/// Fails if stdout has already been observed as closed (a broken pipe was
+/// latched by an earlier write). The result of the blocking stdin read,
+/// including a spawn/join error, is ignored.
 // NOT cancel-safe: parks on a blocking stdin read; cancellation abandons the
 // spawn_blocking task, which stays parked until the process exits.
 pub(crate) async fn wait_for_enter() -> Result<()> {

@@ -12,6 +12,23 @@ use crate::client::compute_cert_id;
 use crate::csr::pem_to_der;
 use crate::{build_client, outln};
 
+/// Revokes the certificate at `cert_path` with the ACME server and reports the
+/// result unless `--silent` is set.
+///
+/// `reason` is an optional RFC 5280 §5.3.1 revocation reason code sent as-is;
+/// `None` omits it. Without `--account-url`, the account is looked up for the
+/// key, or created (accepting the CA's terms) when `agree_tos` is true.
+///
+/// # Errors
+///
+/// Fails if `build_client` fails (directory URL, account key/password, HTTP
+/// client setup, directory fetch/parse or advertised URLs, or invalid
+/// `--account-url`), if `lookup_account` fails (no account for the key,
+/// transport, CA rejection, invalid location, or invalid response JSON), if
+/// `create_account` fails (EAB required, transport, CA rejection, invalid
+/// location, or invalid response JSON), if the certificate file cannot be read
+/// or is not valid PEM, or if `revoke_certificate` fails (server lacks
+/// `revokeCert`, transport, or CA rejection).
 // NOT cancel-safe: revokes certificate on CA — irreversible side effect.
 pub(crate) async fn cmd_revoke(
     cli: &Cli,
@@ -50,6 +67,28 @@ pub(crate) async fn cmd_revoke(
     Ok(())
 }
 
+/// Queries ACME Renewal Information (ARI, RFC 9773) for the certificate at
+/// `cert_path` and prints the renewal window and optional `Retry-After` in
+/// seconds unless `--silent` is set.
+///
+/// It also prints the `CertID` and optional explanation URL; in text mode it
+/// reports whether the current UTC time is before, inside, or after the
+/// suggested window.
+///
+/// The `CertID` is the unpadded base64url encoding of the AKI `keyIdentifier`,
+/// a `.`, and the unpadded base64url encoding of the DER-encoded serial number
+/// without its tag and length bytes (RFC 9773 §4.1).
+///
+/// # Errors
+///
+/// Fails if `build_client` fails (directory URL, account key/password, HTTP
+/// client setup, directory fetch/parse or advertised URLs, or invalid
+/// `--account-url`), if the certificate file cannot be read or is not valid
+/// PEM, if `compute_cert_id` fails (invalid X.509, missing or malformed
+/// Authority Key Identifier extension, or missing `keyIdentifier`), or if
+/// `get_renewal_info` fails (server lacks `renewalInfo`, invalid ARI URL,
+/// transport, CA rejection, invalid response JSON, or an invalid suggested
+/// window: non-RFC 3339 timestamp or `end` not after `start`).
 // cancel-safe: queries ARI endpoint; pure read.
 pub(crate) async fn cmd_renewal_info(cli: &Cli, cert_path: &Path) -> Result<()> {
     let client = build_client(cli).await?;

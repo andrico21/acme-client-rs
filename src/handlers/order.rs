@@ -20,6 +20,13 @@ use crate::sanitize::{untrusted_block, untrusted_inline};
 use crate::types::Identifier;
 use crate::{build_client, outln};
 
+/// Creates a new ACME order for `domains`, optionally under a named profile, and prints the order URL, status, finalize URL, and authorizations.
+///
+/// When `profile` is given and the directory advertises profiles that do not include it, a warning is logged; the order is still submitted.
+///
+/// # Errors
+///
+/// Fails if `build_client` fails (invalid directory URL, account key/password loading, HTTP client setup, directory fetch/parse or advertised URLs, or invalid `--account-url`), if any domain is not a valid DNS or IP identifier, or if `new_order` fails (transport, CA rejection, missing or invalid `Location` header, or invalid order JSON).
 // NOT cancel-safe: calls `new_order`, which creates a rate-limit-consuming
 // order on the CA. Cancellation cannot undo it; the order is only recoverable
 // by listing the account's orders.
@@ -71,6 +78,13 @@ pub(crate) async fn cmd_order(
     Ok(())
 }
 
+/// Fetches the ACME directory and prints the certificate profiles advertised in `meta.profiles`.
+///
+/// Emits a notice in text mode (and `profiles: null` in JSON) when the directory does not advertise profiles.
+///
+/// # Errors
+///
+/// Fails if the directory URL is rejected, the HTTP client cannot be built, the directory GET fails or returns a non-success status, or the directory body does not parse as an ACME directory.
 // cancel-safe: single HTTP GET to list profiles; pure read.
 pub(crate) async fn cmd_list_profiles(cli: &Cli) -> Result<()> {
     let (tls, net) = client::policies_from_cli_flags(NetFlags {
@@ -116,6 +130,11 @@ pub(crate) async fn cmd_list_profiles(cli: &Cli) -> Result<()> {
     Ok(())
 }
 
+/// Fetches the authorization at `url` and prints its identifier, status, and challenges.
+///
+/// # Errors
+///
+/// Fails if URL validation or parsing fails, if `build_client` fails, or if `get_authorization` fails (transport, CA rejection, or a body that does not parse as a valid authorization, including an invalid identifier).
 // NOT cancel-safe: signed POST-as-GET consumes a nonce; cancellation mid-flight
 // leaks it. Authorization state itself is read-only, so retry is safe.
 pub(crate) async fn cmd_get_authz(cli: &Cli, url: &str) -> Result<()> {
@@ -164,6 +183,11 @@ pub(crate) async fn cmd_get_authz(cli: &Cli, url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Tells the CA that the challenge at `url` is ready and prints the returned challenge status.
+///
+/// # Errors
+///
+/// Fails if URL validation or parsing fails, if `build_client` fails, or if `respond_to_challenge` fails (transport, CA rejection, or an unparseable body).
 // NOT cancel-safe: signals CA to validate. Drop after POST cannot recall
 // the request — CA may proceed with validation regardless.
 pub(crate) async fn cmd_respond_challenge(cli: &Cli, url: &str) -> Result<()> {
@@ -186,6 +210,13 @@ pub(crate) async fn cmd_respond_challenge(cli: &Cli, url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Generates a CSR key for `domains`, saves the private key to `key_output`, and submits the CSR to `finalize_url`.
+///
+/// The key is encrypted when `key_password` is given (it takes precedence over `key_password_file`) or when the trimmed first line of `key_password_file` is non-empty; `force` permits overwriting an existing regular key file (a symlink is still refused).
+///
+/// # Errors
+///
+/// Fails if URL validation or parsing fails, any domain is invalid, `build_client` fails, the password file cannot be read, CSR generation or encryption fails or panics in a blocking task, the key write fails (including a path refused by the guard, an existing file without `force`, or a symlink even with `force`) or its blocking task panics, or the finalize request fails (transport or CA rejection) or its response is invalid JSON.
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per command-line option"
@@ -299,6 +330,11 @@ pub(crate) async fn cmd_finalize(
     Ok(())
 }
 
+/// Fetches the order at `url` and prints its status and certificate URL, if issued.
+///
+/// # Errors
+///
+/// Fails if URL validation or parsing fails, if `build_client` fails, or if `poll_order` fails (transport, CA rejection, or an unparseable body).
 // NOT cancel-safe: signed POST-as-GET consumes a nonce; cancellation mid-flight
 // leaks it. Order state itself is read-only, so retry is safe.
 pub(crate) async fn cmd_poll_order(cli: &Cli, url: &str) -> Result<()> {
@@ -332,6 +368,11 @@ pub(crate) async fn cmd_poll_order(cli: &Cli, url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Downloads the issued certificate chain from `url` and writes it to `output`.
+///
+/// # Errors
+///
+/// Fails if the path guard refuses `output` or its check task panics, URL validation or parsing fails, `build_client` fails, `download_certificate` fails (transport, CA rejection, or non-UTF-8 body), or writing `output` fails.
 // NOT cancel-safe: downloads certificate then writes to disk. Drop between
 // download and write loses the issued cert (re-download possible only if
 // the URL is preserved externally).
