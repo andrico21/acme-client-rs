@@ -212,6 +212,8 @@ pub(crate) async fn cmd_run(
         renewal::RenewalDecision::Reissue | renewal::RenewalDecision::Renew => {}
     }
 
+    finalize::check_outputs(&ctx).await?;
+
     let mut client = account_step::create_or_lookup(&mut ctx).await?;
 
     if ctx.pre_authorize {

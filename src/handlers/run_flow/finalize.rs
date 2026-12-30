@@ -302,6 +302,32 @@ async fn run_cert_issued_hook(ctx: &RunContext<'_>, key_encrypted: bool) -> Resu
     Ok(())
 }
 
+/// Check both output paths before anything is ordered. A certificate that
+/// cannot be saved is wasted and still counts against the CA's rate limits.
+// cancel-safe: at worst leaves an empty temporary file or a new directory.
+pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
+    let keeps_key_file = match ctx.reuse_key {
+        Some(src) => paths_resolve_same(src, ctx.key_output).await,
+        None => false,
+    };
+    if !keeps_key_file && paths_resolve_same(&ctx.cli.account_key, ctx.key_output).await {
+        anyhow::bail!(
+            "--key-output {} is the account key; choose another path",
+            ctx.key_output.display()
+        );
+    }
+    let key = (!keeps_key_file).then(|| ctx.key_output.to_path_buf());
+    let cert = ctx.cert_output.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if let Some(key) = key {
+            crate::fs_secure::check_secret_target(&key).context("cannot write --key-output")?;
+        }
+        crate::fs_secure::check_plain_target(&cert).context("cannot write --cert-output")
+    })
+    .await
+    .context("output check task panicked")?
+}
+
 // cancel-safe: read-only canonicalize lookups, no side effects.
 async fn paths_resolve_same(a: &std::path::Path, b: &std::path::Path) -> bool {
     match (

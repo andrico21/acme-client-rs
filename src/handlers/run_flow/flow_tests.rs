@@ -298,3 +298,72 @@ async fn renewal_overwrites_existing_key_without_force() -> Result<()> {
     assert!(flow.read("key.pem")?.contains("PRIVATE KEY"));
     Ok(())
 }
+
+// ── Unusable output paths are found before anything is ordered ──────────────
+
+#[tokio::test]
+async fn unwritable_cert_output_refused_before_order() -> Result<()> {
+    let flow = Flow::new().await?;
+    let dir = flow.path("cert-dir");
+    std::fs::create_dir(&dir)?;
+    let err = error_of(flow.run_to(&dir, &flow.path("key.pem"), &[]).await);
+    assert!(err.contains("--cert-output"), "{err}");
+    assert!(flow.orders()?.is_empty(), "no order may be placed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn unwritable_key_dir_refused_before_order() -> Result<()> {
+    let flow = Flow::new().await?;
+    std::fs::write(flow.path("file"), "not a directory")?;
+    let key = flow.path("file").join("key.pem");
+    let err = error_of(flow.run_to(&flow.path("cert.pem"), &key, &[]).await);
+    assert!(err.contains("--key-output"), "{err}");
+    assert!(flow.orders()?.is_empty(), "no order may be placed");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn symlinked_key_refused_before_order() -> Result<()> {
+    let flow = Flow::new().await?;
+    flow.write_old_pair()?;
+    std::fs::rename(flow.path("key.pem"), flow.path("real.pem"))?;
+    std::os::unix::fs::symlink(flow.path("real.pem"), flow.path("key.pem"))?;
+    let err = error_of(flow.run(&["--days", "9999"]).await);
+    assert!(err.contains("symlink"), "{err}");
+    assert_eq!(flow.read("real.pem")?, OLD_KEY);
+    assert!(flow.orders()?.is_empty(), "no order may be placed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn account_key_as_key_output_refused() -> Result<()> {
+    let flow = Flow::new().await?;
+    flow.write_old_pair()?;
+    let account_key = flow.read("account.key")?;
+    let err = error_of(
+        flow.run_to(
+            &flow.path("cert.pem"),
+            &flow.path("account.key"),
+            &["--days", "9999"],
+        )
+        .await,
+    );
+    assert!(err.contains("is the account key"), "{err}");
+    assert_eq!(flow.read("account.key")?, account_key);
+    assert!(flow.orders()?.is_empty(), "no order may be placed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn output_checks_leave_no_files_behind() -> Result<()> {
+    let flow = Flow::new().await?;
+    flow.run(&[]).await?;
+    let mut names: Vec<String> = std::fs::read_dir(flow.tmp.path())?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<_>>()?;
+    names.sort();
+    assert_eq!(names, ["account.key", "cert.pem", "key.pem"]);
+    Ok(())
+}

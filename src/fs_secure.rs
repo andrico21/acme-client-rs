@@ -42,19 +42,7 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
         );
     }
 
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if !parent.exists() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create parent directory {}", parent.display()))?;
-    }
-
-    let file_name = path
-        .file_name()
-        .with_context(|| format!("invalid output path {}", path.display()))?
-        .to_string_lossy();
+    let (parent, file_name) = ensure_parent_dir(path)?;
 
     // Create the temp file under an unpredictable, randomly-suffixed name with
     // `O_EXCL` (`create_new`) and never `remove_file` an existing temp first:
@@ -78,6 +66,65 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
     fsync_dir(parent).with_context(|| format!("failed to fsync directory {}", parent.display()))?;
 
     Ok(())
+}
+
+/// Create the parent directory of `path` if it is missing, and return it with
+/// the file name.
+fn ensure_parent_dir(path: &Path) -> Result<(&Path, std::borrow::Cow<'_, str>)> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.exists() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create parent directory {}", parent.display()))?;
+    }
+    let file_name = path
+        .file_name()
+        .with_context(|| format!("invalid output path {}", path.display()))?
+        .to_string_lossy();
+    Ok((parent, file_name))
+}
+
+/// Check that a file can be created next to `path`, by creating and removing
+/// an empty temporary one. Creates a missing parent directory.
+fn check_can_create(path: &Path) -> Result<()> {
+    let (parent, file_name) = ensure_parent_dir(path)?;
+    let tmp_path = write_unique_temp_file(parent, &file_name, b"")?;
+    std::fs::remove_file(&tmp_path)
+        .with_context(|| format!("failed to remove temp file {}", tmp_path.display()))
+}
+
+/// Check that [`write_secret_file`] with [`Overwrite::Allow`] could write
+/// `path`, without changing it.
+pub(crate) fn check_secret_target(path: &Path) -> Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            bail!(
+                "refusing to overwrite symlink {} (remove it manually)",
+                path.display()
+            );
+        }
+        if meta.is_dir() {
+            bail!("{} is a directory", path.display());
+        }
+    }
+    check_can_create(path)
+}
+
+/// Check that `std::fs::write` could write `path`, without changing it.
+pub(crate) fn check_plain_target(path: &Path) -> Result<()> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => bail!("{} is a directory", path.display()),
+        Ok(meta) if meta.is_file() => std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map(drop)
+            .with_context(|| format!("{} is not writable", path.display())),
+        // A device or a pipe: opening it could block or have side effects.
+        Ok(_) => Ok(()),
+        Err(_) => check_can_create(path),
+    }
 }
 
 const TEMP_NAME_RETRIES: u32 = 8;
