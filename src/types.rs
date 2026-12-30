@@ -25,14 +25,20 @@ use crate::sanitize::untrusted_inline;
 /// type" filter skip it, rather than failing the whole order parse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChallengeType {
+    /// ACME `http-01` challenge (RFC 8555 §8.3).
     Http01,
+    /// ACME `dns-01` challenge (RFC 8555 §8.4).
     Dns01,
+    /// ACME `tls-alpn-01` challenge (RFC 8737).
     TlsAlpn01,
+    /// `dns-persist-01` challenge (draft-ietf-acme-dns-persist).
     DnsPersist01,
+    /// Unrecognized wire challenge type, kept verbatim for forward compatibility.
     Unknown(String),
 }
 
 impl ChallengeType {
+    /// Wire-format challenge type string, e.g. `http-01`; `Unknown` returns its stored text.
     pub(crate) const fn as_str(&self) -> &str {
         match self {
             Self::Http01 => "http-01",
@@ -43,6 +49,12 @@ impl ChallengeType {
         }
     }
 
+    /// Parse a challenge type string, accepting only the four known types.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `text` is not one of `http-01`, `dns-01`, `tls-alpn-01`, or
+    /// `dns-persist-01`.
     pub(crate) fn parse_strict(text: &str) -> Result<Self> {
         match text {
             "http-01" => Ok(Self::Http01),
@@ -106,14 +118,21 @@ impl<'de> Deserialize<'de> for ChallengeType {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Directory {
+    /// URL that issues fresh replay nonces (`newNonce`).
     pub new_nonce: url::Url,
+    /// URL for account registration and lookup (`newAccount`).
     pub new_account: url::Url,
+    /// URL for submitting new orders (`newOrder`).
     pub new_order: url::Url,
+    /// Pre-authorization endpoint (`newAuthz`); `None` when the CA does not support pre-authorization.
     pub new_authz: Option<url::Url>,
     /// Absent when the CA offers no revocation.
     pub revoke_cert: Option<url::Url>,
+    /// URL for account key rollover (`keyChange`).
     pub key_change: url::Url,
+    /// ACME Renewal Information endpoint (`renewalInfo`); `None` when the CA does not support ARI.
     pub renewal_info: Option<url::Url>,
+    /// Optional CA metadata; `None` when the directory omits `meta`.
     pub meta: Option<DirectoryMeta>,
 }
 
@@ -123,10 +142,16 @@ pub(crate) struct Directory {
     dead_code,
     reason = "RFC 8555 wire shape; unread fields kept for forward-compat"
 )]
+/// CA metadata advertised in the directory's `meta` object; every field is optional.
 pub(crate) struct DirectoryMeta {
+    /// URL of the CA's terms of service, if advertised.
     pub terms_of_service: Option<String>,
+    /// URL of the CA's website, if advertised.
     pub website: Option<String>,
+    /// CAA issuer domain names the CA recognizes as itself when validating CAA
+    /// `issue`/`issuewild` records, if advertised.
     pub caa_identities: Option<Vec<String>>,
+    /// Whether the CA requires External Account Binding; `None` when the field is absent.
     pub external_account_required: Option<bool>,
     /// Certificate profiles (draft-ietf-acme-profiles-01 §3).
     /// Maps profile name → human-readable description.
@@ -151,6 +176,12 @@ impl DnsName {
     /// Validate and normalize `input` from a user-controlled source (CLI
     /// `--domain`, config file), returning a `DnsName` whose inner string
     /// is the canonical form. Lowercases, IDN A-label conversion, etc.
+    ///
+    /// # Errors
+    ///
+    /// Fails if [`validate_and_normalize_dns`] rejects `input` (empty input,
+    /// misplaced `*`, IDN conversion failure, disallowed characters, or
+    /// label/length limits).
     pub(crate) fn parse(input: &str) -> Result<Self> {
         Ok(Self(validate_and_normalize_dns(input)?))
     }
@@ -161,6 +192,11 @@ impl DnsName {
     /// the CA to echo identifiers verbatim, so a server returning
     /// `Example.COM` is non-conformant (and is the canonical SEC-04
     /// argv-injection vector if accepted and silently normalized).
+    ///
+    /// # Errors
+    ///
+    /// Fails if [`validate_and_normalize_dns`] rejects `input`, or if the
+    /// normalized form differs from `input` (e.g. uppercase or a trailing dot).
     pub(crate) fn parse_canonical(input: &str) -> Result<Self> {
         let normalized = validate_and_normalize_dns(input)?;
         if normalized != input {
@@ -178,6 +214,11 @@ impl DnsName {
     /// `_acme-challenge.example.com`). Unlike [`DnsName::parse`], which is
     /// LDH-only for certificate identifiers, this permits the leading `_`
     /// service label. NOT for certificate identifiers.
+    ///
+    /// # Errors
+    ///
+    /// Fails if [`validate_and_normalize_record_name`] rejects `input` (same
+    /// rules as DNS identifiers, with `_` allowed in any label).
     pub(crate) fn parse_record_name(input: &str) -> Result<Self> {
         Ok(Self(validate_and_normalize_record_name(input)?))
     }
@@ -223,18 +264,28 @@ impl TryFrom<String> for DnsName {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "lowercase")]
 pub(crate) enum Identifier {
+    /// DNS identifier; the value is a validated canonical [`DnsName`].
     Dns(DnsName),
+    /// IP address identifier; the value is a parsed [`IpAddr`].
     Ip(IpAddr),
 }
 
 impl Identifier {
     /// Construct a DNS identifier from raw input, validating + normalizing.
+    ///
+    /// # Errors
+    ///
+    /// Fails if [`DnsName::parse`] rejects `value`.
     pub(crate) fn dns(value: &str) -> Result<Self> {
         Ok(Self::Dns(DnsName::parse(value)?))
     }
 
     /// Construct an IP identifier per RFC 8738. IPv6 is normalized to
     /// RFC 5952 form by the `IpAddr` round-trip.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `value` does not parse as an IPv4 or IPv6 address.
     pub(crate) fn ip(value: &str) -> Result<Self> {
         let addr: IpAddr = value
             .parse()
@@ -251,6 +302,11 @@ impl Identifier {
     /// - Unbalanced brackets (`[::1`, `::1]`) → error, never silently
     ///   reinterpreted as a DNS name
     /// - Anything else → [`Identifier::Dns`] via [`DnsName::parse`]
+    ///
+    /// # Errors
+    ///
+    /// Fails if `value` has unbalanced brackets, a bracketed payload that is
+    /// not an IP address, or a DNS fallback rejected by [`DnsName::parse`].
     pub(crate) fn from_str_auto(value: &str) -> Result<Self> {
         match value.strip_circumfix("[", "]") {
             // Balanced brackets are the IPv6-literal form and nothing else:
@@ -323,7 +379,9 @@ impl Display for Identifier {
 /// they use a distinct entry point that permits it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UnderscorePolicy {
+    /// Reject `_` in every label (certificate identifiers).
     Reject,
+    /// Allow `_` anywhere in the normalized name (challenge record names).
     AllowServiceLabel,
 }
 
@@ -333,6 +391,13 @@ enum UnderscorePolicy {
 ///
 /// Rejects `_`; use [`validate_and_normalize_record_name`] for
 /// ACME challenge record names that need a leading `_` service label.
+///
+/// # Errors
+///
+/// Fails if `input` is empty, has a misplaced `*`, fails IDN conversion,
+/// contains disallowed characters, or has an empty label, a label that
+/// starts or ends with `-` or exceeds 63 octets, or has a normalized base
+/// name over 253 octets (any `*.` prefix is not counted).
 pub(crate) fn validate_and_normalize_dns(input: &str) -> Result<String> {
     validate_and_normalize_dns_with(input, UnderscorePolicy::Reject)
 }
@@ -344,6 +409,11 @@ pub(crate) fn validate_and_normalize_dns(input: &str) -> Result<String> {
 /// Same label/length/IDN rules as
 /// [`validate_and_normalize_dns`]; only the underscore is additionally
 /// allowed. NOT for certificate identifiers.
+///
+/// # Errors
+///
+/// Fails for the same reasons as [`validate_and_normalize_dns`], except
+/// that `_` is allowed.
 pub(crate) fn validate_and_normalize_record_name(input: &str) -> Result<String> {
     validate_and_normalize_dns_with(input, UnderscorePolicy::AllowServiceLabel)
 }
@@ -360,6 +430,13 @@ pub(crate) fn validate_and_normalize_record_name(input: &str) -> Result<String> 
 ///    which lowercases ASCII, validates the labels, and converts any
 ///    U-labels to A-labels (`xn--…`) per RFC 5890. The wildcard prefix
 ///    is re-attached after IDN conversion (idna does not accept `*`).
+///
+/// # Errors
+///
+/// Fails if `input` is empty, has a misplaced `*`, fails IDN conversion,
+/// contains characters outside the allowed set, or has an empty label, a
+/// label that starts or ends with `-` or exceeds 63 octets, or a normalized
+/// base name over 253 octets (any `*.` prefix is not counted).
 fn validate_and_normalize_dns_with(input: &str, underscore: UnderscorePolicy) -> Result<String> {
     let trimmed = input.trim_end_matches('.');
     if trimmed.is_empty() {
@@ -425,6 +502,11 @@ fn validate_and_normalize_dns_with(input: &str, underscore: UnderscorePolicy) ->
 /// `IpAddr`'s own `FromStr`. This function remains as a no-op marker
 /// for callers that want to assert "yes, I validated this", and as the
 /// extension point for any future post-parse identifier checks.
+///
+/// # Errors
+///
+/// Never fails: it always returns `Ok(())`; validation happens during
+/// deserialization.
 #[expect(
     clippy::unnecessary_wraps,
     reason = "extension point: callers already handle a refusal"
@@ -435,13 +517,17 @@ pub(crate) const fn validate_server_identifier(_id: &Identifier) -> Result<()> {
 
 // ── Account (RFC 8555 §7.1.2, §7.3) ─────────────────────────────────────────
 
+/// Request body for `newAccount` (RFC 8555 §7.3); unset fields are omitted from JSON.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NewAccountRequest {
+    /// Whether the client agrees to the CA's terms of service; `None` omits the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terms_of_service_agreed: Option<bool>,
+    /// Contact URLs for the account (e.g. `mailto:`); `None` omits the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contact: Option<Vec<String>>,
+    /// External Account Binding JWS object; `None` omits the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_account_binding: Option<serde_json::Value>,
     /// RFC 8555 §7.3.1: forbids the server from creating an account, turning
@@ -451,6 +537,7 @@ pub(crate) struct NewAccountRequest {
     pub only_return_existing: Option<bool>,
 }
 
+/// Account object returned by the CA (RFC 8555 §7.1.2).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[expect(
@@ -458,17 +545,25 @@ pub(crate) struct NewAccountRequest {
     reason = "RFC 8555 wire shape; unread fields kept for forward-compat"
 )]
 pub(crate) struct Account {
+    /// Account status (`valid`, `deactivated`, or `revoked`).
     pub status: AccountStatus,
+    /// Contact URLs registered on the account, if any.
     pub contact: Option<Vec<String>>,
+    /// Whether the account agreed to the CA's terms of service, if reported.
     pub terms_of_service_agreed: Option<bool>,
+    /// URL listing the account's orders, if the CA advertises one.
     pub orders: Option<url::Url>,
 }
 
+/// Lifecycle status of an ACME account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum AccountStatus {
+    /// Account is in good standing.
     Valid,
+    /// Account was deactivated by the client.
     Deactivated,
+    /// Account was revoked by the CA.
     Revoked,
 }
 
@@ -482,19 +577,25 @@ impl Display for AccountStatus {
     }
 }
 
+/// Request body that deactivates an account (RFC 8555 §7.3.6).
 #[derive(Debug, Serialize)]
 pub(crate) struct DeactivateAccountRequest {
+    /// Desired account status; the deactivation flow sends `"deactivated"`.
     pub status: String,
 }
 
 // ── Order (RFC 8555 §7.1.3, §7.4) ───────────────────────────────────────────
 
+/// Request body for `newOrder` (RFC 8555 §7.4); unset optional fields are omitted.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NewOrderRequest {
+    /// Identifiers the certificate should cover.
     pub identifiers: Vec<Identifier>,
+    /// Requested notBefore date in RFC 3339 format; `None` omits the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_before: Option<String>,
+    /// Requested notAfter date in RFC 3339 format; `None` omits the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_after: Option<String>,
     /// ARI replacement indicator (RFC 9773 §5) - the certID of the cert being replaced.
@@ -505,6 +606,7 @@ pub(crate) struct NewOrderRequest {
     pub profile: Option<String>,
 }
 
+/// Order object returned by the CA (RFC 8555 §7.1.3).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[expect(
@@ -512,25 +614,39 @@ pub(crate) struct NewOrderRequest {
     reason = "RFC 8555 wire shape; unread fields kept for forward-compat"
 )]
 pub(crate) struct Order {
+    /// Order status (`pending`, `ready`, `processing`, `valid`, or `invalid`).
     pub status: OrderStatus,
+    /// Order expiry timestamp in RFC 3339 format, if the CA sets one.
     pub expires: Option<String>,
+    /// Identifiers included in the order.
     pub identifiers: Vec<Identifier>,
+    /// Requested notBefore date in RFC 3339 format, if the CA echoes one.
     pub not_before: Option<String>,
+    /// Requested notAfter date in RFC 3339 format, if the CA echoes one.
     pub not_after: Option<String>,
+    /// URLs of the authorizations that must be satisfied.
     pub authorizations: Vec<url::Url>,
+    /// URL to submit the CSR for finalization.
     pub finalize: url::Url,
+    /// URL of the issued certificate; `None` until the order is valid.
     pub certificate: Option<url::Url>,
     /// Certificate profile (draft-ietf-acme-profiles-01 §4).
     pub profile: Option<String>,
 }
 
+/// Lifecycle status of an ACME order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum OrderStatus {
+    /// Order awaits authorizations and finalization.
     Pending,
+    /// All authorizations are valid and the order is ready to finalize.
     Ready,
+    /// The CA is issuing the certificate.
     Processing,
+    /// The certificate has been issued.
     Valid,
+    /// The order failed or expired.
     Invalid,
 }
 
@@ -548,6 +664,7 @@ impl Display for OrderStatus {
 
 // ── Authorization (RFC 8555 §7.1.4) ─────────────────────────────────────────
 
+/// Authorization object for one identifier (RFC 8555 §7.1.4).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[expect(
@@ -555,21 +672,34 @@ impl Display for OrderStatus {
     reason = "RFC 8555 wire shape; unread fields kept for forward-compat"
 )]
 pub(crate) struct Authorization {
+    /// Identifier being authorized.
     pub identifier: Identifier,
+    /// Authorization status (`pending`, `valid`, `invalid`, `deactivated`, `expired`, or `revoked`).
     pub status: AuthorizationStatus,
+    /// Authorization expiry timestamp in RFC 3339 format, if the CA sets one.
     pub expires: Option<String>,
+    /// Challenges the client may complete to authorize the identifier.
     pub challenges: Vec<Challenge>,
+    /// `Some(true)` when the authorization is for a wildcard name; `None` when
+    /// the field is absent.
     pub wildcard: Option<bool>,
 }
 
+/// Lifecycle status of an ACME authorization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum AuthorizationStatus {
+    /// Authorization has not been completed.
     Pending,
+    /// Identifier is authorized.
     Valid,
+    /// Authorization attempt failed.
     Invalid,
+    /// Authorization was deactivated by the client.
     Deactivated,
+    /// Authorization has expired.
     Expired,
+    /// Authorization was revoked by the CA.
     Revoked,
 }
 
@@ -607,6 +737,12 @@ pub(crate) struct ChallengeToken(String);
 const MAX_CHALLENGE_TOKEN_LEN: usize = 128;
 
 impl ChallengeToken {
+    /// Validate a challenge token against the base64url alphabet `[A-Za-z0-9_-]`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `text` is empty, longer than 128 bytes, or contains any byte
+    /// outside `[A-Za-z0-9_-]`.
     pub(crate) fn parse(text: &str) -> Result<Self> {
         if text.is_empty() {
             bail!("ACME challenge token is empty");
@@ -630,6 +766,7 @@ impl ChallengeToken {
         Ok(Self(text.to_owned()))
     }
 
+    /// Borrow the validated token string.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -655,6 +792,7 @@ impl From<ChallengeToken> for String {
     }
 }
 
+/// Challenge object attached to an authorization (RFC 8555 §7.1.5).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[expect(
@@ -666,24 +804,35 @@ impl From<ChallengeToken> for String {
     reason = "the names follow the JSON fields of RFC 8555"
 )]
 pub(crate) struct Challenge {
+    /// Challenge type, deserialized from the JSON key `type`.
     #[serde(rename = "type")]
     pub challenge_type: ChallengeType,
+    /// URL used to respond to the challenge.
     pub url: url::Url,
+    /// Challenge status (`pending`, `processing`, `valid`, or `invalid`).
     pub status: ChallengeStatus,
+    /// Validation timestamp in RFC 3339 format, if the CA reported one.
     pub validated: Option<String>,
+    /// Challenge token, if the challenge type provides one.
     pub token: Option<ChallengeToken>,
+    /// Error details when validation failed.
     pub error: Option<AcmeError>,
     /// For dns-persist-01: issuer domain names provided by the CA.
     #[serde(default)]
     pub issuer_domain_names: Option<Vec<String>>,
 }
 
+/// Lifecycle status of an ACME challenge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ChallengeStatus {
+    /// Challenge has not been attempted.
     Pending,
+    /// The CA is validating the challenge.
     Processing,
+    /// Challenge validation succeeded.
     Valid,
+    /// Challenge validation failed.
     Invalid,
 }
 
@@ -700,15 +849,19 @@ impl Display for ChallengeStatus {
 
 // ── Pre-Authorization (RFC 8555 §7.4.1) ─────────────────────────────────────
 
+/// Request body for `newAuthz` pre-authorization (RFC 8555 §7.4.1).
 #[derive(Debug, Serialize)]
 pub(crate) struct NewAuthorizationRequest {
+    /// Identifier to pre-authorize.
     pub identifier: Identifier,
 }
 
 // ── Finalize (RFC 8555 §7.4) ────────────────────────────────────────────────
 
+/// Request body for order finalization (RFC 8555 §7.4).
 #[derive(Debug, Serialize)]
 pub(crate) struct FinalizeRequest {
+    /// Base64url-encoded DER CSR (unpadded).
     pub csr: String,
 }
 
@@ -724,32 +877,56 @@ pub(crate) struct FinalizeRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub(crate) enum AcmeErrorType {
+    /// `accountDoesNotExist`: the request specified an account that does not exist.
     AccountDoesNotExist,
     /// RFC 9773 §5: the certificate named in `replaces` already has a
     /// replacement.
     AlreadyReplaced,
+    /// `alreadyRevoked`: the certificate was already revoked.
     AlreadyRevoked,
+    /// `badCSR`: the CSR is unacceptable (e.g. due to a short key).
     BadCsr,
+    /// `badNonce`: the client sent an unacceptable anti-replay nonce (e.g. invalid or reused).
     BadNonce,
+    /// `badPublicKey`: the JWS was signed by a public key the CA does not support.
     BadPublicKey,
+    /// `badRevocationReason`: the revocation reason is unsupported or disallowed.
     BadRevocationReason,
+    /// `badSignatureAlgorithm`: the JWS signature algorithm is unsupported.
     BadSignatureAlgorithm,
+    /// `caa`: CAA records forbid issuance for the identifier.
     Caa,
+    /// `compound`: multiple errors occurred; see the subproblems.
     Compound,
+    /// `connection`: the CA could not connect to the validation target.
     Connection,
+    /// `dns`: there was a problem with a DNS query during identifier validation.
     Dns,
+    /// `externalAccountRequired`: the request must include the `externalAccountBinding` field.
     ExternalAccountRequired,
+    /// `incorrectResponse`: the client's challenge response was incorrect.
     IncorrectResponse,
+    /// `invalidContact`: a contact URL for an account was invalid.
     InvalidContact,
+    /// `malformed`: the request message was malformed.
     Malformed,
+    /// `orderNotReady`: the request attempted to finalize an order that is not ready to be finalized.
     OrderNotReady,
+    /// `rateLimited`: the client exceeded a CA rate limit.
     RateLimited,
+    /// `rejectedIdentifier`: the CA will not issue for an identifier.
     RejectedIdentifier,
+    /// `serverInternal`: the CA suffered an internal error.
     ServerInternal,
+    /// `tls`: the CA received a TLS error during validation.
     Tls,
+    /// `unauthorized`: the client lacks sufficient authorization.
     Unauthorized,
+    /// `unsupportedContact`: a contact URL scheme is unsupported.
     UnsupportedContact,
+    /// `unsupportedIdentifier`: the CA does not support an identifier type.
     UnsupportedIdentifier,
+    /// `userActionRequired`: the CA requires the client to visit a problem-specific `instance` URL and take the actions described there.
     UserActionRequired,
     /// Catch-all for CA-specific or post-RFC-8555 error URIs (e.g.
     /// RFC 8739 auto-renewal errors, RFC 9799 onionCAARequired). The
@@ -757,6 +934,7 @@ pub(crate) enum AcmeErrorType {
     Unknown(String),
 }
 
+/// Common prefix of every RFC 8555 §6.7 ACME error type URN.
 const ACME_ERROR_URN_PREFIX: &str = "urn:ietf:params:acme:error:";
 
 impl AcmeErrorType {
@@ -851,12 +1029,18 @@ impl From<String> for AcmeErrorType {
     }
 }
 
+/// Problem document returned by the CA on an ACME error (RFC 8555 §6.7, RFC 7807).
 #[derive(Debug, Deserialize)]
 pub(crate) struct AcmeError {
+    /// Error type URN, deserialized from the JSON key `type`; `None` when the
+    /// field is absent (e.g. non-ACME problem documents).
     #[serde(rename = "type")]
     pub error_type: Option<AcmeErrorType>,
+    /// Human-readable error description.
     pub detail: Option<String>,
+    /// HTTP status code included in the problem document.
     pub status: Option<u16>,
+    /// Detailed subproblems for `compound` errors (each may carry an identifier).
     pub subproblems: Option<Vec<Subproblem>>,
 }
 
@@ -900,11 +1084,15 @@ impl Display for AcmeError {
     }
 }
 
+/// One entry of an `AcmeError`'s `subproblems` list.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Subproblem {
+    /// Error type URN, deserialized from the JSON key `type`.
     #[serde(rename = "type")]
     pub error_type: AcmeErrorType,
+    /// Human-readable description of this subproblem.
     pub detail: Option<String>,
+    /// Identifier this subproblem applies to, if given.
     pub identifier: Option<Identifier>,
 }
 
@@ -916,7 +1104,9 @@ pub(crate) struct Subproblem {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RenewalInfo {
+    /// Window within which the client should renew.
     pub suggested_window: RenewalInfoWindow,
+    /// Optional URL explaining the renewal suggestion.
     #[serde(
         default,
         rename = "explanationURL",
@@ -934,6 +1124,11 @@ impl RenewalInfo {
     /// [`crate::sanitize::untrusted_inline`] before reaching a `tracing::warn!`
     /// or `bail!` message — this was previously the one CA-text render in this
     /// class of sink that did not.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `suggestedWindow.start` or `.end` is not a valid RFC 3339
+    /// timestamp, or if `end` is not strictly after `start`.
     pub(crate) fn validate_window(&self) -> Result<()> {
         use anyhow::Context as _;
         let start = time::OffsetDateTime::parse(&self.suggested_window.start, &Rfc3339)
@@ -965,16 +1160,21 @@ impl RenewalInfo {
 /// Time window within which the client should attempt renewal.
 #[derive(Debug, Deserialize)]
 pub(crate) struct RenewalInfoWindow {
+    /// Window start as an RFC 3339 timestamp.
     pub start: String,
+    /// Window end as an RFC 3339 timestamp.
     pub end: String,
 }
 
 // ── Certificate revocation (RFC 8555 §7.6) ──────────────────────────────────
 
+/// Request body for certificate revocation (RFC 8555 §7.6).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RevokeCertRequest {
+    /// Base64url-encoded DER certificate (unpadded).
     pub certificate: String,
+    /// RFC 5280 §5.3.1 revocation reason code; `None` omits the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<u8>,
 }
