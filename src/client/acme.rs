@@ -166,6 +166,21 @@ impl Transport {
         }
     }
 
+    /// Make sure that a request to `url` can be sent: check the URL, and get a
+    /// nonce for it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `url` fails URL validation or nonce retrieval fails.
+    // NOT cancel-safe: see `get_nonce`.
+    async fn prepare(&mut self, url: &Url, new_nonce: &Url) -> Result<()> {
+        let (tls, net) = self.url_policies();
+        validate_acme_url(url.as_str(), tls, net)
+            .with_context(|| format!("the CA sent a URL that is not allowed: {url}"))?;
+        self.nonce = Some(self.get_nonce(new_nonce).await?);
+        Ok(())
+    }
+
     /// Cache the `Replay-Nonce` response header, if present and valid ASCII.
     fn save_nonce(&mut self, headers: &HeaderMap) {
         if let Some(val) = headers.get("replay-nonce")
@@ -295,6 +310,15 @@ impl Transport {
         }
         bail!("signed request to {url} failed after badNonce retry");
     }
+}
+
+/// What the CA did with a CSR.
+pub(crate) enum Submission {
+    /// It issues a certificate, or has done so. The order tells which.
+    Accepted(Box<Order>),
+    /// It did not get the CSR, or refused it for this reason. There is no
+    /// certificate.
+    Refused(anyhow::Error),
 }
 
 impl AcmeClient {
@@ -667,27 +691,46 @@ impl AcmeClient {
 
     /// Finalize an order by submitting a CSR (RFC 8555 §7.4).
     ///
+    /// Returns [`Submission::Refused`] only if there is certainly no certificate.
+    ///
     /// # Errors
     ///
-    /// Fails if serializing the request or the signed POST fails, the CA
-    /// returns an HTTP error, or the body is not a valid order.
+    /// Fails if nobody can tell whether the CA has accepted the CSR: the signed
+    /// POST fails, the CA returns an HTTP error that is not a clear refusal, or
+    /// the body is not a valid order.
     // NOT cancel-safe: submits CSR; CA begins issuance. Drop mid-flight may
     // still produce a certificate on the CA side that the client never sees.
     pub(crate) async fn finalize_order(
         &mut self,
         finalize_url: &Url,
         csr_der: &[u8],
-    ) -> Result<Order> {
+    ) -> Result<Submission> {
         info!("Finalizing order");
         let payload = serde_json::to_string(&FinalizeRequest {
             csr: URL_SAFE_NO_PAD.encode(csr_der),
         })?;
+        let new_nonce = &self.directory.new_nonce;
+        if let Err(error) = self.transport.prepare(finalize_url, new_nonce).await {
+            return Ok(Submission::Refused(error));
+        }
         let resp = self
             .transport
-            .signed_request(finalize_url, &self.directory.new_nonce, &payload)
+            .signed_request(finalize_url, new_nonce, &payload)
             .await?;
-        resp.ensure_success()?;
-        resp.json()
+        let answer = resp.ensure_success();
+        if resp.status.is_client_error()
+            && let Err(error) = answer
+        {
+            let problem = serde_json::from_slice::<AcmeError>(&resp.body).ok();
+            let kind = problem.and_then(|document| document.error_type);
+            return if kind.is_some_and(|reason| reason.is_clear_refusal()) {
+                Ok(Submission::Refused(error))
+            } else {
+                Err(error)
+            };
+        }
+        answer?;
+        resp.json().map(Box::new).map(Submission::Accepted)
     }
 
     /// Poll an order's current status (POST-as-GET).

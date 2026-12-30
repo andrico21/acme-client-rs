@@ -3,8 +3,10 @@
 //! Builds the CSR, writes the (optionally encrypted) private key to a temporary
 //! file, posts the CSR to `order.finalize`, polls until the order is `valid`,
 //! downloads the certificate chain, and puts both files in place. Fires the
-//! `--on-cert-issued` hook last.
+//! `--on-cert-issued` hook last. Once the CSR is sent, the private key is
+//! deleted only if there is certainly no certificate for it.
 
+use core::future::pending;
 use std::path::Path;
 
 use crate::defaults::polling;
@@ -16,7 +18,7 @@ use tokio::time::sleep;
 use tokio::time::timeout;
 use tracing::info;
 
-use crate::client::AcmeClient;
+use crate::client::{AcmeClient, Submission};
 use crate::csr::{
     build_csr_with_keypair, encrypt_private_key, generate_csr, load_keypair_from_pem_file,
 };
@@ -40,7 +42,8 @@ use super::save;
 /// hook.
 ///
 /// The key is written before the CA issues the certificate, because a
-/// certificate without its key is worthless.
+/// certificate without its key is worthless. For the same reason, it is deleted
+/// after an error only if there is certainly no certificate.
 ///
 /// # Errors
 ///
@@ -70,12 +73,21 @@ pub(super) async fn finalize(
     let (csr_der, key_pem) = create_csr(ctx).await?;
     let password = key_password(ctx, key_file).await?;
     let (key_bytes, key_encrypted) = encode_key_bytes(key_pem, password).await?;
-    let new_key = save::stage_key(ctx, key_file, key_bytes).await?;
+    let mut new_key = save::stage_key(ctx, key_file, key_bytes).await?;
+    let manual = finish_by_hand(ctx, client.account_url(), order_url, new_key.path());
+    if !new_key.protect(ctx, format!("The CSR may have been sent already. {manual}")) {
+        // Ctrl-C has deleted the key and is about to end the program.
+        return pending().await;
+    }
     let cert = match obtain_certificate(ctx, client, order, order_url, &csr_der).await {
         Ok(cert) => cert,
-        Err(error) => {
+        Err(NoCertificate::Certain(error)) => {
             new_key.delete();
             return Err(error);
+        }
+        Err(NoCertificate::Unclear(error)) => {
+            drop(new_key.keep());
+            return Err(anyhow::anyhow!("{error:#}\n{manual}"));
         }
     };
     save::persist_pair(ctx, key_file, new_key, &cert, save::overwrite).await?;
@@ -85,6 +97,22 @@ pub(super) async fn finalize(
     run_cert_issued_hook(ctx, key_encrypted).await?;
 
     Ok(())
+}
+
+/// Why there is no certificate after the CSR was created.
+enum NoCertificate {
+    /// The CA has not issued one and will not do so: it did not get the CSR,
+    /// it refused the CSR, or the order is invalid.
+    Certain(anyhow::Error),
+    /// The CA may have issued one, or may still do so.
+    Unclear(anyhow::Error),
+}
+
+/// Everything that is not known to be harmless is unclear.
+impl From<anyhow::Error> for NoCertificate {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Unclear(error)
+    }
 }
 
 /// Submits the CSR to the order's `finalize` URL, polls until the order is
@@ -104,9 +132,12 @@ async fn obtain_certificate(
     order: Order,
     order_url: &url::Url,
     csr_der: &[u8],
-) -> Result<Issued> {
-    let csr_key = public_key::of_csr(csr_der)?;
-    let submitted = client.finalize_order(&order.finalize, csr_der).await?;
+) -> Result<Issued, NoCertificate> {
+    let csr_key = public_key::of_csr(csr_der).map_err(NoCertificate::Certain)?;
+    let submitted = match client.finalize_order(&order.finalize, csr_der).await? {
+        Submission::Accepted(submitted) => *submitted,
+        Submission::Refused(error) => return Err(NoCertificate::Certain(error)),
+    };
     if !ctx.json && !ctx.silent {
         outln!("Order status: {}", submitted.status);
     }
@@ -156,7 +187,7 @@ async fn poll_until_issued(
     client: &mut AcmeClient,
     mut order: Order,
     order_url: &url::Url,
-) -> Result<Order> {
+) -> Result<Order, NoCertificate> {
     info!(
         "Step {}: Waiting for certificate issuance",
         if ctx.pre_authorize { 6_i32 } else { 5_i32 }
@@ -165,7 +196,8 @@ async fn poll_until_issued(
     let issued = timeout(poll_timeout, async {
         while order.status != OrderStatus::Valid {
             if order.status == OrderStatus::Invalid {
-                anyhow::bail!("order became invalid");
+                let error = anyhow::anyhow!("order became invalid");
+                return Err(NoCertificate::Certain(error));
             }
             let default_sleep = polling::ACME_RESOURCE_POLL;
             let (next_order, retry_after) = client.poll_order_with_retry_after(order_url).await?;
@@ -181,7 +213,7 @@ async fn poll_until_issued(
             });
             sleep(sleep_for).await;
         }
-        Ok::<_, anyhow::Error>(order)
+        Ok(order)
     })
     .await
     .with_context(|| {
@@ -209,12 +241,45 @@ pub(super) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
-/// The `download-cert` command for a certificate that could not be saved.
-pub(super) fn recovery_command(
+/// How to finish an order by hand after its CSR was sent. `new_key` is the
+/// temporary file with the private key, unless a key is reused.
+fn finish_by_hand(
     ctx: &RunContext<'_>,
     account_url: Option<&str>,
-    cert_url: &str,
+    order_url: &url::Url,
+    new_key: Option<&Path>,
 ) -> String {
+    let program = own_command(ctx, account_url);
+    let order = shell_quote(order_url.as_str());
+    let download = recovery_command(ctx, account_url, "CERTIFICATE_URL");
+    let key = new_key.unwrap_or(ctx.key_output).display();
+    let mut text = format!(
+        "The CA may have issued a certificate, so nothing was deleted:\n  \
+         its private key: {key}\n  \
+         order URL: {order_url}\n\
+         To finish by hand, ask for the state of the order:\n  \
+         {program} poll-order {order}\n\
+         If it is valid, put the certificate URL from the answer into this command:\n  \
+         {download}"
+    );
+    if let Some(path) = new_key {
+        let from = shell_quote(&path.display().to_string());
+        let to = shell_quote(&ctx.key_output.display().to_string());
+        text.push_str(
+            &format_args!(
+                " &&\n  mv {from} {to}\n\
+                 If it is invalid, or if you have a new certificate from another run, delete \
+                 the private key named above."
+            )
+            .to_string(),
+        );
+    }
+    text.push_str("\nAdd any other global options that you normally use to both commands.");
+    text
+}
+
+/// This program with the global options for the same account.
+fn own_command(ctx: &RunContext<'_>, account_url: Option<&str>) -> String {
     let mut command = format!(
         "acme-client-rs --directory {} --account-key {}",
         shell_quote(&ctx.cli.directory),
@@ -224,6 +289,16 @@ pub(super) fn recovery_command(
         command.push_str(" --account-url ");
         command.push_str(&shell_quote(url));
     }
+    command
+}
+
+/// The `download-cert` command for a certificate that could not be saved.
+pub(super) fn recovery_command(
+    ctx: &RunContext<'_>,
+    account_url: Option<&str>,
+    cert_url: &str,
+) -> String {
+    let mut command = own_command(ctx, account_url);
     command.push_str(" download-cert --output ");
     command.push_str(&shell_quote(&ctx.cert_output.display().to_string()));
     command.push(' ');

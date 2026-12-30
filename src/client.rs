@@ -30,7 +30,7 @@ mod http_transport;
 mod net_policy;
 mod url_validation;
 
-pub(crate) use acme::{AcmeClient, compute_cert_id};
+pub(crate) use acme::{AcmeClient, Submission, compute_cert_id};
 pub(crate) use http_transport::build_http_client;
 pub(crate) use net_policy::{NetFlags, policies_from_cli_flags};
 pub(crate) use url_validation::{

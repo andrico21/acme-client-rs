@@ -2,7 +2,7 @@
 //! respond-challenge, finalize, poll-order, download-cert).
 
 use crate::client;
-use crate::client::NetFlags;
+use crate::client::{NetFlags, Submission};
 use crate::fs_secure;
 use crate::fs_secure::Overwrite;
 use crate::path_guard;
@@ -294,7 +294,10 @@ pub(crate) async fn cmd_finalize(
     .context("write_secret_file task panicked")?
     .with_context(|| format!("failed to write private key to {key_display}"))?;
 
-    let order = client.finalize_order(&target, &csr_der).await?;
+    let order = match client.finalize_order(&target, &csr_der).await? {
+        Submission::Accepted(order) => order,
+        Submission::Refused(error) => return Err(error),
+    };
     drop(lock);
     super::emit_result(
         cli,

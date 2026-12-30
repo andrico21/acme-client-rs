@@ -26,28 +26,49 @@ use crate::public_key;
 type CertWriter = fn(&Path, &[u8]) -> io::Result<()>;
 
 /// The new private key under a temporary name, while the CA issues the
-/// certificate. Ctrl-C deletes it.
-#[must_use = "delete it or save it"]
+/// certificate. Ctrl-C deletes it until the CSR is sent.
+#[must_use = "delete it or keep it"]
 pub(super) struct NewKey {
-    /// The file and its registration for Ctrl-C, unless the key file is kept.
-    file: Option<(PathBuf, CleanupHandle)>,
+    /// The file, unless the key file is kept.
+    path: Option<PathBuf>,
+    /// What Ctrl-C does.
+    on_ctrl_c: Option<CleanupHandle>,
 }
 
 impl NewKey {
-    /// Delete the file: there is no certificate for the key.
+    /// The file, or `None` if the key file is kept.
+    pub(super) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Call this before the CSR is sent. From then on, Ctrl-C does not delete
+    /// the file any more and logs `notice` instead.
+    ///
+    /// Returns `false` if Ctrl-C was faster. The key is gone then, so the CSR
+    /// must not be sent.
+    #[must_use = "the key may be gone"]
+    pub(super) fn protect(&mut self, ctx: &RunContext<'_>, notice: String) -> bool {
+        let action = CleanupAction::Notice(notice);
+        if let Some(handle) = &self.on_ctrl_c {
+            return handle.replace(action);
+        }
+        self.on_ctrl_c = Some(ctx.cleanup_registry.register(action));
+        true
+    }
+
+    /// Delete the file: there is certainly no certificate for the key.
     pub(super) fn delete(self) {
-        if let Some((path, handle)) = self.file {
+        if let Some(path) = self.keep() {
             fs_secure::remove_temp_file(&path);
-            handle.complete();
         }
     }
 
-    /// The file. From now on Ctrl-C does not delete it any more.
-    fn keep(self) -> Option<PathBuf> {
-        self.file.map(|(path, handle)| {
+    /// Leave the file where it is. From now on Ctrl-C does nothing.
+    pub(super) fn keep(self) -> Option<PathBuf> {
+        if let Some(handle) = self.on_ctrl_c {
             handle.complete();
-            path
-        })
+        }
+        self.path
     }
 }
 
@@ -67,7 +88,12 @@ pub(super) async fn stage_key(
     let overwrite = match key_file {
         KeyFile::Create => Overwrite::Forbid,
         KeyFile::Replace => Overwrite::Allow,
-        KeyFile::Keep => return Ok(NewKey { file: None }),
+        KeyFile::Keep => {
+            return Ok(NewKey {
+                path: None,
+                on_ctrl_c: None,
+            });
+        }
     };
     let key = ctx.key_output.to_path_buf();
     let path =
@@ -83,7 +109,8 @@ pub(super) async fn stage_key(
     let action = CleanupAction::TempFile(path.clone());
     let handle = ctx.cleanup_registry.register(action);
     Ok(NewKey {
-        file: Some((path, handle)),
+        path: Some(path),
+        on_ctrl_c: Some(handle),
     })
 }
 
@@ -212,8 +239,8 @@ impl Save {
         Ok(None)
     }
 
-    /// Keep the old key as a backup, if it is going to be replaced. Returns
-    /// whether there is a new backup.
+    /// Keep the old key, if it is going to be replaced. Returns whether there
+    /// is a new backup of it.
     ///
     /// # Errors
     ///

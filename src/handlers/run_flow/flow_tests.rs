@@ -128,7 +128,7 @@ fn leaf_for(public_key: &impl PublicKeyData) -> Result<String> {
     Ok(leaf.signed_by(public_key, &issuer)?.pem())
 }
 
-fn json_route(
+pub(super) fn json_route(
     method: &'static str,
     path_prefix: &'static str,
     status_line: &'static str,
@@ -167,21 +167,27 @@ impl Flow {
         Self::with_order_errors(&[]).await
     }
 
+    /// The CA answers with `routes` instead of the usual routes for the same
+    /// paths. `BASE` in a body stands for its URL.
+    pub(super) async fn with_routes(routes: Vec<Route>) -> Result<Self> {
+        Self::build(&[], &["valid"], None, routes).await
+    }
+
     /// `newOrder` answers with these problem types first (HTTP 409), and only
     /// then accepts an order.
     async fn with_order_errors(problems: &[&str]) -> Result<Self> {
-        Self::build(problems, &["valid"], None).await
+        Self::build(problems, &["valid"], None, Vec::new()).await
     }
 
     /// The first run has to pass a challenge.
     #[cfg(unix)]
     pub(super) async fn with_challenge() -> Result<Self> {
-        Self::build(&[], &["pending", "valid"], None).await
+        Self::build(&[], &["pending", "valid"], None, Vec::new()).await
     }
 
     /// The CA answers the certificate download with `body`.
     pub(super) async fn with_download(body: &str) -> Result<Self> {
-        Self::build(&[], &["valid"], Some(body)).await
+        Self::build(&[], &["valid"], Some(body), Vec::new()).await
     }
 
     /// The CA has a directory without `revokeCert`, and answers nothing else.
@@ -207,7 +213,7 @@ impl Flow {
 
     /// `problems` as in [`Self::with_order_errors`]. The authorization and its
     /// dns-01 challenge go through `authz_states`, one per request. `download`
-    /// replaces the certificate.
+    /// replaces the certificate. `changed` as in [`Self::with_routes`].
     #[expect(
         clippy::too_many_lines,
         reason = "the mock CA route table is clearer in one place"
@@ -216,6 +222,7 @@ impl Flow {
         problems: &[&str],
         authz_states: &[&str],
         download: Option<&str>,
+        changed: Vec<Route>,
     ) -> Result<Self> {
         const OK: &str = "HTTP/1.1 200 OK";
         const CREATED: &str = "HTTP/1.1 201 Created";
@@ -316,15 +323,23 @@ impl Flow {
             ));
         }
 
+        let is_changed = |path: &str| changed.iter().any(|route| route.path_prefix == path);
+        let issues = download.is_none() && !is_changed("/cert/1");
+        routes.retain(|route| !is_changed(route.path_prefix));
+        for mut route in changed {
+            route.body = String::from_utf8(route.body)?
+                .replace("BASE", &base)
+                .into_bytes();
+            routes.push(route);
+        }
+
         let flow = Self {
             tmp: hook_dir()?,
             base,
             requests: spawn_mock_with(
                 listener,
                 routes,
-                download
-                    .is_none()
-                    .then_some(("/cert/1", issue_for_last_csr)),
+                issues.then_some(("/cert/1", issue_for_last_csr)),
             ),
         };
         let account_key = AccountKey::generate(KeyAlgorithm::Es256)?;
@@ -373,6 +388,18 @@ impl Flow {
     }
 
     pub(super) async fn run_to(&self, cert: &Path, key: &Path, extra: &[&str]) -> Result<()> {
+        self.run_with(&CleanupRegistry::new(), cert, key, extra)
+            .await
+    }
+
+    /// [`Self::run_to`] with the registry that Ctrl-C uses.
+    pub(super) async fn run_with(
+        &self,
+        registry: &CleanupRegistry,
+        cert: &Path,
+        key: &Path,
+        extra: &[&str],
+    ) -> Result<()> {
         let cert_arg = cert.display().to_string();
         let key_arg = key.display().to_string();
         let mut args = vec!["run", "--cert-output", &cert_arg, "--key-output", &key_arg];
@@ -382,7 +409,7 @@ impl Flow {
         let Commands::Run(run_args) = &cli.command else {
             anyhow::bail!("not a `run` command");
         };
-        cmd_run(&cli, run_args, &CleanupRegistry::new()).await
+        cmd_run(&cli, run_args, registry).await
     }
 
     /// The command line `args` for this mock CA and its account key.
@@ -948,7 +975,7 @@ async fn download_cert_refuses_system_locations() -> Result<()> {
 #[cfg(unix)]
 #[tokio::test]
 async fn failing_cleanup_hook_is_reported_after_failed_validation() -> Result<()> {
-    let flow = Flow::build(&[], &["pending", "invalid"], None).await?;
+    let flow = Flow::build(&[], &["pending", "invalid"], None, Vec::new()).await?;
     let hook = flow.path("hook.sh");
     write_hook(
         &hook,

@@ -20,6 +20,9 @@ mod finalize;
 mod flow_tests;
 #[cfg(test)]
 mod interrupted_run_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod issuance_error_tests;
 mod key_backup;
 mod key_file;
 #[cfg(test)]
