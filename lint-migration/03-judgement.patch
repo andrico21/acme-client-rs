@@ -1,0 +1,3858 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 61c7dec..7d56507 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -12,6 +12,7 @@ are documented only in git history and GitHub releases.
+ 
+ ### Changed
+ 
++- `list-profiles` prints the profiles sorted by name.
+ - **The default certificate key is now ECDSA P-384** (`ec-p384`). Some old
+   devices support only P-256; pass `--cert-key-algorithm ec-p256` for them.
+   Users of 2.5.4 already got P-384 keys by default, see below.
+diff --git a/src/cert_info.rs b/src/cert_info.rs
+index 7d17aaa..f01382c 100644
+--- a/src/cert_info.rs
++++ b/src/cert_info.rs
+@@ -1,8 +1,6 @@
+ use alloc::collections::BTreeSet;
+ use anyhow::{Context as _, Result};
+ use core::net::IpAddr;
+-use core::net::Ipv4Addr;
+-use core::net::Ipv6Addr;
+ use std::path::Path;
+ use tokio::fs;
+ 
+@@ -18,8 +16,10 @@ pub(crate) async fn cert_days_remaining(path: &Path) -> Result<i64> {
+         .map_err(|e| anyhow::anyhow!("failed to parse X.509 certificate: {e}"))?;
+     let not_after = cert.validity().not_after.to_datetime();
+     let now = time::OffsetDateTime::now_utc();
+-    let remaining = not_after - now;
+-    Ok(remaining.whole_days())
++    let left = not_after
++        .unix_timestamp()
++        .saturating_sub(now.unix_timestamp());
++    Ok(time::Duration::seconds(left).whole_days())
+ }
+ 
+ /// Parse a PEM certificate and return the set of SAN identifiers (DNS names + IPs).
+@@ -80,12 +80,10 @@ pub(crate) async fn cert_san_identifiers(path: &Path) -> Result<BTreeSet<String>
+ /// Per RFC 5280 §4.2.1.6, SAN iPAddress is exactly 4 octets (IPv4) or 16 octets
+ /// (IPv6). Anything else is malformed and ignored.
+ fn decode_san_ip(bytes: &[u8]) -> Option<IpAddr> {
+-    if let Ok(octets) = <[u8; 4]>::try_from(bytes) {
+-        Some(IpAddr::V4(Ipv4Addr::from(octets)))
+-    } else if let Ok(octets) = <[u8; 16]>::try_from(bytes) {
+-        Some(IpAddr::V6(Ipv6Addr::from(octets)))
+-    } else {
+-        None
++    match bytes.len() {
++        4 => <[u8; 4]>::try_from(bytes).ok().map(IpAddr::from),
++        16 => <[u8; 16]>::try_from(bytes).ok().map(IpAddr::from),
++        _ => None,
+     }
+ }
+ 
+@@ -95,11 +93,9 @@ pub(crate) fn normalize_identifier(value: &str) -> String {
+     // not used: an unbalanced bracket is not an IP, falls through to the DNS
+     // branch, and compares unequal — a malformed SAN must not abort a renewal.
+     let candidate = value.strip_circumfix("[", "]").unwrap_or(value);
+-    if let Ok(ip) = candidate.parse::<IpAddr>() {
+-        ip.to_string()
+-    } else {
+-        value.to_lowercase()
+-    }
++    candidate
++        .parse::<IpAddr>()
++        .map_or_else(|_not_an_ip| value.to_lowercase(), |ip| ip.to_string())
+ }
+ 
+ #[cfg(test)]
+@@ -128,13 +124,12 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn decode_san_ip_rejects_other_lengths() -> anyhow::Result<()> {
++    fn decode_san_ip_rejects_other_lengths() {
+         assert!(decode_san_ip(&[]).is_none());
+         assert!(decode_san_ip(&[1, 2, 3]).is_none());
+         assert!(decode_san_ip(&[0; 5]).is_none());
+         assert!(decode_san_ip(&[0; 15]).is_none());
+         assert!(decode_san_ip(&[0; 17]).is_none());
+-        Ok(())
+     }
+ 
+     #[test]
+diff --git a/src/challenge.rs b/src/challenge.rs
+index c08f177..be853d1 100644
+--- a/src/challenge.rs
++++ b/src/challenge.rs
+@@ -349,8 +349,8 @@ pub(crate) mod http01 {
+         auth: String,
+         path: String,
+     ) -> Result<()> {
+-        let auth: Arc<str> = Arc::from(auth);
+-        let path: Arc<str> = Arc::from(path);
++        let shared_auth: Arc<str> = Arc::from(auth);
++        let shared_path: Arc<str> = Arc::from(path);
+         // Cap concurrent in-flight connections to bound FD/task usage during
+         // the validation window. 256 is far above the 3-5 parallel probes a
+         // CA's multi-perspective validation actually performs.
+@@ -358,15 +358,15 @@ pub(crate) mod http01 {
+         loop {
+             let (stream, addr) = listener.accept().await?;
+             tracing::debug!("HTTP-01: connection from {addr}");
+-            let auth = Arc::clone(&auth);
+-            let path = Arc::clone(&path);
++            let task_auth = Arc::clone(&shared_auth);
++            let task_path = Arc::clone(&shared_path);
+             let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
+                 tracing::debug!("HTTP-01: dropping {addr}, connection cap reached");
+                 drop(stream);
+                 continue;
+             };
+             drop(tokio::spawn(async move {
+-                serve_one_connection(stream, addr, &auth, &path).await;
++                serve_one_connection(stream, addr, &task_auth, &task_path).await;
+                 drop(permit);
+             }));
+         }
+@@ -477,9 +477,9 @@ pub(crate) mod dns_persist01 {
+         let issuer = client::validate_issuer_domain_name(issuer_domain_name)?;
+         let uri = client::validate_account_uri(account_uri)?;
+         let mut value = format!("{issuer}; accounturi={uri}");
+-        if let Some(p) = policy {
+-            let p = client::validate_caa_parameter_value(p)?;
+-            write!(&mut value, "; policy={p}")?;
++        if let Some(raw) = policy {
++            let valid = client::validate_caa_parameter_value(raw)?;
++            write!(&mut value, "; policy={valid}")?;
+         }
+         if let Some(ts) = persist_until {
+             write!(&mut value, "; persistUntil={ts}")?;
+@@ -566,15 +566,14 @@ pub(crate) mod tlsalpn01 {
+         token: &ChallengeToken,
+         account_key: &AccountKey,
+     ) -> anyhow::Result<()> {
++        use core::fmt::Write as _;
++
+         let value = acme_identifier_value(token, account_key)?;
+-        let hex: String =
+-            value
+-                .iter()
+-                .fold(String::with_capacity(value.len() * 2), |mut acc, b| {
+-                    use core::fmt::Write as _;
+-                    let _ = write!(&mut acc, "{b:02x}");
+-                    acc
+-                });
++        let mut hex = String::with_capacity(value.len().saturating_mul(2));
++        for byte in &value {
++            // Writing to a `String` cannot fail.
++            write!(hex, "{byte:02x}").unwrap_or_default();
++        }
+         let alpn = String::from_utf8_lossy(ACME_TLS_ALPN_PROTOCOL);
+         let oid = ACME_IDENTIFIER_OID
+             .iter()
+@@ -596,7 +595,7 @@ pub(crate) mod tlsalpn01 {
+ 
+ #[cfg(test)]
+ mod tests {
+-    #![allow(clippy::expect_used)]
++    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
+ 
+     use crate::types::DnsName;
+     use core::time::Duration;
+@@ -672,7 +671,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn dns_persist01_txt_value_rejects_issuer_injection() -> anyhow::Result<()> {
++    fn dns_persist01_txt_value_rejects_issuer_injection() {
+         let err = super::dns_persist01::txt_record_value(
+             "evil.com; rogue=x",
+             "https://acme.example/acct/1",
+@@ -680,11 +679,10 @@ mod tests {
+             None,
+         );
+         assert!(err.is_err(), "must fail");
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn dns_persist01_txt_value_rejects_uri_injection() -> anyhow::Result<()> {
++    fn dns_persist01_txt_value_rejects_uri_injection() {
+         let err = super::dns_persist01::txt_record_value(
+             "letsencrypt.org",
+             "https://acme.example/acct/1;rogue",
+@@ -692,11 +690,10 @@ mod tests {
+             None,
+         );
+         assert!(err.is_err(), "must fail");
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn dns_persist01_txt_value_rejects_policy_injection() -> anyhow::Result<()> {
++    fn dns_persist01_txt_value_rejects_policy_injection() {
+         let err = super::dns_persist01::txt_record_value(
+             "letsencrypt.org",
+             "https://acme.example/acct/1",
+@@ -704,7 +701,6 @@ mod tests {
+             None,
+         );
+         assert!(err.is_err(), "must fail");
+-        Ok(())
+     }
+ 
+     #[test]
+@@ -740,7 +736,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn i4_tlsalpn_constants_render_the_documented_values() -> anyhow::Result<()> {
++    fn i4_tlsalpn_constants_render_the_documented_values() {
+         use super::tlsalpn01::{ACME_IDENTIFIER_OID, ACME_TLS_ALPN_PROTOCOL};
+ 
+         assert_eq!(
+@@ -754,7 +750,6 @@ mod tests {
+             .collect::<Vec<_>>()
+             .join(".");
+         assert_eq!(oid, "1.3.6.1.5.5.7.1.31", "acmeIdentifier extension OID");
+-        Ok(())
+     }
+ 
+     async fn http01_roundtrip(request: &str) -> anyhow::Result<String> {
+diff --git a/src/cleanup.rs b/src/cleanup.rs
+index 0d9de3f..b9f67f3 100644
+--- a/src/cleanup.rs
++++ b/src/cleanup.rs
+@@ -203,8 +203,8 @@ fn run_hook_bounded(cmd: &mut Command, timeout: Duration) {
+             Ok(None) => {
+                 if started.elapsed() >= timeout {
+                     tracing::warn!("cleanup hook exceeded timeout {timeout:?}; killing child");
+-                    let _unused = child.kill();
+-                    let _unused = child.wait();
++                    drop(child.kill());
++                    drop(child.wait());
+                     return;
+                 }
+                 thread::sleep(Duration::from_millis(100));
+@@ -219,7 +219,11 @@ fn run_hook_bounded(cmd: &mut Command, timeout: Duration) {
+ 
+ #[cfg(test)]
+ mod tests {
+-    #![allow(clippy::expect_used, clippy::panic)]
++    #![expect(
++        clippy::expect_used,
++        clippy::panic,
++        reason = "a test fails by panicking"
++    )]
+ 
+     use super::*;
+     use core::panic::AssertUnwindSafe;
+diff --git a/src/cli.rs b/src/cli.rs
+index b3595cc..b303a8f 100644
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -82,6 +82,10 @@ Examples:
+   export ACME_ACCOUNT_KEY_FILE=/etc/acme/account.key
+   acme-client-rs run --contact you@example.com your.domain.com"
+ )]
++#[expect(
++    clippy::struct_excessive_bools,
++    reason = "each bool is one command-line switch"
++)]
+ pub(crate) struct Cli {
+     /// Path to a TOML config file.
+     #[arg(long, global = true, env = "ACME_CONFIG")]
+@@ -616,6 +620,10 @@ Examples:
+ /// vars, conflicts, requires) are preserved verbatim from the original
+ /// inline-variant form — clap derive behaviour is unchanged.
+ #[derive(Args)]
++#[expect(
++    clippy::struct_excessive_bools,
++    reason = "each bool is one command-line switch"
++)]
+ pub(crate) struct RunArgs {
+     /// Domain names (can also be set in the config file as `run.domains`).
+     pub(crate) domains: Vec<String>,
+@@ -723,6 +731,10 @@ pub(crate) struct RunArgs {
+ 
+ /// clap value parser that wraps a password argument in [`secrecy::SecretString`]
+ /// so it is zeroized on drop and cannot be accidentally logged in full.
++#[expect(
++    clippy::unnecessary_wraps,
++    reason = "clap value parsers return a `Result`"
++)]
+ fn parse_secret_string(raw: &str) -> Result<secrecy::SecretString, Infallible> {
+     Ok(secrecy::SecretString::from(raw.to_owned()))
+ }
+@@ -813,7 +825,11 @@ impl Debug for RunArgs {
+ }
+ 
+ #[cfg(test)]
+-#[allow(clippy::panic, clippy::expect_used)]
++#[expect(
++    clippy::panic,
++    clippy::expect_used,
++    reason = "a test fails by panicking"
++)]
+ mod tests {
+     use super::*;
+     use crate::defaults::global;
+diff --git a/src/cli_config.rs b/src/cli_config.rs
+index e3eb29b..7d19a37 100644
+--- a/src/cli_config.rs
++++ b/src/cli_config.rs
+@@ -45,7 +45,7 @@ use crate::{config, fs_secure};
+ // cancel-safe: reads the config file and emits a permissions advisory; mutates
+ // no external state.
+ pub(crate) async fn load_config(cli: &Cli) -> Result<(Option<config::Config>, bool)> {
+-    if let Some(ref path) = cli.config {
++    if let Some(path) = &cli.config {
+         fs_secure::warn_if_world_readable_async(path, "config").await;
+         Ok((Some(config::Config::load(path).await?), true))
+     } else {
+@@ -142,43 +142,53 @@ fn apply_global_identity(
+     config_mode: bool,
+ ) -> Result<()> {
+     if should_apply_config(matches.value_source("directory")) {
+-        if let Some(ref v) = cfg.directory {
++        if let Some(v) = &cfg.directory {
+             cli.directory.clone_from(v);
+         } else if config_mode && matches.value_source("directory") == Some(ValueSource::EnvVariable)
+         {
+             global::DIRECTORY_URL.clone_into(&mut cli.directory);
++        } else {
++            // Keep the value from the command line, or the default.
+         }
+     }
+ 
+     if should_apply_config(matches.value_source("account_key")) {
+-        if let Some(ref v) = cfg.account_key {
++        if let Some(v) = &cfg.account_key {
+             cli.account_key.clone_from(v);
+         } else if config_mode
+             && matches.value_source("account_key") == Some(ValueSource::EnvVariable)
+         {
+             cli.account_key = PathBuf::from(global::ACCOUNT_KEY_FILE);
++        } else {
++            // Keep the value from the command line, or the default.
+         }
+     }
+ 
+     if should_apply_config(matches.value_source("account_url")) {
+-        if let Some(ref v) = cfg.account_url {
++        if let Some(v) = &cfg.account_url {
+             cli.account_url = Some(v.clone());
+         } else if config_mode
+             && matches.value_source("account_url") == Some(ValueSource::EnvVariable)
+         {
+             cli.account_url = None;
++        } else {
++            // Keep the value from the command line, or the default.
+         }
+     } else if cli.account_url.is_none() {
+         cli.account_url.clone_from(&cfg.account_url);
++    } else {
++        // Keep the value from the command line.
+     }
+ 
+     if should_apply_config(matches.value_source("output_format")) {
+-        if let Some(ref v) = cfg.output_format {
++        if let Some(v) = &cfg.output_format {
+             cli.output_format = parse_output_format(v)?;
+         } else if config_mode
+             && matches.value_source("output_format") == Some(ValueSource::EnvVariable)
+         {
+             cli.output_format = OutputFormat::Text;
++        } else {
++            // Keep the value from the command line, or the default.
+         }
+     }
+ 
+@@ -212,6 +222,8 @@ fn apply_global_safety_and_timeouts(
+             && matches.value_source("connect_timeout") == Some(ValueSource::EnvVariable)
+         {
+             cli.connect_timeout = global::CONNECT_TIMEOUT_SECS;
++        } else {
++            // Keep the value from the command line, or the default.
+         }
+     }
+ 
+@@ -242,7 +254,7 @@ fn apply_global_dns(
+ ) -> Result<()> {
+     let cfg_dns_mode = match cfg.dns_check_mode.as_ref() {
+         Some(s) => Some(
+-            <DnsCheckMode as clap::ValueEnum>::from_str(s, true).map_err(|_| {
++            <DnsCheckMode as clap::ValueEnum>::from_str(s, true).map_err(|_reason| {
+                 anyhow::anyhow!(
+                     "config: dns_check_mode must be one of: authoritative, cached, system (got {s:?})"
+                 )
+@@ -289,7 +301,6 @@ fn apply_run(
+     let Commands::Run(args) = &mut cli.command else {
+         return Ok(());
+     };
+-    let args = args.as_mut();
+ 
+     if let Some((_, sub_matches)) = matches.subcommand() {
+         apply_run_subcommand_fields(args, sub_matches, cfg_run, config_mode)?;
+@@ -315,7 +326,7 @@ fn apply_run_subcommand_fields(
+         }
+ 
+         if should_apply_config(sub_matches.value_source("challenge_type"))
+-            && let Some(ref v) = cfg_run.challenge_type
++            && let Some(v) = &cfg_run.challenge_type
+         {
+             drop(ChallengeType::parse_strict(v).context("config: invalid challenge_type")?);
+             args.challenge_type.clone_from(v);
+@@ -326,20 +337,20 @@ fn apply_run_subcommand_fields(
+             args.http_port = v;
+         }
+         if should_apply_config(sub_matches.value_source("cert_output"))
+-            && let Some(ref v) = cfg_run.cert_output
++            && let Some(v) = &cfg_run.cert_output
+         {
+             args.cert_output.clone_from(v);
+         }
+         if should_apply_config(sub_matches.value_source("key_output"))
+-            && let Some(ref v) = cfg_run.key_output
++            && let Some(v) = &cfg_run.key_output
+         {
+             args.key_output.clone_from(v);
+         }
+         if should_apply_config(sub_matches.value_source("cert_key_algorithm"))
+-            && let Some(ref v) = cfg_run.cert_key_algorithm
++            && let Some(v) = &cfg_run.cert_key_algorithm
+         {
+             args.cert_key_algorithm = <CertKeyAlgorithm as clap::ValueEnum>::from_str(v, true)
+-                .map_err(|_| {
++                .map_err(|_reason| {
+                     anyhow::anyhow!(
+                         "config: cert_key_algorithm must be one of: ec-p256, ec-p384, ed25519 (got {v:?})"
+                     )
+@@ -369,7 +380,7 @@ fn apply_run_subcommand_fields(
+ 
+ fn apply_run_optionals(args: &mut RunArgs, cfg_run: &config::RunConfig, config_mode: bool) {
+     if args.domains.is_empty() {
+-        if let Some(ref v) = cfg_run.domains {
++        if let Some(v) = &cfg_run.domains {
+             args.domains.clone_from(v);
+         }
+     } else if config_mode && cfg_run.domains.as_ref().is_none_or(Vec::is_empty) {
+@@ -377,6 +388,8 @@ fn apply_run_optionals(args: &mut RunArgs, cfg_run: &config::RunConfig, config_m
+             "Using domains from CLI: {:?} (not set in config file)",
+             args.domains
+         );
++    } else {
++        // Keep the value from the command line, or the default.
+     }
+ 
+     if args.contact.is_none() {
+@@ -455,7 +468,7 @@ fn apply_run_account_and_persistence(
+         .account_key_algorithm
+         .as_deref()
+         .map(|v| {
+-            <KeyAlgorithm as clap::ValueEnum>::from_str(v, true).map_err(|_| {
++            <KeyAlgorithm as clap::ValueEnum>::from_str(v, true).map_err(|_reason| {
+                 anyhow::anyhow!(
+                     "config: account_key_algorithm must be one of: es256, es384, es512, rsa2048, rsa4096, ed25519 (got {v:?})"
+                 )
+@@ -528,7 +541,7 @@ fn apply_account(cli: &mut Cli, cfg_acct: &config::AccountConfig) {
+     };
+ 
+     if contact.is_empty()
+-        && let Some(ref v) = cfg_acct.contact
++        && let Some(v) = &cfg_acct.contact
+     {
+         contact.clone_from(v);
+     }
+@@ -542,7 +555,11 @@ fn apply_account(cli: &mut Cli, cfg_acct: &config::AccountConfig) {
+ 
+ #[cfg(test)]
+ mod tests {
+-    #![allow(clippy::expect_used, clippy::panic)]
++    #![expect(
++        clippy::expect_used,
++        clippy::panic,
++        reason = "a test fails by panicking"
++    )]
+ 
+     use crate::cli::CertKeyAlgorithm;
+     use crate::config::Config;
+@@ -587,14 +604,14 @@ eab_kid = "kid-from-config"
+         assert_eq!(cli.connect_timeout, 22);
+         assert_eq!(cli.dns_check_mode, DnsCheckMode::Cached);
+ 
+-        let Commands::Run(args) = &cli.command else {
++        let Commands::Run(run_args) = &cli.command else {
+             panic!("expected run command");
+         };
+-        assert_eq!(args.domains, vec!["a.example.com".to_owned()]);
+-        assert_eq!(args.challenge_type, "dns-01");
+-        assert_eq!(args.challenge_timeout, 111);
+-        assert!(args.pre_authorize);
+-        assert_eq!(args.eab_kid.as_deref(), Some("kid-from-config"));
++        assert_eq!(run_args.domains, vec!["a.example.com".to_owned()]);
++        assert_eq!(run_args.challenge_type, "dns-01");
++        assert_eq!(run_args.challenge_timeout, 111);
++        assert!(run_args.pre_authorize);
++        assert_eq!(run_args.eab_kid.as_deref(), Some("kid-from-config"));
+     }
+ 
+     // W5: `apply_config_merges_global_and_run_end_to_end` above never sets an
+@@ -644,15 +661,15 @@ domains = ["a.example.com"]
+ 
+                 apply_config(&mut cli, &matches, &config, true).expect("merge succeeds");
+ 
+-                let Commands::Run(args) = &cli.command else {
++                let Commands::Run(run_args) = &cli.command else {
+                     panic!("expected run command");
+                 };
+                 assert!(
+-                    !args.generate_account_key_if_missing,
++                    !run_args.generate_account_key_if_missing,
+                     "env-sourced true must reset to the secure default in config mode"
+                 );
+                 assert_eq!(
+-                    args.account_key_algorithm,
++                    run_args.account_key_algorithm,
+                     KeyAlgorithm::Es256,
+                     "env-sourced rsa4096 must reset to the default in config mode"
+                 );
+diff --git a/src/client/acme.rs b/src/client/acme.rs
+index 28e798e..8d24c34 100644
+--- a/src/client/acme.rs
++++ b/src/client/acme.rs
+@@ -49,8 +49,7 @@ use super::url_validation::validate_acme_url;
+ /// `Duration::ZERO`, so a server stuck on a stale date cannot drive a polling
+ /// loop into repeated zero-length sleeps.
+ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
+-    let raw = headers.get(header::RETRY_AFTER)?.to_str().ok()?;
+-    let raw = raw.trim();
++    let raw = headers.get(header::RETRY_AFTER)?.to_str().ok()?.trim();
+     if let Ok(secs) = raw.parse::<u64>() {
+         return Some(Duration::from_secs(secs));
+     }
+@@ -58,14 +57,9 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
+         "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
+     );
+     let when = time::PrimitiveDateTime::parse(raw, fmt).ok()?.assume_utc();
+-    let delta = when - time::OffsetDateTime::now_utc();
+-    if delta.is_positive() {
+-        u64::try_from(delta.whole_seconds())
+-            .ok()
+-            .map(Duration::from_secs)
+-    } else {
+-        None
+-    }
++    let now = time::OffsetDateTime::now_utc().unix_timestamp();
++    let secs = u64::try_from(when.unix_timestamp().saturating_sub(now)).ok()?;
++    (secs > 0).then(|| Duration::from_secs(secs))
+ }
+ 
+ const JOSE_CONTENT_TYPE: &str = "application/jose+json";
+@@ -796,7 +790,7 @@ impl AcmeClient {
+     // cancel-safe: unauthenticated GET; no nonce consumption, no server-side
+     // state mutation.
+     pub(crate) async fn get_renewal_info(
+-        &mut self,
++        &self,
+         cert_der: &[u8],
+     ) -> Result<(RenewalInfo, Option<u64>)> {
+         let base_url = self
+@@ -869,7 +863,10 @@ impl AcmeClient {
+ ///
+ /// - AKI = raw bytes of the keyIdentifier from the Authority Key Identifier extension
+ /// - Serial = DER encoding of the certificate's serial number (as a signed INTEGER)
+-#[allow(clippy::wildcard_enum_match_arm)]
++#[expect(
++    clippy::wildcard_enum_match_arm,
++    reason = "the enum belongs to x509-parser and may grow"
++)]
+ pub(crate) fn compute_cert_id(cert_der: &[u8]) -> Result<String> {
+     use x509_parser::prelude::{FromDer as _, ParsedExtension, X509Certificate, oid_registry};
+ 
+@@ -1125,7 +1122,7 @@ mod regression_tests {
+         let leaf = leaf_params.signed_by(&leaf_key, &issuer)?;
+         let cert_der = leaf.der().to_vec();
+ 
+-        let mut client = build_client(port).await?;
++        let client = build_client(port).await?;
+         // No create_account before the call — verifies the codepath is
+         // truly unauthenticated.
+         assert!(client.account_url().is_none());
+@@ -1252,7 +1249,7 @@ mod regression_tests {
+ 
+ #[cfg(test)]
+ mod retry_after_tests {
+-    #![allow(clippy::expect_used)]
++    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
+ 
+     use super::parse_retry_after;
+     use core::time::Duration;
+@@ -1281,8 +1278,7 @@ mod retry_after_tests {
+         let Ok(rendered) = future.format(&fmt) else {
+             return;
+         };
+-        let got = parse_retry_after(&headers_with(&rendered));
+-        let got = got.expect("future HTTP-date must parse");
++        let got = parse_retry_after(&headers_with(&rendered)).expect("future HTTP-date must parse");
+         assert!(
+             got.as_secs() > 3500 && got.as_secs() <= 3600,
+             "expected ~1h, got {got:?}"
+diff --git a/src/client/http_transport.rs b/src/client/http_transport.rs
+index 525df5b..e070f1e 100644
+--- a/src/client/http_transport.rs
++++ b/src/client/http_transport.rs
+@@ -177,7 +177,7 @@ impl AcmeResponse {
+ 
+ #[cfg(test)]
+ mod tests {
+-    #![allow(clippy::expect_used)]
++    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
+     use super::*;
+     use reqwest::header::HeaderValue;
+ 
+diff --git a/src/client/net_policy.rs b/src/client/net_policy.rs
+index c5bc7ab..badb5f2 100644
+--- a/src/client/net_policy.rs
++++ b/src/client/net_policy.rs
+@@ -84,13 +84,12 @@ const fn is_private_or_special_ipv6(ip: Ipv6Addr) -> bool {
+     false
+ }
+ 
+-const fn embedded_ipv4(s: [u16; 8]) -> Ipv4Addr {
+-    Ipv4Addr::new(
+-        (s[6] >> 8) as u8,
+-        (s[6] & 0xff) as u8,
+-        (s[7] >> 8) as u8,
+-        (s[7] & 0xff) as u8,
+-    )
++/// The IPv4 address in the last two groups of an IPv6 address.
++const fn embedded_ipv4(segments: [u16; 8]) -> Ipv4Addr {
++    let [_, _, _, _, _, _, high, low] = segments;
++    let [first, second] = high.to_be_bytes();
++    let [third, fourth] = low.to_be_bytes();
++    Ipv4Addr::new(first, second, third, fourth)
+ }
+ 
+ /// TLS policy for ACME URL validation. Distinct enum (not `bool`) so it cannot
+@@ -214,18 +213,18 @@ mod tests {
+         assert_eq!(tls, TlsPolicy::AllowHttpLoopback);
+         assert_eq!(net, NetworkPolicy::AllowPrivate);
+ 
+-        let (tls, net) = policies_from_cli_flags(NetFlags {
++        let (default_tls, default_net) = policies_from_cli_flags(NetFlags {
+             insecure: false,
+             allow_private_network: false,
+         });
+-        assert_eq!(tls, TlsPolicy::RequireHttps);
+-        assert_eq!(net, NetworkPolicy::PublicOnly);
++        assert_eq!(default_tls, TlsPolicy::RequireHttps);
++        assert_eq!(default_net, NetworkPolicy::PublicOnly);
+ 
+-        let (tls, net) = policies_from_cli_flags(NetFlags {
++        let (opt_in_tls, opt_in_net) = policies_from_cli_flags(NetFlags {
+             insecure: false,
+             allow_private_network: true,
+         });
+-        assert_eq!(tls, TlsPolicy::RequireHttps);
+-        assert_eq!(net, NetworkPolicy::AllowPrivate);
++        assert_eq!(opt_in_tls, TlsPolicy::RequireHttps);
++        assert_eq!(opt_in_net, NetworkPolicy::AllowPrivate);
+     }
+ }
+diff --git a/src/client/url_validation.rs b/src/client/url_validation.rs
+index 7d8270b..cc26018 100644
+--- a/src/client/url_validation.rs
++++ b/src/client/url_validation.rs
+@@ -207,7 +207,7 @@ mod tests {
+     use super::*;
+ 
+     #[test]
+-    fn rejects_non_http_schemes() -> Result<()> {
++    fn rejects_non_http_schemes() {
+         for url in [
+             "file:///etc/passwd",
+             "data:text/plain,x",
+@@ -224,11 +224,10 @@ mod tests {
+                 "{url} should be rejected"
+             );
+         }
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn https_public_host_ok() -> Result<()> {
++    fn https_public_host_ok() {
+         assert!(
+             validate_acme_url(
+                 "https://acme-v02.api.letsencrypt.org/directory",
+@@ -238,11 +237,10 @@ mod tests {
+             .is_ok(),
+             "must succeed"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn http_rejected_without_insecure() -> Result<()> {
++    fn http_rejected_without_insecure() {
+         assert!(
+             validate_acme_url(
+                 "http://localhost:14000/dir",
+@@ -251,11 +249,10 @@ mod tests {
+             )
+             .is_err()
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn http_loopback_ok_with_insecure() -> Result<()> {
++    fn http_loopback_ok_with_insecure() {
+         for url in [
+             "http://localhost/dir",
+             "http://127.0.0.1:14000/dir",
+@@ -267,11 +264,10 @@ mod tests {
+                 "{url} should pass"
+             );
+         }
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn http_non_loopback_rejected_even_with_insecure() -> Result<()> {
++    fn http_non_loopback_rejected_even_with_insecure() {
+         assert!(
+             validate_acme_url(
+                 "http://10.0.0.5/dir",
+@@ -280,11 +276,10 @@ mod tests {
+             )
+             .is_err()
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn private_ipv4_literal_rejected_by_default() -> Result<()> {
++    fn private_ipv4_literal_rejected_by_default() {
+         for url in [
+             "https://10.0.0.5/dir",
+             "https://192.168.1.1/dir",
+@@ -297,11 +292,10 @@ mod tests {
+                 "{url} should be rejected"
+             );
+         }
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn private_ipv4_literal_allowed_with_opt_in() -> Result<()> {
++    fn private_ipv4_literal_allowed_with_opt_in() {
+         assert!(
+             validate_acme_url(
+                 "https://10.0.0.5/dir",
+@@ -311,11 +305,10 @@ mod tests {
+             .is_ok(),
+             "must succeed"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn private_ipv6_literal_rejected() -> Result<()> {
++    fn private_ipv6_literal_rejected() {
+         for url in [
+             "https://[::1]/dir",
+             "https://[fc00::1]/dir",
+@@ -326,11 +319,10 @@ mod tests {
+                 "{url} should be rejected"
+             );
+         }
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn ipv4_mapped_ipv6_blocked_as_ipv4() -> Result<()> {
++    fn ipv4_mapped_ipv6_blocked_as_ipv4() {
+         assert!(
+             validate_acme_url(
+                 "https://[::ffff:10.0.0.5]/dir",
+@@ -348,22 +340,20 @@ mod tests {
+             .is_ok(),
+             "must succeed"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn zone_id_urls_are_rejected_at_parse() -> Result<()> {
++    fn zone_id_urls_are_rejected_at_parse() {
+         for url in ["https://[fe80::1%25eth0]/dir", "https://[fe80::1%eth0]/dir"] {
+             assert!(
+                 validate_acme_url(url, TlsPolicy::RequireHttps, NetworkPolicy::PublicOnly).is_err(),
+                 "{url} should be rejected at Url::parse"
+             );
+         }
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn validate_acme_url_rejects_userinfo() -> Result<()> {
++    fn validate_acme_url_rejects_userinfo() {
+         for url in [
+             "https://attacker@trusted-ca.example/dir",
+             "https://user:pass@trusted-ca.example/dir",
+@@ -374,11 +364,10 @@ mod tests {
+                 "{url} should be rejected"
+             );
+         }
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn validate_acme_url_enforces_8000_octet_cap() -> Result<()> {
++    fn validate_acme_url_enforces_8000_octet_cap() {
+         let host = "https://ca.example/";
+         let pad_len = MAX_ACME_URL_LEN - host.len();
+         let just_ok = format!("{host}{}", "a".repeat(pad_len));
+@@ -396,15 +385,13 @@ mod tests {
+             )
+             .is_err()
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn validate_issuer_domain_name_accepts_canonical() -> Result<()> {
++    fn validate_issuer_domain_name_accepts_canonical() {
+         for d in ["example.com", "letsencrypt.org", "sub.example.co.uk"] {
+             assert!(validate_issuer_domain_name(d).is_ok(), "{d}");
+         }
+-        Ok(())
+     }
+ 
+     #[test]
+@@ -415,7 +402,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn validate_issuer_domain_name_rejects_injection_attempts() -> Result<()> {
++    fn validate_issuer_domain_name_rejects_injection_attempts() {
+         for d in [
+             "evil.com; rogue=x",
+             "evil.com;rogue",
+@@ -432,11 +419,10 @@ mod tests {
+                 "{d:?} must be rejected"
+             );
+         }
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn validate_issuer_domain_name_enforces_length() -> Result<()> {
++    fn validate_issuer_domain_name_enforces_length() {
+         let too_long = format!("{}.example", "a".repeat(250));
+         assert!(validate_issuer_domain_name(&too_long).is_err(), "must fail");
+         let too_long_label = format!("{}.example", "a".repeat(64));
+@@ -444,11 +430,10 @@ mod tests {
+             validate_issuer_domain_name(&too_long_label).is_err(),
+             "must fail"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn validate_account_uri_accepts_https_and_http() -> Result<()> {
++    fn validate_account_uri_accepts_https_and_http() {
+         assert!(
+             validate_account_uri("https://acme.example/acct/123").is_ok(),
+             "must succeed"
+@@ -457,11 +442,10 @@ mod tests {
+             validate_account_uri("http://acme.example/acct/123").is_ok(),
+             "must succeed"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn validate_account_uri_rejects_injection_attempts() -> Result<()> {
++    fn validate_account_uri_rejects_injection_attempts() {
+         for u in [
+             "https://acme.example/acct;rogue=x",
+             "https://acme.example/acct/1\n",
+@@ -475,29 +459,26 @@ mod tests {
+         ] {
+             assert!(validate_account_uri(u).is_err(), "{u:?} must be rejected");
+         }
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn validate_account_uri_accepts_percent_encoded_semicolon() -> Result<()> {
++    fn validate_account_uri_accepts_percent_encoded_semicolon() {
+         // DNS TXT parsers split on literal `;`, not on `%3B`.
+         assert!(
+             validate_account_uri("https://acme.example/acct/1%3Bx").is_ok(),
+             "must succeed"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn validate_caa_parameter_value_accepts_canonical() -> Result<()> {
++    fn validate_caa_parameter_value_accepts_canonical() {
+         for v in ["wildcard", "non-wildcard", "foo-bar", "v=1"] {
+             assert!(validate_caa_parameter_value(v).is_ok(), "{v}");
+         }
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn validate_caa_parameter_value_rejects_injection_attempts() -> Result<()> {
++    fn validate_caa_parameter_value_rejects_injection_attempts() {
+         for v in [
+             "wildcard; rogue=x",
+             "wild card",
+@@ -511,6 +492,5 @@ mod tests {
+                 "{v:?} must be rejected"
+             );
+         }
+-        Ok(())
+     }
+ }
+diff --git a/src/csr.rs b/src/csr.rs
+index c7c5c45..9a471d3 100644
+--- a/src/csr.rs
++++ b/src/csr.rs
+@@ -126,7 +126,11 @@ pub(crate) fn encrypt_private_key(key_pem: &str, password: &str) -> Result<Strin
+ 
+ #[cfg(test)]
+ mod tests {
+-    #![allow(clippy::expect_used, clippy::unwrap_used)]
++    #![expect(
++        clippy::expect_used,
++        clippy::unwrap_used,
++        reason = "a test fails by panicking"
++    )]
+ 
+     use super::*;
+ 
+@@ -169,9 +173,10 @@ mod tests {
+     fn csr_names(domains: &[&str]) -> Result<(Vec<String>, usize)> {
+         use x509_parser::prelude::*;
+ 
+-        let domains: Vec<String> = domains.iter().map(|d| (*d).to_owned()).collect();
+-        let (der, _) = generate_csr(&domains, CertKeyAlgorithm::EcP384)?;
+-        let (_, csr) = X509CertificationRequest::from_der(&der).expect("parse CSR DER");
++        let owned: Vec<String> = domains.iter().map(|d| (*d).to_owned()).collect();
++        let (der, _) = generate_csr(&owned, CertKeyAlgorithm::EcP384)?;
++        let (_, csr) = X509CertificationRequest::from_der(&der)
++            .map_err(|e| anyhow::anyhow!("parse CSR: {e}"))?;
+         let common_names = csr
+             .certification_request_info
+             .subject
+@@ -254,7 +259,8 @@ mod tests {
+             (CertKeyAlgorithm::Ed25519, "1.3.101.112", None),
+         ] {
+             let (der, _) = generate_csr(&["example.com".to_owned()], alg)?;
+-            let (_, csr) = X509CertificationRequest::from_der(&der).expect("parse CSR DER");
++            let (_, csr) = X509CertificationRequest::from_der(&der)
++                .map_err(|e| anyhow::anyhow!("parse CSR: {e}"))?;
+             let key_alg = &csr.certification_request_info.subject_pki.algorithm;
+             let curve = key_alg
+                 .parameters
+diff --git a/src/dns_check.rs b/src/dns_check.rs
+index 9e05bf4..b13d91b 100644
+--- a/src/dns_check.rs
++++ b/src/dns_check.rs
+@@ -230,15 +230,14 @@ where
+ 
+ #[cfg(test)]
+ mod tests {
+-    #![allow(clippy::expect_used)]
++    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
+     use super::*;
+     use core::slice;
+ 
+     #[test]
+-    fn dns_check_mode_variants_are_distinct() -> Result<()> {
++    fn dns_check_mode_variants_are_distinct() {
+         assert_ne!(DnsCheckMode::Authoritative, DnsCheckMode::Cached);
+         assert_ne!(DnsCheckMode::Cached, DnsCheckMode::System);
+-        Ok(())
+     }
+ 
+     #[test]
+@@ -247,9 +246,7 @@ mod tests {
+         assert!(joined_txt_matches(slice::from_ref(&single), b"short-token"));
+         assert!(!joined_txt_matches(&[single], b"short"));
+ 
+-        let long: Vec<u8> = (0_i32..600_i32)
+-            .map(|i| b'a' + u8::try_from(i % 26_i32).unwrap_or(0))
+-            .collect();
++        let long: Vec<u8> = (b'a'..=b'z').cycle().take(600).collect();
+         let split: Vec<Vec<u8>> = long.chunks(255).map(<[u8]>::to_vec).collect();
+         assert!(split.len() >= 3, "value should span multiple chunks");
+         assert!(
+diff --git a/src/fs_secure.rs b/src/fs_secure.rs
+index c16a981..f53d57d 100644
+--- a/src/fs_secure.rs
++++ b/src/fs_secure.rs
+@@ -52,6 +52,8 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
+             "refusing to overwrite symlink {} (remove it manually)",
+             path.display()
+         );
++    } else {
++        // Nothing is there, or it may be replaced.
+     }
+ 
+     let (parent, file_name) = ensure_parent_dir(path)?;
+@@ -184,7 +186,7 @@ fn random_suffix() -> String {
+     let mut s = String::with_capacity(16);
+     for b in bytes {
+         use core::fmt::Write as _;
+-        let _ = write!(s, "{b:02x}");
++        write!(s, "{b:02x}").unwrap_or_default();
+     }
+     s
+ }
+@@ -223,6 +225,13 @@ fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
+ /// cannot refuse to read — the user may have intentionally relaxed perms —
+ /// but where lax modes likely indicate a misconfiguration. No-op on non-Unix
+ /// and silently ignores stat failures (the caller will surface read errors).
++#[cfg_attr(
++    not(unix),
++    expect(
++        clippy::missing_const_for_fn,
++        reason = "only the Unix version does real work"
++    )
++)]
+ pub(crate) fn warn_if_world_readable(path: &Path, kind: &str) {
+     #[cfg(unix)]
+     {
+@@ -238,7 +247,7 @@ pub(crate) fn warn_if_world_readable(path: &Path, kind: &str) {
+     }
+     #[cfg(not(unix))]
+     {
+-        let _ = (path, kind);
++        let _: (&Path, &str) = (path, kind);
+     }
+ }
+ 
+@@ -249,9 +258,10 @@ pub(crate) fn warn_if_world_readable(path: &Path, kind: &str) {
+ // cancel-safe: the only side effect is a `tracing::warn!`, and dropping the
+ // future at the await point merely skips the advisory.
+ pub(crate) async fn warn_if_world_readable_async(path: &Path, kind: &str) {
+-    let path = path.to_path_buf();
+-    let kind = kind.to_owned();
+-    let _unused = task::spawn_blocking(move || warn_if_world_readable(&path, &kind)).await;
++    let owned_path = path.to_path_buf();
++    let owned_kind = kind.to_owned();
++    let _unused =
++        task::spawn_blocking(move || warn_if_world_readable(&owned_path, &owned_kind)).await;
+ }
+ 
+ /// Async `Path::exists()`, keeping the blocking `stat(2)` off a runtime worker.
+@@ -279,7 +289,11 @@ fn fsync_dir(dir: &Path) -> io::Result<()> {
+ }
+ 
+ #[cfg(not(unix))]
+-fn fsync_dir(_dir: &Path) -> io::Result<()> {
++#[expect(
++    clippy::unnecessary_wraps,
++    reason = "the same signature as the Unix version"
++)]
++const fn fsync_dir(_dir: &Path) -> io::Result<()> {
+     Ok(())
+ }
+ 
+@@ -292,6 +306,14 @@ fn fsync_dir(_dir: &Path) -> io::Result<()> {
+ ///
+ /// On non-Unix platforms this is a documented no-op (Windows ACLs are
+ /// out of scope for this client, mirroring `write_secret_file`).
++#[cfg_attr(
++    not(unix),
++    expect(
++        clippy::missing_const_for_fn,
++        clippy::unnecessary_wraps,
++        reason = "only the Unix version does real work"
++    )
++)]
+ pub(crate) fn ensure_secret_perms(path: &Path) -> Result<()> {
+     #[cfg(unix)]
+     {
+@@ -301,13 +323,13 @@ pub(crate) fn ensure_secret_perms(path: &Path) -> Result<()> {
+     }
+     #[cfg(not(unix))]
+     {
+-        let _ = path;
++        let _: &Path = path;
+     }
+     Ok(())
+ }
+ 
+ #[cfg(test)]
+-#[allow(clippy::panic)]
++#[expect(clippy::panic, reason = "a test fails by panicking")]
+ mod tests {
+     use super::*;
+     use core::result;
+diff --git a/src/handlers/account.rs b/src/handlers/account.rs
+index 4bd8cb4..ccacede 100644
+--- a/src/handlers/account.rs
++++ b/src/handlers/account.rs
+@@ -94,11 +94,8 @@ pub(crate) async fn cmd_account(
+     eab_hmac_key: Option<secrecy::SecretString>,
+ ) -> Result<()> {
+     let mut client = build_client(cli).await?;
+-    let contact = if contact.is_empty() {
+-        None
+-    } else {
+-        Some(contact.into_iter().map(|c| format!("mailto:{c}")).collect())
+-    };
++    let contact_urls =
++        (!contact.is_empty()).then(|| contact.into_iter().map(|c| format!("mailto:{c}")).collect());
+     let eab = parse_eab(
+         eab_kid,
+         eab_hmac_key
+@@ -106,7 +103,9 @@ pub(crate) async fn cmd_account(
+             .map(<secrecy::SecretString as secrecy::ExposeSecret<str>>::expose_secret),
+     )?;
+     let eab_ref = eab.as_ref().map(|(kid, key)| (kid.as_str(), key));
+-    let account = client.create_account(contact, agree_tos, eab_ref).await?;
++    let account = client
++        .create_account(contact_urls, agree_tos, eab_ref)
++        .await?;
+     super::emit_result(
+         cli,
+         || {
+diff --git a/src/handlers/cert.rs b/src/handlers/cert.rs
+index 2f41a7f..5f449ae 100644
+--- a/src/handlers/cert.rs
++++ b/src/handlers/cert.rs
+@@ -52,7 +52,7 @@ pub(crate) async fn cmd_revoke(
+ 
+ // cancel-safe: queries ARI endpoint; pure read.
+ pub(crate) async fn cmd_renewal_info(cli: &Cli, cert_path: &Path) -> Result<()> {
+-    let mut client = build_client(cli).await?;
++    let client = build_client(cli).await?;
+ 
+     let pem_data = fs::read_to_string(cert_path)
+         .await
+@@ -80,7 +80,7 @@ pub(crate) async fn cmd_renewal_info(cli: &Cli, cert_path: &Path) -> Result<()>
+             outln!("Suggested renewal window:");
+             outln!("  Start:  {}", info.suggested_window.start);
+             outln!("  End:    {}", info.suggested_window.end);
+-            if let Some(ref url) = info.explanation_url {
++            if let Some(url) = &info.explanation_url {
+                 outln!("  Explanation: {}", sanitize::untrusted_inline(url));
+             }
+ 
+@@ -95,12 +95,14 @@ pub(crate) async fn cmd_renewal_info(cli: &Cli, cert_path: &Path) -> Result<()>
+                     if now >= start {
+                         outln!("Status:   renewal recommended (within window)");
+                     } else {
+-                        let until = start - now;
++                        let until = start.unix_timestamp().saturating_sub(now.unix_timestamp());
+                         outln!(
+                             "Status:   not yet due ({} days until window opens)",
+-                            until.whole_days()
++                            time::Duration::seconds(until).whole_days()
+                         );
+                     }
++                } else {
++                    // The window start is not a valid date.
+                 }
+             }
+             if let Some(secs) = retry_after {
+diff --git a/src/handlers/challenge.rs b/src/handlers/challenge.rs
+index 75b9042..f95c5b3 100644
+--- a/src/handlers/challenge.rs
++++ b/src/handlers/challenge.rs
+@@ -86,7 +86,7 @@ pub(crate) async fn cmd_serve_http01(
+ 
+ // cancel-safe: prints DNS-01 setup instructions; pure compute + stdout.
+ pub(crate) async fn cmd_show_dns01(cli: &Cli, domain: &str, token: &ChallengeToken) -> Result<()> {
+-    let domain = DnsName::parse(domain).context("invalid --domain for show-dns-01")?;
++    let dns = DnsName::parse(domain).context("invalid --domain for show-dns-01")?;
+     let pw = resolve_account_key_password(
+         cli.account_key_password
+             .as_ref()
+@@ -99,14 +99,14 @@ pub(crate) async fn cmd_show_dns01(cli: &Cli, domain: &str, token: &ChallengeTok
+         pw.as_ref().map(secrecy::ExposeSecret::expose_secret),
+     )
+     .await?;
+-    let name = dns01::record_name(&domain)?;
++    let name = dns01::record_name(&dns)?;
+     let value = dns01::txt_record_value(token, &key)?;
+     super::emit_result(
+         cli,
+         || {
+             serde_json::json!({
+                 "command": "show-dns-01",
+-                "domain": domain,
++                "domain": dns,
+                 "record_name": name,
+                 "record_type": "TXT",
+                 "record_value": value,
+@@ -136,7 +136,7 @@ pub(crate) async fn cmd_show_dns_persist01(
+ ) -> Result<()> {
+     use crate::cli::OutputFormat;
+ 
+-    let domain = DnsName::parse(domain).context("invalid --domain for show-dns-persist-01")?;
++    let dns = DnsName::parse(domain).context("invalid --domain for show-dns-persist-01")?;
+     let _issuer_check = client::validate_issuer_domain_name(issuer_domain_name)
+         .context("invalid --issuer-domain-name for show-dns-persist-01")?;
+     if let Some(p) = persist_policy {
+@@ -158,7 +158,7 @@ pub(crate) async fn cmd_show_dns_persist01(
+         .context("account URL not known")?
+         .to_owned();
+ 
+-    let name = dns_persist01::record_name(&domain)?;
++    let name = dns_persist01::record_name(&dns)?;
+     let value = dns_persist01::txt_record_value(
+         issuer_domain_name,
+         &account_uri,
+@@ -172,7 +172,7 @@ pub(crate) async fn cmd_show_dns_persist01(
+                 "{}",
+                 serde_json::json!({
+                     "command": "show-dns-persist-01",
+-                    "domain": domain,
++                    "domain": dns,
+                     "record_name": name,
+                     "record_type": "TXT",
+                     "record_value": value,
+@@ -185,7 +185,7 @@ pub(crate) async fn cmd_show_dns_persist01(
+         } else {
+             let issuer_names = vec![issuer_domain_name.to_owned()];
+             dns_persist01::print_instructions(
+-                &domain,
++                &dns,
+                 &issuer_names,
+                 &account_uri,
+                 persist_policy,
+@@ -203,8 +203,8 @@ pub(crate) async fn cmd_pre_authorize(
+     challenge_type: &str,
+     agree_tos: bool,
+ ) -> Result<()> {
+-    let challenge_type = ChallengeType::parse_strict(challenge_type)?;
+-    check_wildcard_compatible(&[domain], &challenge_type)?;
++    let wanted = ChallengeType::parse_strict(challenge_type)?;
++    check_wildcard_compatible(&[domain], &wanted)?;
+     let identifier = Identifier::from_str_auto(domain)?;
+ 
+     let mut client = build_client(cli).await?;
+@@ -225,7 +225,7 @@ pub(crate) async fn cmd_pre_authorize(
+     let key_auths: Vec<(String, String)> = authz
+         .challenges
+         .iter()
+-        .filter(|ch| ch.challenge_type == challenge_type)
++        .filter(|ch| ch.challenge_type == wanted)
+         .filter_map(|ch| ch.token.as_ref().map(|t| (t.to_string(), t.clone())))
+         .map(|(s, t)| challenge::key_authorization(&t, client.account_key()).map(|ka| (s, ka)))
+         .collect::<Result<_>>()?;
+@@ -256,11 +256,11 @@ pub(crate) async fn cmd_pre_authorize(
+             );
+             outln!("Status:      {}", authz.status);
+             for ch in &authz.challenges {
+-                if ch.challenge_type == challenge_type {
++                if ch.challenge_type == wanted {
+                     outln!("Challenge ({}):", ch.challenge_type);
+                     outln!("  URL:   {}", ch.url);
+                     outln!("  Status: {}", ch.status);
+-                    if let Some(ref t) = ch.token {
++                    if let Some(t) = &ch.token {
+                         outln!("  Token: {t}");
+                         if let Some((_, key_auth)) =
+                             key_auths.iter().find(|(tok, _)| tok == t.as_str())
+diff --git a/src/handlers/config.rs b/src/handlers/config.rs
+index 8da014f..655c2d7 100644
+--- a/src/handlers/config.rs
++++ b/src/handlers/config.rs
+@@ -5,7 +5,7 @@ use crate::config::AccountConfig;
+ use crate::config::Config;
+ use crate::config::GlobalConfig;
+ use crate::config::RunConfig;
+-use std::path::PathBuf;
++use std::path::Path;
+ 
+ use anyhow::Result;
+ use clap::parser::ValueSource;
+@@ -16,6 +16,10 @@ use crate::cli::{Cli, OutputFormat};
+ use crate::defaults;
+ use crate::{out, outln};
+ 
++#[expect(
++    clippy::unnecessary_wraps,
++    reason = "every command handler returns a `Result`"
++)]
+ pub(crate) fn cmd_generate_config(silent: bool) -> Result<()> {
+     if !silent {
+         out!("{}", config::generate_template());
+@@ -47,16 +51,17 @@ pub(crate) fn cmd_show_config(
+     if cli.output_format == OutputFormat::Json {
+         render_json(&ctx, &ir)
+     } else {
+-        render_text(&ctx, &ir)
++        render_text(&ctx, &ir);
++        Ok(())
+     }
+ }
+ 
+ // ─── Shared rendering context ─────────────────────────────────────────────────
+ 
+-struct RenderContext<'a> {
+-    cli: &'a Cli,
+-    loaded_config: Option<&'a Config>,
+-    matches: &'a clap::ArgMatches,
++struct RenderContext<'ctx> {
++    cli: &'ctx Cli,
++    loaded_config: Option<&'ctx Config>,
++    matches: &'ctx clap::ArgMatches,
+     verbose: bool,
+     show_secrets: bool,
+     config_mode: bool,
+@@ -96,14 +101,13 @@ impl RenderContext<'_> {
+     }
+ 
+     /// Source resolver for a `[run]` or `[account]` config-only field.
+-    #[allow(clippy::unused_self)]
+-    const fn cfg_source(&self, has_val: bool) -> &'static str {
++    const fn cfg_source(has_val: bool) -> &'static str {
+         if has_val { "config" } else { "default" }
+     }
+ 
+     /// Render an optional secret, honoring `--show-secrets`.
+     /// Returns `Some("[REDACTED]" | "<value>")` or `None`.
+-    fn redact_secret(&self, v: &Option<SecretString>) -> Option<String> {
++    fn redact_secret(&self, v: Option<&SecretString>) -> Option<String> {
+         match v {
+             Some(_) if !self.show_secrets => Some("[REDACTED]".to_owned()),
+             Some(s) => Some(s.expose_secret().to_owned()),
+@@ -112,7 +116,7 @@ impl RenderContext<'_> {
+     }
+ 
+     /// Render an optional secret as a plain string for text output.
+-    fn opt_secret_string(&self, v: &Option<SecretString>) -> String {
++    fn opt_secret_string(&self, v: Option<&SecretString>) -> String {
+         match v {
+             Some(_) if !self.show_secrets => "[REDACTED]".to_owned(),
+             Some(s) => s.expose_secret().to_owned(),
+@@ -131,21 +135,20 @@ impl RenderContext<'_> {
+ }
+ 
+ // Stateless display helpers (pure, no context needed).
+-fn opt_str(v: &Option<String>) -> String {
+-    v.as_deref().unwrap_or("(not set)").to_owned()
++fn opt_str(v: Option<&str>) -> String {
++    v.unwrap_or("(not set)").to_owned()
+ }
+-fn opt_path(v: &Option<PathBuf>) -> String {
+-    v.as_ref()
+-        .map_or("(not set)".to_owned(), |p| p.display().to_string())
++fn opt_path(v: Option<&Path>) -> String {
++    v.map_or_else(|| "(not set)".to_owned(), |p| p.display().to_string())
+ }
+ fn opt_u64(v: Option<u64>) -> String {
+-    v.map_or("(not set)".to_owned(), |v| v.to_string())
++    v.map_or_else(|| "(not set)".to_owned(), |n| n.to_string())
+ }
+ fn opt_u32(v: Option<u32>) -> String {
+-    v.map_or("(not set)".to_owned(), |v| v.to_string())
++    v.map_or_else(|| "(not set)".to_owned(), |n| n.to_string())
+ }
+ fn opt_u16(v: Option<u16>) -> String {
+-    v.map_or_else(|| defaults::run::HTTP_PORT.to_string(), |v| v.to_string())
++    v.map_or_else(|| defaults::run::HTTP_PORT.to_string(), |n| n.to_string())
+ }
+ fn opt_bool(v: Option<bool>) -> String {
+     v.unwrap_or(false).to_string()
+@@ -198,12 +201,11 @@ where
+ {
+     JsonValue::String(s.into())
+ }
+-fn jopt_str(s: &Option<String>) -> JsonValue {
+-    s.as_ref().map_or(JsonValue::Null, |v| jstr(v.clone()))
++fn jopt_str(s: Option<&str>) -> JsonValue {
++    s.map_or(JsonValue::Null, jstr)
+ }
+-fn jopt_path(p: &Option<PathBuf>) -> JsonValue {
+-    p.as_ref()
+-        .map_or(JsonValue::Null, |v| jstr(v.display().to_string()))
++fn jopt_path(p: Option<&Path>) -> JsonValue {
++    p.map_or(JsonValue::Null, |v| jstr(v.display().to_string()))
+ }
+ fn jopt_u64(v: Option<u64>) -> JsonValue {
+     v.map_or(JsonValue::Null, |n| JsonValue::Number(n.into()))
+@@ -277,8 +279,8 @@ fn global_push_identity(out: &mut Vec<FieldEntry>, ctx: &RenderContext<'_>) {
+         out,
+         "account_url",
+         "  account_url     = ",
+-        jopt_str(&cli.account_url),
+-        opt_str(&cli.account_url),
++        jopt_str(cli.account_url.as_deref()),
++        opt_str(cli.account_url.as_deref()),
+         src("account_url", url_has),
+         src("account_url", url_has)
+     );
+@@ -303,7 +305,7 @@ fn global_push_network(out: &mut Vec<FieldEntry>, ctx: &RenderContext<'_>) {
+     let ct_has = cfg_g.and_then(|c| c.connect_timeout).is_some();
+     let apn_has = cfg_g.and_then(|c| c.allow_private_network).is_some();
+     let dcm_has = cfg_g.and_then(|c| c.dns_check_mode.as_ref()).is_some();
+-    let dcd_has = cfg_g.and_then(|c| c.dns_check_dnssec).is_some();
++    let dnssec_has = cfg_g.and_then(|c| c.dns_check_dnssec).is_some();
+     let uh_has = cfg_g.and_then(|c| c.unsafe_hooks).is_some();
+ 
+     // Text mode renders Debug form ("Authoritative") — kept verbatim per byte-identity.
+@@ -352,8 +354,8 @@ fn global_push_network(out: &mut Vec<FieldEntry>, ctx: &RenderContext<'_>) {
+         "  dns_check_dnssec = ",
+         JsonValue::Bool(cli.dns_check_dnssec),
+         cli.dns_check_dnssec.to_string(),
+-        src("dns_check_dnssec", dcd_has),
+-        src("dns_check_dnssec", dcd_has)
++        src("dns_check_dnssec", dnssec_has),
++        src("dns_check_dnssec", dnssec_has)
+     );
+     field!(
+         out,
+@@ -381,8 +383,8 @@ fn build_run(ctx: &RenderContext<'_>, r: &RunConfig) -> Vec<FieldEntry> {
+                         has_cfg_text: bool| {
+             let json_source = ctx
+                 .verbose
+-                .then(|| ctx.cfg_source(json_value_has_non_default(&json_value)));
+-            let text_source = ctx.verbose.then(|| ctx.cfg_source(has_cfg_text));
++                .then(|| RenderContext::cfg_source(json_value_has_non_default(&json_value)));
++            let text_source = ctx.verbose.then(|| RenderContext::cfg_source(has_cfg_text));
+             out.push(FieldEntry {
+                 key,
+                 text_label,
+@@ -401,7 +403,7 @@ fn build_run(ctx: &RenderContext<'_>, r: &RunConfig) -> Vec<FieldEntry> {
+     out
+ }
+ 
+-type RunPush<'a> = dyn FnMut(&'static str, &'static str, JsonValue, String, bool) + 'a;
++type RunPush<'ctx> = dyn FnMut(&'static str, &'static str, JsonValue, String, bool) + 'ctx;
+ 
+ /// Certificate subject fields, in render order.
+ fn run_push_identifiers(push: &mut RunPush<'_>, r: &RunConfig) {
+@@ -420,8 +422,8 @@ fn run_push_identifiers(push: &mut RunPush<'_>, r: &RunConfig) {
+     push(
+         "contact",
+         "  contact            = ",
+-        jopt_str(&r.contact),
+-        opt_str(&r.contact),
++        jopt_str(r.contact.as_deref()),
++        opt_str(r.contact.as_deref()),
+         r.contact.is_some(),
+     );
+     let challenge_type = r
+@@ -450,15 +452,15 @@ fn run_push_challenge_settings(push: &mut RunPush<'_>, r: &RunConfig) {
+     push(
+         "challenge_dir",
+         "  challenge_dir      = ",
+-        jopt_path(&r.challenge_dir),
+-        opt_path(&r.challenge_dir),
++        jopt_path(r.challenge_dir.as_deref()),
++        opt_path(r.challenge_dir.as_deref()),
+         r.challenge_dir.is_some(),
+     );
+     push(
+         "dns_hook",
+         "  dns_hook           = ",
+-        jopt_path(&r.dns_hook),
+-        opt_path(&r.dns_hook),
++        jopt_path(r.dns_hook.as_deref()),
++        opt_path(r.dns_hook.as_deref()),
+         r.dns_hook.is_some(),
+     );
+     push(
+@@ -527,37 +529,37 @@ fn run_push_io_and_eab(push: &mut RunPush<'_>, ctx: &RenderContext<'_>, r: &RunC
+     push(
+         "key_password_file",
+         "  key_password_file  = ",
+-        jopt_path(&r.key_password_file),
+-        opt_path(&r.key_password_file),
++        jopt_path(r.key_password_file.as_deref()),
++        opt_path(r.key_password_file.as_deref()),
+         r.key_password_file.is_some(),
+     );
+     push(
+         "on_challenge_ready",
+         "  on_challenge_ready = ",
+-        jopt_path(&r.on_challenge_ready),
+-        opt_path(&r.on_challenge_ready),
++        jopt_path(r.on_challenge_ready.as_deref()),
++        opt_path(r.on_challenge_ready.as_deref()),
+         r.on_challenge_ready.is_some(),
+     );
+     push(
+         "on_cert_issued",
+         "  on_cert_issued     = ",
+-        jopt_path(&r.on_cert_issued),
+-        opt_path(&r.on_cert_issued),
++        jopt_path(r.on_cert_issued.as_deref()),
++        opt_path(r.on_cert_issued.as_deref()),
+         r.on_cert_issued.is_some(),
+     );
+     push(
+         "eab_kid",
+         "  eab_kid            = ",
+-        jopt_str(&r.eab_kid),
+-        opt_str(&r.eab_kid),
++        jopt_str(r.eab_kid.as_deref()),
++        opt_str(r.eab_kid.as_deref()),
+         r.eab_kid.is_some(),
+     );
+     push(
+         "eab_hmac_key",
+         "  eab_hmac_key       = ",
+-        ctx.redact_secret(&r.eab_hmac_key)
++        ctx.redact_secret(r.eab_hmac_key.as_ref())
+             .map_or(JsonValue::Null, JsonValue::String),
+-        ctx.opt_secret_string(&r.eab_hmac_key),
++        ctx.opt_secret_string(r.eab_hmac_key.as_ref()),
+         r.eab_hmac_key.is_some(),
+     );
+ }
+@@ -595,8 +597,8 @@ fn run_push_misc(push: &mut RunPush<'_>, r: &RunConfig) {
+     push(
+         "persist_policy",
+         "  persist_policy     = ",
+-        jopt_str(&r.persist_policy),
+-        opt_str(&r.persist_policy),
++        jopt_str(r.persist_policy.as_deref()),
++        opt_str(r.persist_policy.as_deref()),
+         r.persist_policy.is_some(),
+     );
+     push(
+@@ -621,8 +623,8 @@ fn run_push_misc(push: &mut RunPush<'_>, r: &RunConfig) {
+     push(
+         "profile",
+         "  profile            = ",
+-        jopt_str(&r.profile),
+-        opt_str(&r.profile),
++        jopt_str(r.profile.as_deref()),
++        opt_str(r.profile.as_deref()),
+         r.profile.is_some(),
+     );
+ }
+@@ -653,7 +655,7 @@ fn build_account(ctx: &RenderContext<'_>, a: &AccountConfig) -> Vec<FieldEntry>
+                     json_value: JsonValue,
+                     text_value: String,
+                     has_cfg: bool| {
+-        let src = ctx.verbose.then(|| ctx.cfg_source(has_cfg));
++        let src = ctx.verbose.then(|| RenderContext::cfg_source(has_cfg));
+         out.push(FieldEntry {
+             key,
+             text_label,
+@@ -676,16 +678,16 @@ fn build_account(ctx: &RenderContext<'_>, a: &AccountConfig) -> Vec<FieldEntry>
+     push(
+         "eab_kid",
+         "  eab_kid      = ",
+-        jopt_str(&a.eab_kid),
+-        opt_str(&a.eab_kid),
++        jopt_str(a.eab_kid.as_deref()),
++        opt_str(a.eab_kid.as_deref()),
+         a.eab_kid.is_some(),
+     );
+     push(
+         "eab_hmac_key",
+         "  eab_hmac_key = ",
+-        ctx.redact_secret(&a.eab_hmac_key)
++        ctx.redact_secret(a.eab_hmac_key.as_ref())
+             .map_or(JsonValue::Null, JsonValue::String),
+-        ctx.opt_secret_string(&a.eab_hmac_key),
++        ctx.opt_secret_string(a.eab_hmac_key.as_ref()),
+         a.eab_hmac_key.is_some(),
+     );
+ 
+@@ -733,7 +735,7 @@ fn render_json(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
+ 
+ // ─── Text renderer ────────────────────────────────────────────────────────────
+ 
+-fn render_text(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
++fn render_text(ctx: &RenderContext<'_>, ir: &Ir) {
+     outln!("# Effective configuration");
+     if ctx.config_mode {
+         outln!("# Mode: config file (env vars ignored except secrets)");
+@@ -767,6 +769,8 @@ fn render_text(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
+         outln!();
+         outln!("[run]");
+         outln!("  (no config file loaded - all values from defaults)");
++    } else {
++        // The file has no `[run]` section.
+     }
+ 
+     if let Some(account) = &ir.account {
+@@ -774,12 +778,15 @@ fn render_text(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
+         outln!("[account]");
+         emit_section(account);
+     }
+-    Ok(())
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+-    #![allow(clippy::expect_used, clippy::panic)]
++    #![expect(
++        clippy::expect_used,
++        clippy::panic,
++        reason = "a test fails by panicking"
++    )]
+ 
+     use crate::cli::Commands;
+     use clap::FromArgMatches as _;
+@@ -841,8 +848,8 @@ mod tests {
+     /// `run` and `show-config` must agree on the default certificate key.
+     #[test]
+     fn default_cert_key_is_p384() {
+-        let (_, cli) = parse_cli(&["acme-client-rs", "run", "example.com"]);
+-        let Commands::Run(args) = &cli.command else {
++        let (_, run_cli) = parse_cli(&["acme-client-rs", "run", "example.com"]);
++        let Commands::Run(args) = &run_cli.command else {
+             panic!("not a `run` command");
+         };
+         assert_eq!(args.cert_key_algorithm.to_string(), "ec-p384");
+diff --git a/src/handlers/hooks.rs b/src/handlers/hooks.rs
+index 19be05e..757fc41 100644
+--- a/src/handlers/hooks.rs
++++ b/src/handlers/hooks.rs
+@@ -251,18 +251,15 @@ pub(crate) async fn run_dns_hook_cleanup_silent(
+ }
+ 
+ #[cfg(test)]
++#[cfg(unix)]
+ mod tests {
+-    #![allow(clippy::expect_used, clippy::panic)]
++    #![expect(clippy::panic, reason = "a test fails by panicking")]
+ 
+     use super::*;
+-    #[cfg(unix)]
+     use core::time::Duration;
+-    #[cfg(unix)]
+     use std::fs::{self, Permissions};
+-    #[cfg(unix)]
+     use std::os::unix::fs::PermissionsExt as _;
+ 
+-    #[cfg(unix)]
+     #[tokio::test]
+     async fn scrub_async_removes_secret_env_set_on_command() -> Result<()> {
+         let tmp = tempfile::tempdir()?;
+@@ -295,7 +292,6 @@ mod tests {
+         Ok(())
+     }
+ 
+-    #[cfg(unix)]
+     #[tokio::test]
+     async fn run_hook_times_out_on_hung_script() -> Result<()> {
+         let tmp = tempfile::tempdir()?;
+@@ -319,7 +315,6 @@ mod tests {
+     // W8: hook passes preflight validation (0o755), then an attacker chmod's
+     // it world-writable before spawn. The spawn-time re-validation must catch
+     // this and refuse to execute in default mode.
+-    #[cfg(unix)]
+     #[tokio::test]
+     async fn w8_revalidation_rejects_post_preflight_chmod_in_default_mode() -> Result<()> {
+         let tmp = tempfile::tempdir()?;
+@@ -350,7 +345,6 @@ mod tests {
+ 
+     // W8 --unsafe-hooks downgrade: same swap, but unsafe_hooks=true must
+     // warn and still execute the hook (preserving the documented opt-out).
+-    #[cfg(unix)]
+     #[tokio::test]
+     async fn w8_revalidation_warns_and_proceeds_in_unsafe_mode() -> Result<()> {
+         let tmp = tempfile::tempdir()?;
+diff --git a/src/handlers/mod.rs b/src/handlers/mod.rs
+index f2a1fc9..30b4991 100644
+--- a/src/handlers/mod.rs
++++ b/src/handlers/mod.rs
+@@ -107,14 +107,11 @@ pub(super) fn parse_eab(
+     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+ 
+     match (kid, hmac_key_b64) {
+-        (Some(kid), Some(key_b64)) => {
++        (Some(id), Some(key_b64)) => {
+             let key_bytes = URL_SAFE_NO_PAD
+                 .decode(key_b64)
+                 .context("--eab-hmac-key is not valid base64url")?;
+-            Ok(Some((
+-                kid.to_owned(),
+-                secrecy::SecretSlice::from(key_bytes),
+-            )))
++            Ok(Some((id.to_owned(), secrecy::SecretSlice::from(key_bytes))))
+         }
+         (None, None) => Ok(None),
+         _ => anyhow::bail!("--eab-kid and --eab-hmac-key must both be provided"),
+diff --git a/src/handlers/order.rs b/src/handlers/order.rs
+index ae49ef1..9b68382 100644
+--- a/src/handlers/order.rs
++++ b/src/handlers/order.rs
+@@ -7,6 +7,7 @@ use crate::fs_secure;
+ use crate::fs_secure::Overwrite;
+ use crate::path_guard;
+ use crate::types::Directory;
++use alloc::collections::BTreeMap;
+ use std::path::Path;
+ use tokio::fs;
+ use tokio::task;
+@@ -29,7 +30,7 @@ pub(crate) async fn cmd_order(
+ ) -> Result<()> {
+     let mut client = build_client(cli).await?;
+     // Validate profile against advertised list (draft-ietf-acme-profiles-01 §4)
+-    if let Some(ref p) = profile
++    if let Some(p) = &profile
+         && let Some(available) = client.available_profiles()
+         && !available.contains_key(p)
+     {
+@@ -58,7 +59,7 @@ pub(crate) async fn cmd_order(
+         || {
+             outln!("Order URL:    {order_url}");
+             outln!("Status:       {}", order.status);
+-            if let Some(ref p) = order.profile {
++            if let Some(p) = &order.profile {
+                 outln!("Profile:      {}", untrusted_inline(p));
+             }
+             outln!("Finalize URL: {}", order.finalize);
+@@ -91,12 +92,13 @@ pub(crate) async fn cmd_list_profiles(cli: &Cli) -> Result<()> {
+     let dir: Directory = resp.json().await.context("failed to parse directory")?;
+     let profiles = dir.meta.as_ref().and_then(|m| m.profiles.as_ref());
+     match profiles {
+-        Some(profiles) => super::emit_result(
++        Some(advertised) => super::emit_result(
+             cli,
+-            || serde_json::json!({ "command": "list-profiles", "profiles": profiles }),
++            || serde_json::json!({ "command": "list-profiles", "profiles": advertised }),
+             || {
+                 outln!("Available certificate profiles:");
+-                for (name, description) in profiles {
++                let sorted: BTreeMap<_, _> = advertised.iter().collect();
++                for (name, description) in sorted {
+                     outln!(
+                         "  {}: {}",
+                         untrusted_inline(name),
+@@ -123,11 +125,11 @@ pub(crate) async fn cmd_get_authz(cli: &Cli, url: &str) -> Result<()> {
+     });
+ 
+     client::validate_acme_url(url, tls, net)?;
+-    let url: url::Url = url
++    let target: url::Url = url
+         .parse()
+         .with_context(|| format!("not a valid URL: {url}"))?;
+     let mut client = build_client(cli).await?;
+-    let authz = client.get_authorization(&url).await?;
++    let authz = client.get_authorization(&target).await?;
+     super::emit_result(
+         cli,
+         || {
+@@ -153,7 +155,7 @@ pub(crate) async fn cmd_get_authz(cli: &Cli, url: &str) -> Result<()> {
+             outln!("Status:     {}", authz.status);
+             for ch in &authz.challenges {
+                 outln!("  {} [{}] url={}", ch.challenge_type, ch.status, ch.url);
+-                if let Some(ref t) = ch.token {
++                if let Some(t) = &ch.token {
+                     outln!("    token: {t}");
+                 }
+             }
+@@ -171,11 +173,11 @@ pub(crate) async fn cmd_respond_challenge(cli: &Cli, url: &str) -> Result<()> {
+     });
+ 
+     client::validate_acme_url(url, tls, net)?;
+-    let url: url::Url = url
++    let target: url::Url = url
+         .parse()
+         .with_context(|| format!("not a valid URL: {url}"))?;
+     let mut client = build_client(cli).await?;
+-    let ch = client.respond_to_challenge(&url).await?;
++    let ch = client.respond_to_challenge(&target).await?;
+     super::emit_result(
+         cli,
+         || serde_json::json!({ "command": "respond-challenge", "status": format!("{}", ch.status) }),
+@@ -184,7 +186,10 @@ pub(crate) async fn cmd_respond_challenge(cli: &Cli, url: &str) -> Result<()> {
+     Ok(())
+ }
+ 
+-#[allow(clippy::too_many_arguments)]
++#[expect(
++    clippy::too_many_arguments,
++    reason = "one argument per command-line option"
++)]
+ // NOT cancel-safe: generates key off-runtime, submits CSR, writes private
+ // key to disk. Drop between key-write and CSR submission orphans key file;
+ // drop between submission and exit means caller loses the order URL.
+@@ -204,15 +209,15 @@ pub(crate) async fn cmd_finalize(
+     });
+ 
+     client::validate_acme_url(finalize_url, tls, net)?;
+-    let finalize_url: url::Url = finalize_url
++    let target: url::Url = finalize_url
+         .parse()
+         .with_context(|| format!("not a valid URL: {finalize_url}"))?;
+-    let domains: Vec<String> = domains
++    let normalized: Vec<String> = domains
+         .iter()
+         .map(|d| Identifier::from_str_auto(d).map(|id| id.value_str().into_owned()))
+         .collect::<Result<Vec<_>>>()?;
+     let mut client = build_client(cli).await?;
+-    let domains_for_csr = domains.clone();
++    let domains_for_csr = normalized.clone();
+     let (csr_der, key_pem) =
+         task::spawn_blocking(move || generate_csr(&domains_for_csr, cert_key_alg))
+             .await
+@@ -238,11 +243,11 @@ pub(crate) async fn cmd_finalize(
+     };
+ 
+     let key_encrypted = password.is_some();
+-    let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(password) = password {
++    let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(secret) = password {
+         let key_pem_owned = key_pem;
+         let encrypted = task::spawn_blocking(move || {
+             use secrecy::ExposeSecret as _;
+-            encrypt_private_key(&key_pem_owned, password.expose_secret())
++            encrypt_private_key(&key_pem_owned, secret.expose_secret())
+         })
+         .await
+         .context("scrypt encryption task panicked")??;
+@@ -267,7 +272,7 @@ pub(crate) async fn cmd_finalize(
+     .context("write_secret_file task panicked")?
+     .with_context(|| format!("failed to write private key to {key_display}"))?;
+ 
+-    let order = client.finalize_order(&finalize_url, &csr_der).await?;
++    let order = client.finalize_order(&target, &csr_der).await?;
+     super::emit_result(
+         cli,
+         || {
+@@ -286,7 +291,7 @@ pub(crate) async fn cmd_finalize(
+                 outln!("Private key saved to {}", key_output.display());
+             }
+             outln!("Order status: {}", order.status);
+-            if let Some(ref cert_url) = order.certificate {
++            if let Some(cert_url) = &order.certificate {
+                 outln!("Certificate URL: {cert_url}");
+             }
+         },
+@@ -303,11 +308,11 @@ pub(crate) async fn cmd_poll_order(cli: &Cli, url: &str) -> Result<()> {
+     });
+ 
+     client::validate_acme_url(url, tls, net)?;
+-    let url: url::Url = url
++    let target: url::Url = url
+         .parse()
+         .with_context(|| format!("not a valid URL: {url}"))?;
+     let mut client = build_client(cli).await?;
+-    let order = client.poll_order(&url).await?;
++    let order = client.poll_order(&target).await?;
+     super::emit_result(
+         cli,
+         || {
+@@ -319,7 +324,7 @@ pub(crate) async fn cmd_poll_order(cli: &Cli, url: &str) -> Result<()> {
+         },
+         || {
+             outln!("Order status: {}", order.status);
+-            if let Some(ref cert_url) = order.certificate {
++            if let Some(cert_url) = &order.certificate {
+                 outln!("Certificate URL: {cert_url}");
+             }
+         },
+@@ -338,11 +343,11 @@ pub(crate) async fn cmd_download_cert(cli: &Cli, url: &str, output: &Path) -> Re
+     });
+ 
+     client::validate_acme_url(url, tls, net)?;
+-    let url: url::Url = url
++    let target: url::Url = url
+         .parse()
+         .with_context(|| format!("not a valid URL: {url}"))?;
+     let mut client = build_client(cli).await?;
+-    let cert = client.download_certificate(&url).await?;
++    let cert = client.download_certificate(&target).await?;
+     fs::write(output, &cert)
+         .await
+         .with_context(|| format!("failed to write certificate to {}", output.display()))?;
+diff --git a/src/handlers/run_flow/authorize/mod.rs b/src/handlers/run_flow/authorize/mod.rs
+index 7415777..18af2a2 100644
+--- a/src/handlers/run_flow/authorize/mod.rs
++++ b/src/handlers/run_flow/authorize/mod.rs
+@@ -39,7 +39,7 @@ pub(super) struct DnsPending {
+ // NOT cancel-safe: thin dispatcher to run_phased_dns / run_sequential.
+ // Inherits NOT-cancel-safe contract from both pipelines.
+ pub(super) async fn authorize(
+-    ctx: &mut RunContext<'_>,
++    ctx: &RunContext<'_>,
+     client: &mut AcmeClient,
+     order: &Order,
+ ) -> Result<()> {
+diff --git a/src/handlers/run_flow/authorize/phased_dns.rs b/src/handlers/run_flow/authorize/phased_dns.rs
+index b325144..7a0454b 100644
+--- a/src/handlers/run_flow/authorize/phased_dns.rs
++++ b/src/handlers/run_flow/authorize/phased_dns.rs
+@@ -43,7 +43,7 @@ use super::DnsPending;
+ // or raced, so extracting them adds no cancellation point the inline awaits
+ // did not already have.
+ pub(super) async fn run_phased_dns(
+-    ctx: &mut RunContext<'_>,
++    ctx: &RunContext<'_>,
+     client: &mut AcmeClient,
+     order: &Order,
+ ) -> Result<()> {
+@@ -76,7 +76,7 @@ struct DnsRecordMaterial {
+ // NOT cancel-safe: creates DNS records through an external hook; cancellation
+ // during hook create or rollback can leave remote TXT records behind.
+ async fn provision_records(
+-    ctx: &mut RunContext<'_>,
++    ctx: &RunContext<'_>,
+     client: &mut AcmeClient,
+     order: &Order,
+     hook: &Path,
+@@ -95,7 +95,7 @@ async fn provision_records(
+ // NOT cancel-safe: may create one DNS record and may run best-effort cleanup
+ // for previously-created records if hook creation fails.
+ async fn provision_record_for_authz(
+-    ctx: &mut RunContext<'_>,
++    ctx: &RunContext<'_>,
+     client: &mut AcmeClient,
+     authz_url: &url::Url,
+     hook: &Path,
+@@ -278,18 +278,15 @@ async fn wait_for_propagation(
+                 let _permit = sem
+                     .acquire()
+                     .await
+-                    .map_err(|_| anyhow::anyhow!("DNS propagation semaphore closed"))?;
++                    .context("DNS propagation semaphore closed")?;
+                 let deadline = Deadline::after_secs(timeout_secs);
+                 while deadline.remaining().is_some() {
+-                    match dns_txt_check(&checker, &name, &value).await {
+-                        Ok(true) => return Ok((domain, true)),
+-                        #[allow(clippy::match_same_arms)]
+-                        Ok(false) => {}
+-                        // Transient resolver errors (NXDOMAIN, SERVFAIL, timeout)
+-                        // are treated as "not yet propagated" so the deadline path
+-                        // runs and the cleanup hook fires. Bailing here would skip
+-                        // cleanup and leak the TXT record (TC-40b/d regression).
+-                        Err(_) => {}
++                    // Transient resolver errors (NXDOMAIN, SERVFAIL, timeout)
++                    // are treated as "not yet propagated" so the deadline path
++                    // runs and the cleanup hook fires. Bailing here would skip
++                    // cleanup and leak the TXT record (TC-40b/d regression).
++                    if matches!(dns_txt_check(&checker, &name, &value).await, Ok(true)) {
++                        return Ok((domain, true));
+                     }
+                     sleep(polling::DNS_PROPAGATION_POLL).await;
+                 }
+@@ -429,7 +426,8 @@ async fn poll_one_authorization_until_valid(
+             if is_challenge_failed(ch) {
+                 let detail = ch.error.as_ref().map_or_default(|e| format!(": {e}"));
+                 anyhow::bail!("challenge validation failed for {domain}{detail}");
+-            } else if let Some(ref err) = ch.error {
++            }
++            if let Some(err) = &ch.error {
+                 tracing::debug!(
+                     "Challenge has error but status is {} (will keep polling): {err}",
+                     ch.status
+diff --git a/src/handlers/run_flow/authorize/provisioners.rs b/src/handlers/run_flow/authorize/provisioners.rs
+index 3a8a3c8..4547d89 100644
+--- a/src/handlers/run_flow/authorize/provisioners.rs
++++ b/src/handlers/run_flow/authorize/provisioners.rs
+@@ -54,7 +54,7 @@ pub(super) struct ProvisionResult {
+ // HTTP-01 file cleanup is registered before the file is written, so a
+ // cancellation in that window cannot leak a token file.
+ pub(super) async fn provision_http01(
+-    ctx: &mut RunContext<'_>,
++    ctx: &RunContext<'_>,
+     client: &mut AcmeClient,
+     authz: &Authorization,
+     token: &ChallengeToken,
+@@ -117,7 +117,7 @@ pub(super) async fn provision_http01(
+     task::yield_now().await;
+ 
+     let ch_resp = client.respond_to_challenge(challenge_url).await?;
+-    if let Some(ref err) = ch_resp.error {
++    if let Some(err) = &ch_resp.error {
+         // Some CAs (e.g. step-ca) validate synchronously during the
+         // challenge POST and may return an error on a still-pending
+         // challenge. Per RFC 8555 §7.5.1 this is just a failed
+@@ -136,7 +136,7 @@ pub(super) async fn provision_http01(
+ // and signal CA. Drop between hook success and respond_to_challenge leaves
+ // the TXT record published with no cleanup. Caller must run to completion.
+ pub(super) async fn provision_dns01(
+-    ctx: &mut RunContext<'_>,
++    ctx: &RunContext<'_>,
+     client: &mut AcmeClient,
+     authz: &Authorization,
+     token: &ChallengeToken,
+@@ -168,6 +168,8 @@ pub(super) async fn provision_dns01(
+         // Interactive: wait for Enter
+         outln!("Press Enter once the record has propagated...");
+         wait_for_enter().await?;
++    } else {
++        // Silent mode: nobody is there to press Enter.
+     }
+ 
+     if let Some(script) = ctx.on_challenge_ready {
+@@ -194,7 +196,7 @@ pub(super) async fn provision_dns01(
+ // NOT cancel-safe: identical contract to provision_dns01 — external DNS
+ // hook + CA signal. dns-persist-01 record is intentionally long-lived.
+ pub(super) async fn provision_dns_persist01(
+-    ctx: &mut RunContext<'_>,
++    ctx: &RunContext<'_>,
+     client: &mut AcmeClient,
+     authz: &Authorization,
+     ch: &Challenge,
+@@ -248,6 +250,8 @@ pub(super) async fn provision_dns_persist01(
+     } else if !ctx.silent {
+         outln!("Press Enter once the record has propagated...");
+         wait_for_enter().await?;
++    } else {
++        // Silent mode: nobody is there to press Enter.
+     }
+ 
+     if let Some(script) = ctx.on_challenge_ready {
+@@ -271,7 +275,7 @@ pub(super) async fn provision_dns_persist01(
+ // NOT cancel-safe: invokes on_challenge_ready hook (remote side effect)
+ // then signals CA. User must keep TLS-ALPN server alive externally.
+ pub(super) async fn provision_tlsalpn01(
+-    ctx: &mut RunContext<'_>,
++    ctx: &RunContext<'_>,
+     client: &mut AcmeClient,
+     authz: &Authorization,
+     token: &ChallengeToken,
+diff --git a/src/handlers/run_flow/authorize/sequential.rs b/src/handlers/run_flow/authorize/sequential.rs
+index 78b4948..6db485c 100644
+--- a/src/handlers/run_flow/authorize/sequential.rs
++++ b/src/handlers/run_flow/authorize/sequential.rs
+@@ -28,7 +28,7 @@ use super::provisioners::{
+ // NOT cancel-safe: delegates to authorize_one per authorization; inherits its
+ // contract (external provisioning side effects, explicit abort/cleanup).
+ pub(super) async fn run_sequential(
+-    ctx: &mut RunContext<'_>,
++    ctx: &RunContext<'_>,
+     client: &mut AcmeClient,
+     order: &Order,
+ ) -> Result<()> {
+@@ -42,7 +42,7 @@ pub(super) async fn run_sequential(
+ // effects and then authorizes one identifier. Caller must run to completion so
+ // provisioned HTTP resources are explicitly aborted/cleaned.
+ async fn authorize_one(
+-    ctx: &mut RunContext<'_>,
++    ctx: &RunContext<'_>,
+     client: &mut AcmeClient,
+     authz_url: &url::Url,
+ ) -> Result<()> {
+@@ -139,7 +139,8 @@ async fn poll_authorization_until_valid(
+                 cleanup_provision_result(cleanup);
+                 let detail = ch.error.as_ref().map_or_default(|e| format!(": {e}"));
+                 anyhow::bail!("challenge validation failed for {domain_display}{detail}");
+-            } else if let Some(ref err) = ch.error {
++            }
++            if let Some(err) = &ch.error {
+                 tracing::debug!(
+                     "Challenge has error but status is {} (will keep polling): {err}",
+                     ch.status
+@@ -180,7 +181,7 @@ fn cleanup_provision_result(cleanup: &mut ProvisionResult) {
+     if let Some(handle) = cleanup.serve_task.take() {
+         handle.abort();
+     }
+-    if let Some(ref f) = cleanup.challenge_file {
++    if let Some(f) = &cleanup.challenge_file {
+         http01::cleanup_challenge_file(f);
+     }
+     if let Some(handle) = cleanup.cleanup_handle.take() {
+@@ -190,7 +191,6 @@ fn cleanup_provision_result(cleanup: &mut ProvisionResult) {
+ 
+ #[cfg(test)]
+ mod tests {
+-    #![allow(clippy::expect_used)]
+ 
+     use super::{ProvisionResult, cleanup_provision_result};
+     use crate::cleanup::{CleanupAction, CleanupRegistry};
+diff --git a/src/handlers/run_flow/finalize.rs b/src/handlers/run_flow/finalize.rs
+index e6a7f5e..8e25b79 100644
+--- a/src/handlers/run_flow/finalize.rs
++++ b/src/handlers/run_flow/finalize.rs
+@@ -43,9 +43,9 @@ pub(super) async fn finalize(
+     order: Order,
+     order_url: &url::Url,
+ ) -> Result<()> {
+-    let (order, key_pem) = submit_csr(ctx, client, order).await?;
+-    let order = poll_until_issued(ctx, client, order, order_url).await?;
+-    let cert = download_certificate(ctx, client, order).await?;
++    let (submitted, key_pem) = submit_csr(ctx, client, order).await?;
++    let issued = poll_until_issued(ctx, client, submitted, order_url).await?;
++    let cert = download_certificate(ctx, client, issued).await?;
+     let password = resolve_key_password(ctx).await?;
+     let (key_bytes, key_encrypted) = encode_key_bytes(key_pem, password).await?;
+     let skip_key_write =
+@@ -83,11 +83,11 @@ async fn submit_csr(
+     })
+     .await
+     .context("CSR generation task panicked")??;
+-    let order = client.finalize_order(&order.finalize, &csr_der).await?;
++    let submitted = client.finalize_order(&order.finalize, &csr_der).await?;
+     if !ctx.json && !ctx.silent {
+-        outln!("Order status: {}", order.status);
++        outln!("Order status: {}", submitted.status);
+     }
+-    Ok((order, key_pem))
++    Ok((submitted, key_pem))
+ }
+ 
+ // NOT cancel-safe: after finalize POST, polling is required to reach and
+@@ -95,7 +95,7 @@ async fn submit_csr(
+ async fn poll_until_issued(
+     ctx: &RunContext<'_>,
+     client: &mut AcmeClient,
+-    order: Order,
++    mut order: Order,
+     order_url: &url::Url,
+ ) -> Result<Order> {
+     info!(
+@@ -103,8 +103,7 @@ async fn poll_until_issued(
+         if ctx.pre_authorize { 6_i32 } else { 5_i32 }
+     );
+     let poll_timeout = polling::ORDER_POLL_TIMEOUT;
+-    let order = timeout(poll_timeout, async {
+-        let mut order = order;
++    let issued = timeout(poll_timeout, async {
+         while order.status != OrderStatus::Valid {
+             if order.status == OrderStatus::Invalid {
+                 anyhow::bail!("order became invalid");
+@@ -131,7 +130,7 @@ async fn poll_until_issued(
+             poll_timeout.as_secs()
+         )
+     })??;
+-    Ok(order)
++    Ok(issued)
+ }
+ 
+ /// The issued certificate, and the command that downloads it again.
+@@ -217,11 +216,11 @@ async fn encode_key_bytes(
+     password: Option<secrecy::SecretString>,
+ ) -> Result<(zeroize::Zeroizing<Vec<u8>>, bool)> {
+     let key_encrypted = password.is_some();
+-    let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(password) = password {
++    let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(secret) = password {
+         let key_pem_owned = key_pem;
+         let encrypted = task::spawn_blocking(move || {
+             use secrecy::ExposeSecret as _;
+-            encrypt_private_key(&key_pem_owned, password.expose_secret()).map(String::into_bytes)
++            encrypt_private_key(&key_pem_owned, secret.expose_secret()).map(String::into_bytes)
+         })
+         .await
+         .context("scrypt encryption task panicked")??;
+@@ -308,8 +307,8 @@ pub(super) async fn persist_pair(
+     let Err(err) = persist_certificate(ctx, &cert.pem, write_cert).await else {
+         return Ok(skip_key_write);
+     };
+-    if let Some(old_pair) = old_pair {
+-        match restore_old_pair(ctx, old_pair, skip_key_write).await {
++    if let Some(pair) = old_pair {
++        match restore_old_pair(ctx, pair, skip_key_write).await {
+             Ok(()) => return Err(err.context("the old certificate and key were restored")),
+             Err(e) => tracing::warn!("Could not restore the old certificate and key: {e:#}"),
+         }
+@@ -404,6 +403,8 @@ fn report_certificate(ctx: &RunContext<'_>, cert: &str, key_encrypted: bool) {
+         if ctx.print_cert {
+             outln!("{}", sanitize::untrusted_certificate(cert));
+         }
++    } else {
++        // Silent mode prints nothing.
+     }
+ }
+ 
+@@ -449,8 +450,8 @@ pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
+     let key = (!keeps_key_file).then(|| ctx.key_output.to_path_buf());
+     let cert = ctx.cert_output.to_path_buf();
+     task::spawn_blocking(move || {
+-        if let Some(key) = key {
+-            fs_secure::check_secret_target(&key).context("cannot write --key-output")?;
++        if let Some(target) = key {
++            fs_secure::check_secret_target(&target).context("cannot write --key-output")?;
+         }
+         fs_secure::check_plain_target(&cert).context("cannot write --cert-output")
+     })
+diff --git a/src/handlers/run_flow/flow_tests.rs b/src/handlers/run_flow/flow_tests.rs
+index 44b55c4..96dfefa 100644
+--- a/src/handlers/run_flow/flow_tests.rs
++++ b/src/handlers/run_flow/flow_tests.rs
+@@ -42,7 +42,7 @@ fn leaf_pem() -> Result<String> {
+ 
+     let mut leaf = CertificateParams::new(vec!["example.com".to_owned()])?;
+     leaf.use_authority_key_identifier_extension = true;
+-    leaf.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(60);
++    leaf.not_after = time::OffsetDateTime::now_utc().saturating_add(time::Duration::days(60));
+     Ok(leaf
+         .signed_by(&KeyPair::generate_for(algorithm)?, &issuer)?
+         .pem())
+@@ -224,10 +224,38 @@ impl Flow {
+         argv.push("example.com".to_owned());
+ 
+         let cli = <Cli as clap::Parser>::try_parse_from(argv)?;
++        let Commands::Run(run_args) = &cli.command else {
++            anyhow::bail!("not a `run` command");
++        };
++        cmd_run(&cli, run_args, &CleanupRegistry::new()).await
++    }
++
++    /// Save a new pair with [`torn_write`] and return the error text.
++    async fn save_with_torn_write(&self) -> Result<String> {
++        let cli = <Cli as clap::Parser>::try_parse_from([
++            "acme-client-rs",
++            "run",
++            "--cert-output",
++            &self.path("cert.pem").display().to_string(),
++            "--key-output",
++            &self.path("key.pem").display().to_string(),
++            "example.com",
++        ])?;
+         let Commands::Run(args) = &cli.command else {
+             anyhow::bail!("not a `run` command");
+         };
+-        cmd_run(&cli, args, &CleanupRegistry::new()).await
++        let registry = CleanupRegistry::new();
++        let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
++        let mut ctx = RunContext::build(&cli, args, challenge, &registry)?;
++        ctx.replacing_existing = self.path("cert.pem").exists();
++        let issued = Issued {
++            pem: self.issued.clone(),
++            recovery: "RECOVERY COMMAND".to_owned(),
++        };
++        let key = zeroize::Zeroizing::new(NEW_KEY.as_bytes().to_vec());
++        Ok(error_of(
++            persist_pair(&ctx, key, &issued, torn_write).await.map(drop),
++        ))
+     }
+ 
+     /// The payload of every `newOrder` request, oldest first.
+@@ -314,7 +342,7 @@ async fn renewal_overwrites_existing_key_without_force() -> Result<()> {
+ async fn unwritable_cert_output_refused_before_order() -> Result<()> {
+     let flow = Flow::new().await?;
+     let dir = flow.path("cert-dir");
+-    fs::create_dir(&dir)?;
++    fs::create_dir_all(&dir)?;
+     let err = error_of(flow.run_to(&dir, &flow.path("key.pem"), &[]).await);
+     assert!(err.contains("--cert-output"), "{err}");
+     assert!(flow.orders()?.is_empty(), "no order may be placed");
+@@ -388,36 +416,6 @@ fn torn_write(path: &Path, _pem: &[u8]) -> io::Result<()> {
+     Err(io::Error::other("disk full"))
+ }
+ 
+-impl Flow {
+-    /// Save a new pair with [`torn_write`] and return the error text.
+-    async fn save_with_torn_write(&self) -> Result<String> {
+-        let cli = <Cli as clap::Parser>::try_parse_from([
+-            "acme-client-rs",
+-            "run",
+-            "--cert-output",
+-            &self.path("cert.pem").display().to_string(),
+-            "--key-output",
+-            &self.path("key.pem").display().to_string(),
+-            "example.com",
+-        ])?;
+-        let Commands::Run(args) = &cli.command else {
+-            anyhow::bail!("not a `run` command");
+-        };
+-        let registry = CleanupRegistry::new();
+-        let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
+-        let mut ctx = RunContext::build(&cli, args, challenge, &registry)?;
+-        ctx.replacing_existing = self.path("cert.pem").exists();
+-        let issued = Issued {
+-            pem: self.issued.clone(),
+-            recovery: "RECOVERY COMMAND".to_owned(),
+-        };
+-        let key = zeroize::Zeroizing::new(NEW_KEY.as_bytes().to_vec());
+-        Ok(error_of(
+-            persist_pair(&ctx, key, &issued, torn_write).await.map(drop),
+-        ))
+-    }
+-}
+-
+ #[tokio::test]
+ async fn failed_cert_write_restores_old_pair() -> Result<()> {
+     let flow = Flow::new().await?;
+@@ -531,10 +529,12 @@ async fn system_locations_refused_before_anything_happens() -> Result<()> {
+         fs::remove_file(flow.path("account.key"))?;
+         let mut args = vec!["--generate-account-key-if-missing"];
+         args.extend(extra);
++        let default_cert = flow.path("cert.pem");
++        let default_key = flow.path("key.pem");
+         let result = flow
+             .run_to(
+-                cert.unwrap_or(&flow.path("cert.pem")),
+-                key.unwrap_or(&flow.path("key.pem")),
++                cert.unwrap_or(&default_cert),
++                key.unwrap_or(&default_key),
+                 &args,
+             )
+             .await;
+diff --git a/src/handlers/run_flow/mod.rs b/src/handlers/run_flow/mod.rs
+index 8fd6b0b..faaf418 100644
+--- a/src/handlers/run_flow/mod.rs
++++ b/src/handlers/run_flow/mod.rs
+@@ -43,39 +43,43 @@ use super::check_wildcard_compatible;
+ /// Built once in `cmd_run` from CLI args and normalized inputs; each phase
+ /// module borrows it mutably. Mutable fields (`ari_cert_id`, `early_client`)
+ /// are set by the renewal phase and consumed by later phases.
+-pub(super) struct RunContext<'a> {
+-    pub cli: &'a Cli,
++#[expect(
++    clippy::struct_excessive_bools,
++    reason = "each bool is one command-line switch"
++)]
++pub(super) struct RunContext<'ctx> {
++    pub cli: &'ctx Cli,
+     pub challenge_type: ChallengeType,
+     pub http_port: u16,
+-    pub challenge_dir: Option<&'a Path>,
+-    pub dns_hook: Option<&'a Path>,
++    pub challenge_dir: Option<&'ctx Path>,
++    pub dns_hook: Option<&'ctx Path>,
+     pub dns_wait: Option<u64>,
+     pub dns_propagation_concurrency: NonZeroUsize,
+     pub challenge_timeout: u64,
+-    pub cert_output: &'a Path,
+-    pub key_output: &'a Path,
+-    pub reuse_key: Option<&'a Path>,
++    pub cert_output: &'ctx Path,
++    pub key_output: &'ctx Path,
++    pub reuse_key: Option<&'ctx Path>,
+     pub days: Option<u32>,
+     pub key_password: Option<secrecy::SecretString>,
+-    pub key_password_file: Option<&'a Path>,
+-    pub on_challenge_ready: Option<&'a Path>,
+-    pub on_cert_issued: Option<&'a Path>,
+-    pub eab_kid: Option<&'a str>,
++    pub key_password_file: Option<&'ctx Path>,
++    pub on_challenge_ready: Option<&'ctx Path>,
++    pub on_cert_issued: Option<&'ctx Path>,
++    pub eab_kid: Option<&'ctx str>,
+     pub eab_hmac_key: Option<secrecy::SecretString>,
+     pub pre_authorize: bool,
+     pub ari: bool,
+     pub reissue_on_mismatch: bool,
+     pub print_cert: bool,
+-    pub persist_policy: Option<&'a str>,
++    pub persist_policy: Option<&'ctx str>,
+     pub persist_until: Option<u64>,
+     pub cert_key_alg: CertKeyAlgorithm,
+-    pub profile: Option<&'a str>,
++    pub profile: Option<&'ctx str>,
+     pub force: bool,
+     /// `cert_output` existed when the run started, so this run replaces that
+     /// certificate and may overwrite its key. Set in `cmd_run`.
+     pub replacing_existing: bool,
+-    pub contact: Option<&'a str>,
+-    pub cleanup_registry: &'a CleanupRegistry,
++    pub contact: Option<&'ctx str>,
++    pub cleanup_registry: &'ctx CleanupRegistry,
+ 
+     pub domains: Vec<String>,
+     pub dns_checker_cell: OnceCell<Arc<DnsChecker>>,
+@@ -86,7 +90,7 @@ pub(super) struct RunContext<'a> {
+     pub early_client: Option<AcmeClient>,
+ }
+ 
+-impl<'a> RunContext<'a> {
++impl<'ctx> RunContext<'ctx> {
+     /// Build the shared run-flow context from CLI inputs.
+     ///
+     /// Sync (no I/O). The DNS resolver is constructed lazily on first
+@@ -95,10 +99,10 @@ impl<'a> RunContext<'a> {
+     /// already parsed `challenge_type` and run preflight validation /
+     /// auto-generate-key side effects.
+     pub(super) fn build(
+-        cli: &'a Cli,
+-        args: &'a RunArgs,
++        cli: &'ctx Cli,
++        args: &'ctx RunArgs,
+         challenge_type: ChallengeType,
+-        cleanup_registry: &'a CleanupRegistry,
++        cleanup_registry: &'ctx CleanupRegistry,
+     ) -> Result<Self> {
+         let domains: Vec<String> = args
+             .domains
+@@ -223,12 +227,12 @@ pub(crate) async fn cmd_run(
+     let mut client = account_step::create_or_lookup(&mut ctx).await?;
+ 
+     if ctx.pre_authorize {
+-        preauth::preauthorize(&mut ctx, &mut client).await?;
++        preauth::preauthorize(&ctx, &mut client).await?;
+     }
+ 
+     let (order, order_url) = order_step::place(&mut ctx, &mut client).await?;
+ 
+-    authorize::authorize(&mut ctx, &mut client, &order).await?;
++    authorize::authorize(&ctx, &mut client, &order).await?;
+ 
+     finalize::finalize(&mut ctx, &mut client, order, &order_url).await?;
+ 
+diff --git a/src/handlers/run_flow/order_step.rs b/src/handlers/run_flow/order_step.rs
+index 56e4850..c82c882 100644
+--- a/src/handlers/run_flow/order_step.rs
++++ b/src/handlers/run_flow/order_step.rs
+@@ -28,7 +28,7 @@ pub(super) async fn place(
+ 
+     let profile_owned = ctx.profile.map(String::from);
+     // Validate profile against advertised list (draft-ietf-acme-profiles-01 §4)
+-    if let Some(ref p) = profile_owned
++    if let Some(p) = &profile_owned
+         && let Some(available) = client.available_profiles()
+         && !available.contains_key(p)
+     {
+@@ -49,8 +49,8 @@ pub(super) async fn place(
+         let placed = client
+             .new_order_replacing(ids.clone(), cert_id, profile_owned.clone())
+             .await?;
+-        if let Some(placed) = placed {
+-            placed
++        if let Some(created) = placed {
++            created
+         } else {
+             // An earlier run got a replacement but could not save it. Without
+             // this, every --ari run fails until the old certificate expires.
+@@ -66,7 +66,7 @@ pub(super) async fn place(
+ 
+     if !ctx.json && !ctx.silent {
+         outln!("Order URL:  {order_url}");
+-        if let Some(ref p) = order.profile {
++        if let Some(p) = &order.profile {
+             outln!("Profile:    {}", sanitize::untrusted_inline(p));
+         }
+         outln!("Order status: {}", order.status);
+diff --git a/src/handlers/run_flow/preauth.rs b/src/handlers/run_flow/preauth.rs
+index 9ee6da6..93c4eea 100644
+--- a/src/handlers/run_flow/preauth.rs
++++ b/src/handlers/run_flow/preauth.rs
+@@ -52,7 +52,7 @@ struct DnsChallengeCleanup {
+ // NOT cancel-safe: creates ACME authorizations, provisions local/DNS/TLS
+ // challenge material, and signals CA validation. Registered cleanup covers
+ // SIGINT best-effort rollback, not arbitrary future cancellation.
+-pub(super) async fn preauthorize(ctx: &mut RunContext<'_>, client: &mut AcmeClient) -> Result<()> {
++pub(super) async fn preauthorize(ctx: &RunContext<'_>, client: &mut AcmeClient) -> Result<()> {
+     info!("Step 2: Pre-authorizing identifiers via newAuthz");
+     let ids: Vec<Identifier> = ctx
+         .domains
+@@ -279,12 +279,11 @@ async fn provision_preauth_dns_persist01(
+             "dns-persist-01 challenges are not supported for IP identifiers ({domain_display})"
+         )
+     })?;
+-    let issuer_names =
+-        issuer_names.context("dns-persist-01 challenge has no issuer-domain-names")?;
+-    if issuer_names.is_empty() || issuer_names.len() > 10 {
++    let issuers = issuer_names.context("dns-persist-01 challenge has no issuer-domain-names")?;
++    if issuers.is_empty() || issuers.len() > 10 {
+         anyhow::bail!("malformed dns-persist-01: issuer-domain-names must have 1-10 entries");
+     }
+-    let primary_issuer = issuer_names
++    let primary_issuer = issuers
+         .first()
+         .context("dns-persist-01 issuer-domain-names is empty")?;
+     let account_uri = client
+@@ -310,7 +309,7 @@ async fn provision_preauth_dns_persist01(
+         if !ctx.silent {
+             dns_persist01::print_instructions(
+                 dns,
+-                issuer_names,
++                issuers,
+                 &account_uri,
+                 ctx.persist_policy,
+                 ctx.persist_until,
+@@ -417,7 +416,8 @@ async fn poll_preauth_until_valid(
+                 cleanup_preauth_challenge(ctx, cleanup).await;
+                 let detail = ch.error.as_ref().map_or_default(|e| format!(": {e}"));
+                 anyhow::bail!("challenge validation failed for {domain_display}{detail}");
+-            } else if let Some(ref err) = ch.error {
++            }
++            if let Some(err) = &ch.error {
+                 tracing::debug!(
+                     "Challenge has error but status is {} (will keep polling): {err}",
+                     ch.status
+@@ -453,7 +453,7 @@ async fn poll_preauth_until_valid(
+ // `complete`, the DNS cleanup action remains registered for SIGINT cleanup.
+ async fn cleanup_preauth_challenge(ctx: &RunContext<'_>, cleanup: &mut ChallengeCleanup) {
+     // Clean up DNS hook if applicable (dns-01 and dns-persist-01)
+-    if let Some(ref dns_cleanup) = cleanup.dns_cleanup
++    if let Some(dns_cleanup) = &cleanup.dns_cleanup
+         && let Some(hook) = ctx.dns_hook
+     {
+         run_dns_hook_cleanup_logged(
+@@ -471,7 +471,7 @@ async fn cleanup_preauth_challenge(ctx: &RunContext<'_>, cleanup: &mut Challenge
+     if let Some(handle) = cleanup.serve_task.take() {
+         handle.abort();
+     }
+-    if let Some(ref f) = cleanup.challenge_file {
++    if let Some(f) = &cleanup.challenge_file {
+         http01::cleanup_challenge_file(f);
+     }
+     if let Some(handle) = cleanup.http_cleanup_handle.take() {
+@@ -511,6 +511,8 @@ async fn wait_for_dns_txt_propagation(
+     } else if ctx.dns_hook.is_none() && !ctx.silent {
+         outln!("Press Enter once the record has propagated...");
+         wait_for_enter().await?;
++    } else {
++        // A hook published the record, or nobody is there to press Enter.
+     }
+     Ok(())
+ }
+diff --git a/src/handlers/run_flow/preflight.rs b/src/handlers/run_flow/preflight.rs
+index 451f754..3f3c2f5 100644
+--- a/src/handlers/run_flow/preflight.rs
++++ b/src/handlers/run_flow/preflight.rs
+@@ -26,8 +26,8 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
+         ("--key-output", Some(&args.key_output)),
+         ("--challenge-dir", args.challenge_dir.as_ref()),
+     ] {
+-        if let Some(path) = path {
+-            path_guard::check(path)
++        if let Some(target) = path {
++            path_guard::check(target)
+                 .await
+                 .with_context(|| format!("cannot use {option}"))?;
+         }
+diff --git a/src/handlers/run_flow/renewal.rs b/src/handlers/run_flow/renewal.rs
+index 130ce92..01a00ad 100644
+--- a/src/handlers/run_flow/renewal.rs
++++ b/src/handlers/run_flow/renewal.rs
+@@ -181,13 +181,11 @@ async fn check_ari_window(ctx: &mut RunContext<'_>) -> Result<Option<RenewalDeci
+     if !ctx.ari {
+         return Ok(None);
+     }
+-    let Some((cert_der, mut ari_client)) = load_ari_certificate_and_client(ctx).await? else {
++    let Some((cert_der, ari_client)) = load_ari_certificate_and_client(ctx).await? else {
+         return Ok(None);
+     };
+-    let decision = match fetch_ari_info(&mut ari_client, &cert_der).await {
+-        Some(info) => apply_ari_info(ctx, &info, &cert_der),
+-        None => None,
+-    };
++    let info = fetch_ari_info(&ari_client, &cert_der).await;
++    let decision = info.and_then(|found| apply_ari_info(ctx, &found, &cert_der));
+     ctx.early_client = Some(ari_client);
+     Ok(decision)
+ }
+@@ -227,7 +225,7 @@ async fn load_ari_certificate_and_client(
+ 
+ // cancel-safe: performs only unauthenticated ARI GETs. RFC 9773 renewalInfo
+ // lookup does not mutate CA state or consume order/challenge state.
+-async fn fetch_ari_info(ari_client: &mut AcmeClient, cert_der: &[u8]) -> Option<RenewalInfo> {
++async fn fetch_ari_info(ari_client: &AcmeClient, cert_der: &[u8]) -> Option<RenewalInfo> {
+     if !ari_client.supports_ari() {
+         tracing::warn!("Server does not support ARI - falling back to --days check");
+         return None;
+@@ -328,6 +326,8 @@ async fn check_days_threshold(ctx: &RunContext<'_>) -> Result<Option<RenewalDeci
+                         "Certificate {} has {remaining} days remaining (threshold: {threshold}), skipping renewal",
+                         ctx.cert_output.display()
+                     );
++                } else {
++                    // Silent mode prints nothing.
+                 }
+                 return Ok(Some(RenewalDecision::Skip));
+             }
+@@ -356,8 +356,8 @@ fn parse_ari_window(
+     end: &str,
+ ) -> Result<(OffsetDateTime, OffsetDateTime), &'static str> {
+     let rfc = &Rfc3339;
+-    let start_dt = OffsetDateTime::parse(start, rfc).map_err(|_| "unparseable start")?;
+-    let end_dt = OffsetDateTime::parse(end, rfc).map_err(|_| "unparseable end")?;
++    let start_dt = OffsetDateTime::parse(start, rfc).map_err(|_error| "unparseable start")?;
++    let end_dt = OffsetDateTime::parse(end, rfc).map_err(|_error| "unparseable end")?;
+     if end_dt <= start_dt {
+         return Err("end <= start");
+     }
+@@ -373,15 +373,18 @@ fn select_renewal_instant(
+     end: OffsetDateTime,
+     random_u64: u64,
+ ) -> OffsetDateTime {
+-    let span_nanos = (end - start).whole_nanoseconds();
+-    if span_nanos <= 0 {
+-        return start;
+-    }
++    let span_nanos = end
++        .unix_timestamp_nanos()
++        .saturating_sub(start.unix_timestamp_nanos());
+     // Modulo bias: for windows ≤ ~292 years (i64::MAX nanos) the bias is
+     // bounded above by span_nanos / 2^64 ≤ 2^-40, far below any timing
+     // signal we care about — accept it for code simplicity.
+-    let span_u128 = span_nanos.unsigned_abs();
+-    let offset_nanos = u128::from(random_u64) % span_u128;
++    let Some(offset_nanos) = u128::try_from(span_nanos)
++        .ok()
++        .and_then(|span| u128::from(random_u64).checked_rem(span))
++    else {
++        return start; // the window is empty or reversed
++    };
+     let offset_i64 = i64::try_from(offset_nanos).unwrap_or(i64::MAX);
+     start.saturating_add(time::Duration::nanoseconds(offset_i64))
+ }
+@@ -392,7 +395,7 @@ fn format_rfc3339(dt: OffsetDateTime) -> String {
+ 
+ #[cfg(test)]
+ mod tests {
+-    #![allow(clippy::expect_used, clippy::panic)]
++    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
+ 
+     use super::*;
+     use crate::cleanup::CleanupRegistry;
+@@ -417,7 +420,14 @@ mod tests {
+     fn select_returns_within_window_for_arbitrary_random() {
+         let start = datetime!(2026-01-01 00:00:00 UTC);
+         let end = datetime!(2026-01-15 00:00:00 UTC);
+-        for r in [1_u64, 42, 1_000_000, u64::MAX / 2, u64::MAX - 1, u64::MAX] {
++        for r in [
++            1_u64,
++            42,
++            1_000_000,
++            u64::MAX >> 1_u32,
++            u64::MAX - 1,
++            u64::MAX,
++        ] {
+             let inst = select_renewal_instant(start, end, r);
+             assert!(inst >= start, "instant {inst} < start {start} for r={r}");
+             assert!(inst < end, "instant {inst} >= end {end} for r={r}");
+@@ -471,7 +481,7 @@ mod tests {
+         let start = datetime!(2000-01-01 00:00:00 UTC);
+         let end = datetime!(2000-01-15 00:00:00 UTC);
+         let now = OffsetDateTime::now_utc();
+-        for r in [0_u64, 1, u64::MAX / 3, u64::MAX] {
++        for r in [0_u64, 1, 0x5555_5555_5555_5555, u64::MAX] {
+             let inst = select_renewal_instant(start, end, r);
+             assert!(
+                 now >= inst,
+@@ -485,7 +495,7 @@ mod tests {
+         let start = datetime!(2099-01-01 00:00:00 UTC);
+         let end = datetime!(2099-01-15 00:00:00 UTC);
+         let now = OffsetDateTime::now_utc();
+-        for r in [0_u64, 1, u64::MAX / 3, u64::MAX] {
++        for r in [0_u64, 1, 0x5555_5555_5555_5555, u64::MAX] {
+             let inst = select_renewal_instant(start, end, r);
+             assert!(now < inst, "now {now} should be < selected {inst} (r={r})");
+         }
+@@ -585,8 +595,9 @@ mod tests {
+             CertificateParams::new(sans.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())?;
+         // `cert_days_remaining` floors, so add half a day of slack to make the
+         // reported whole-day count deterministic.
+-        params.not_after =
+-            OffsetDateTime::now_utc() + time::Duration::days(days) + time::Duration::hours(12);
++        params.not_after = OffsetDateTime::now_utc()
++            .saturating_add(time::Duration::days(days))
++            .saturating_add(time::Duration::hours(12));
+         fs::write(path, params.self_signed(&key)?.pem())?;
+         Ok(())
+     }
+@@ -700,15 +711,15 @@ mod tests {
+         );
+         drop(ctx);
+ 
+-        let t = TestCtx::new(&["--ari"])?;
+-        let mut ctx = t.ctx()?;
++        let past_test = TestCtx::new(&["--ari"])?;
++        let mut past_ctx = past_test.ctx()?;
+         let past = window("2000-01-01T00:00:00Z", "2000-01-15T00:00:00Z")?;
+         assert!(
+-            apply_ari_info(&mut ctx, &past, &der).is_none(),
++            apply_ari_info(&mut past_ctx, &past, &der).is_none(),
+             "a window entirely in the past must renew"
+         );
+         assert!(
+-            ctx.ari_cert_id.is_some(),
++            past_ctx.ari_cert_id.is_some(),
+             "renewing links the replaced certificate (RFC 9773 \u{a7}5)"
+         );
+         Ok(())
+@@ -754,24 +765,24 @@ mod tests {
+         assert!(matches!(decision, RenewalDecision::Skip));
+         assert!(out.contains("Domain mismatch"), "default prints: {out:?}");
+ 
+-        let (_, out) = mismatch_output(&["--silent"])?;
+-        assert!(out.is_empty(), "--silent prints nothing: {out:?}");
++        let (_, out_2) = mismatch_output(&["--silent"])?;
++        assert!(out_2.is_empty(), "--silent prints nothing: {out_2:?}");
+ 
+-        let (decision, out) = mismatch_output(&["--reissue-on-mismatch"])?;
+-        assert!(matches!(decision, RenewalDecision::Reissue));
+-        assert!(out.contains("reissuing"), "{out:?}");
++        let (reissue, out_3) = mismatch_output(&["--reissue-on-mismatch"])?;
++        assert!(matches!(reissue, RenewalDecision::Reissue));
++        assert!(out_3.contains("reissuing"), "{out_3:?}");
+ 
+-        let (_, out) = mismatch_output(&["--reissue-on-mismatch", "--silent"])?;
++        let (_, out_4) = mismatch_output(&["--reissue-on-mismatch", "--silent"])?;
+         assert!(
+-            out.is_empty(),
+-            "--silent prints nothing on reissue: {out:?}"
++            out_4.is_empty(),
++            "--silent prints nothing on reissue: {out_4:?}"
+         );
+ 
+-        let (_, out) = mismatch_output(&["--output-format", "json"])?;
+-        assert!(out.contains(r#""reason":"domain_mismatch""#), "{out:?}");
++        let (_, out_5) = mismatch_output(&["--output-format", "json"])?;
++        assert!(out_5.contains(r#""reason":"domain_mismatch""#), "{out_5:?}");
+         assert!(
+-            !out.contains("Domain mismatch:"),
+-            "json mode drops prose: {out:?}"
++            !out_5.contains("Domain mismatch:"),
++            "json mode drops prose: {out_5:?}"
+         );
+         Ok(())
+     }
+@@ -797,29 +808,35 @@ mod tests {
+             "skip prints in text: {out:?}"
+         );
+ 
+-        let (_, out) = days_output(60, &["--silent"]).await?;
+-        assert!(out.is_empty(), "skip is silent under --silent: {out:?}");
++        let (_, out_2) = days_output(60, &["--silent"]).await?;
++        assert!(out_2.is_empty(), "skip is silent under --silent: {out_2:?}");
+ 
+-        let (_, out) = days_output(60, &["--output-format", "json"]).await?;
++        let (_, out_3) = days_output(60, &["--output-format", "json"]).await?;
+         assert!(
+-            out.contains(r#""reason":"days""#),
+-            "skip emits JSON: {out:?}"
++            out_3.contains(r#""reason":"days""#),
++            "skip emits JSON: {out_3:?}"
+         );
+ 
+-        let (_, out) = days_output(60, &["--output-format", "json", "--silent"]).await?;
+-        assert!(out.is_empty(), "--silent beats json: {out:?}");
++        let (_, out_4) = days_output(60, &["--output-format", "json", "--silent"]).await?;
++        assert!(out_4.is_empty(), "--silent beats json: {out_4:?}");
+ 
+-        let (_, out) = days_output(10, &[]).await?;
+-        assert!(out.contains("renewing"), "renew prints progress: {out:?}");
++        let (_, out_5) = days_output(10, &[]).await?;
++        assert!(
++            out_5.contains("renewing"),
++            "renew prints progress: {out_5:?}"
++        );
+ 
+         // The renew branch is deliberately text-only: `cmd_run` continues to
+         // issuance and `finalize` emits the terminal JSON result. Progress JSON
+         // here would put two objects on stdout.
+-        let (_, out) = days_output(10, &["--output-format", "json"]).await?;
+-        assert!(out.is_empty(), "renew emits no progress JSON: {out:?}");
++        let (_, out_6) = days_output(10, &["--output-format", "json"]).await?;
++        assert!(out_6.is_empty(), "renew emits no progress JSON: {out_6:?}");
+ 
+-        let (_, out) = days_output(10, &["--silent"]).await?;
+-        assert!(out.is_empty(), "renew is silent under --silent: {out:?}");
++        let (_, out_7) = days_output(10, &["--silent"]).await?;
++        assert!(
++            out_7.is_empty(),
++            "renew is silent under --silent: {out_7:?}"
++        );
+         Ok(())
+     }
+ 
+@@ -848,24 +865,30 @@ mod tests {
+             "skip prints in text: {out:?}"
+         );
+ 
+-        let (_, out) = ari_output(future, &["--silent"], &der)?;
+-        assert!(out.is_empty(), "skip is silent under --silent: {out:?}");
++        let (_, out_2) = ari_output(future, &["--silent"], &der)?;
++        assert!(out_2.is_empty(), "skip is silent under --silent: {out_2:?}");
+ 
+-        let (_, out) = ari_output(future, &["--output-format", "json"], &der)?;
++        let (_, out_3) = ari_output(future, &["--output-format", "json"], &der)?;
+         assert!(
+-            out.contains(r#""reason":"ari""#),
+-            "skip emits JSON: {out:?}"
++            out_3.contains(r#""reason":"ari""#),
++            "skip emits JSON: {out_3:?}"
+         );
+ 
+-        let (_, out) = ari_output(past, &[], &der)?;
+-        assert!(out.contains("renewing"), "renew prints progress: {out:?}");
++        let (_, out_4) = ari_output(past, &[], &der)?;
++        assert!(
++            out_4.contains("renewing"),
++            "renew prints progress: {out_4:?}"
++        );
+ 
+         // Same rationale as the days branch: terminal JSON comes from finalize.
+-        let (_, out) = ari_output(past, &["--output-format", "json"], &der)?;
+-        assert!(out.is_empty(), "renew emits no progress JSON: {out:?}");
++        let (_, out_5) = ari_output(past, &["--output-format", "json"], &der)?;
++        assert!(out_5.is_empty(), "renew emits no progress JSON: {out_5:?}");
+ 
+-        let (_, out) = ari_output(past, &["--silent"], &der)?;
+-        assert!(out.is_empty(), "renew is silent under --silent: {out:?}");
++        let (_, out_6) = ari_output(past, &["--silent"], &der)?;
++        assert!(
++            out_6.is_empty(),
++            "renew is silent under --silent: {out_6:?}"
++        );
+         Ok(())
+     }
+ 
+@@ -883,8 +906,9 @@ mod tests {
+         let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+         let mut leaf_params = CertificateParams::new(vec!["example.com".to_owned()])?;
+         leaf_params.use_authority_key_identifier_extension = true;
+-        leaf_params.not_after =
+-            OffsetDateTime::now_utc() + time::Duration::days(days) + time::Duration::hours(12);
++        leaf_params.not_after = OffsetDateTime::now_utc()
++            .saturating_add(time::Duration::days(days))
++            .saturating_add(time::Duration::hours(12));
+         fs::write(path, leaf_params.signed_by(&leaf_key, &issuer)?.pem())?;
+         Ok(())
+     }
+@@ -962,7 +986,7 @@ mod proptests {
+             random in any::<u64>(),
+         ) {
+             let start = datetime!(2026-01-01 00:00:00 UTC);
+-            let end = start + time::Duration::seconds(span_secs);
++            let end = start.saturating_add(time::Duration::seconds(span_secs));
+             let inst = select_renewal_instant(start, end, random);
+             prop_assert!(inst >= start, "instant {} < start {}", inst, start);
+             prop_assert!(inst < end, "instant {} >= end {}", inst, end);
+@@ -976,7 +1000,9 @@ mod proptests {
+ 
+         #[test]
+         fn window_parsing_never_panics(start in ".*", end in ".*") {
+-            let _ = parse_ari_window(&start, &end);
++            if let Ok((first, last)) = parse_ari_window(&start, &end) {
++                prop_assert!(first < last, "an accepted window is never empty");
++            }
+         }
+     }
+ }
+diff --git a/src/hook_check.rs b/src/hook_check.rs
+index 7002efd..2cb0bed 100644
+--- a/src/hook_check.rs
++++ b/src/hook_check.rs
+@@ -68,6 +68,10 @@ use std::path::Path;
+ /// Outcome of validating a hook path. Callers decide how to act (fail vs warn).
+ pub(crate) enum HookCheck {
+     Ok,
++    #[cfg_attr(
++        not(unix),
++        expect(dead_code, reason = "only the Unix check can find violations")
++    )]
+     Violations(Vec<String>),
+ }
+ 
+@@ -75,6 +79,13 @@ pub(crate) enum HookCheck {
+ ///
+ /// On non-Unix targets, returns [`HookCheck::Ok`] after emitting a one-shot
+ /// stderr advisory.
++#[cfg_attr(
++    not(unix),
++    expect(
++        clippy::unnecessary_wraps,
++        reason = "only the Unix version does real work"
++    )
++)]
+ pub(crate) fn check_hook_path(path: &Path) -> Result<HookCheck> {
+     #[cfg(unix)]
+     {
+@@ -83,7 +94,7 @@ pub(crate) fn check_hook_path(path: &Path) -> Result<HookCheck> {
+     #[cfg(not(unix))]
+     {
+         windows_advisory_once();
+-        let _ = path;
++        let _: &Path = path;
+         Ok(HookCheck::Ok)
+     }
+ }
+@@ -287,8 +298,9 @@ pub(crate) fn validate_all_hooks(
+     );
+ }
+ 
+-#[cfg(all(test, unix))]
+-#[allow(clippy::panic)]
++#[cfg(test)]
++#[cfg(unix)]
++#[expect(clippy::panic, reason = "a test fails by panicking")]
+ mod tests {
+     use super::*;
+     use std::fs::{File, Permissions, set_permissions};
+@@ -381,12 +393,12 @@ mod tests {
+         let tmp = tempdir()?;
+ 
+         let real_dir = tmp.path().join("real");
+-        fs::create_dir(&real_dir)?;
++        fs::create_dir_all(&real_dir)?;
+         let real_hook = real_dir.join("hook.sh");
+         write_hook(&real_hook, 0o755)?;
+ 
+         let link_dir = tmp.path().join("link");
+-        fs::create_dir(&link_dir)?;
++        fs::create_dir_all(&link_dir)?;
+         set_permissions(&link_dir, Permissions::from_mode(0o755))?;
+         let link_hook = link_dir.join("hook.sh");
+         symlink(&real_hook, &link_hook)?;
+@@ -431,13 +443,13 @@ mod tests {
+         let tmp = tempdir()?;
+ 
+         let real_dir = tmp.path().join("real");
+-        fs::create_dir(&real_dir)?;
++        fs::create_dir_all(&real_dir)?;
+         set_permissions(&real_dir, Permissions::from_mode(0o755))?;
+         let real_hook = real_dir.join("hook.sh");
+         write_hook(&real_hook, 0o755)?;
+ 
+         let link_dir = tmp.path().join("link");
+-        fs::create_dir(&link_dir)?;
++        fs::create_dir_all(&link_dir)?;
+         let link_hook = link_dir.join("hook.sh");
+         symlink(&real_hook, &link_hook)?;
+ 
+@@ -467,9 +479,16 @@ mod tests {
+     // filesystem (no root needed).
+     #[test]
+     fn ancestor_faults_predicate_covers_each_boundary() {
++        /// The usual ID of the `nobody` user.
++        const NOBODY: u32 = 0xfffe;
++
+         let euid = geteuid();
+         let root = Uid::from_raw(0);
+-        let foreign = Uid::from_raw(if euid.as_raw() == 65534 { 65533 } else { 65534 });
++        let foreign = Uid::from_raw(if euid.as_raw() == NOBODY {
++            0xfffd
++        } else {
++            NOBODY
++        });
+         let safe_mode: mode_t = 0o755;
+         let world_writable_non_sticky: mode_t = 0o777;
+         let world_writable_sticky: mode_t = 0o1777;
+diff --git a/src/jws.rs b/src/jws.rs
+index 1c89a03..060122d 100644
+--- a/src/jws.rs
++++ b/src/jws.rs
+@@ -99,17 +99,17 @@ const _: fn() = || {
+ /// Exactly one of `jwk` (pre-account requests such as `newAccount`) or
+ /// `kid` (all requests after account creation) must be present; the enum
+ /// makes the both-set / neither-set states unrepresentable.
+-enum HeaderAuth<'a> {
++enum HeaderAuth<'req> {
+     Jwk(serde_json::Value),
+-    Kid(&'a str),
++    Kid(&'req str),
+ }
+ 
+ /// JWS Protected Header (RFC 8555 §6.2).
+-struct ProtectedHeader<'a> {
+-    alg: &'a str,
+-    auth: HeaderAuth<'a>,
+-    nonce: &'a str,
+-    url: &'a str,
++struct ProtectedHeader<'req> {
++    alg: &'req str,
++    auth: HeaderAuth<'req>,
++    nonce: &'req str,
++    url: &'req str,
+ }
+ 
+ impl Serialize for ProtectedHeader<'_> {
+@@ -189,7 +189,7 @@ impl AccountKey {
+         let is_encrypted = parsed.tag() == "ENCRYPTED PRIVATE KEY";
+ 
+         if is_encrypted {
+-            let password = password.ok_or_else(|| {
++            let secret = password.ok_or_else(|| {
+                 anyhow::anyhow!(
+                     "account key is encrypted PKCS#8 but no password supplied; \
+                      pass --account-key-password or --account-key-password-file"
+@@ -197,9 +197,9 @@ impl AccountKey {
+             })?;
+             let enc = pkcs8::EncryptedPrivateKeyInfoRef::try_from(parsed.contents())
+                 .map_err(|e| anyhow::anyhow!("failed to parse encrypted PKCS#8: {e}"))?;
+-            let decrypted = enc
+-                .decrypt(password.as_bytes())
+-                .map_err(|_| anyhow::anyhow!("failed to decrypt account key (wrong password?)"))?;
++            let decrypted = enc.decrypt(secret.as_bytes()).map_err(|_reason| {
++                anyhow::anyhow!("failed to decrypt account key (wrong password?)")
++            })?;
+             return Self::from_pkcs8_der_unencrypted(decrypted.as_bytes());
+         }
+ 
+@@ -590,7 +590,12 @@ impl AccountKey {
+ }
+ 
+ #[cfg(test)]
+-#[allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
++#[expect(
++    clippy::expect_used,
++    clippy::indexing_slicing,
++    clippy::panic,
++    reason = "a test fails by panicking"
++)]
+ mod tests {
+     use super::*;
+     use hmac::{Hmac, KeyInit as _, Mac as _};
+diff --git a/src/main.rs b/src/main.rs
+index 6c80296..78e9141 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -76,7 +76,7 @@ async fn main() {
+         }
+     };
+ 
+-    if let Some(ref config) = loaded_config {
++    if let Some(config) = &loaded_config {
+         if let Err(err) = apply_config(&mut cli, &matches, config, config_mode) {
+             error!("{err:#}");
+             process::exit(1);
+@@ -286,7 +286,7 @@ pub(crate) async fn build_client(cli: &Cli) -> Result<AcmeClient> {
+         tracing::warn!("TLS certificate verification is disabled (--insecure)");
+     }
+     let mut client = AcmeClient::new(&cli.directory, key, tls, cli.connect_timeout, net).await?;
+-    if let Some(ref url) = cli.account_url {
++    if let Some(url) = &cli.account_url {
+         client::validate_acme_url(url, tls, net)?;
+         let parsed: url::Url = url.parse().context("--account-url is not a valid URL")?;
+         client.set_account_url(parsed);
+diff --git a/src/output.rs b/src/output.rs
+index 8851059..c6c885b 100644
+--- a/src/output.rs
++++ b/src/output.rs
+@@ -17,8 +17,6 @@
+ //!
+ //! Use `tracing::{warn, error}` for stderr — this module is stdout-only.
+ 
+-#![allow(clippy::print_stdout)]
+-
+ use core::fmt::Arguments;
+ use core::sync::atomic::{AtomicBool, Ordering};
+ use std::io;
+diff --git a/src/path_guard.rs b/src/path_guard.rs
+index d03c887..3836679 100644
+--- a/src/path_guard.rs
++++ b/src/path_guard.rs
+@@ -44,8 +44,8 @@ const MAX_SYMLINKS: u32 = 40;
+ /// Async form of [`check_blocking`].
+ // cancel-safe: only reads metadata.
+ pub(crate) async fn check(path: &Path) -> Result<()> {
+-    let path = path.to_path_buf();
+-    task::spawn_blocking(move || check_blocking(&path))
++    let owned = path.to_path_buf();
++    task::spawn_blocking(move || check_blocking(&owned))
+         .await
+         .context("path check task panicked")?
+ }
+@@ -54,8 +54,12 @@ pub(crate) async fn check(path: &Path) -> Result<()> {
+ ///
+ /// `path` may be a file or a directory and does not have to exist.
+ #[cfg(not(target_os = "linux"))]
+-pub(crate) fn check_blocking(path: &Path) -> Result<()> {
+-    let _ = path;
++#[expect(
++    clippy::unnecessary_wraps,
++    reason = "the same signature as the Linux version"
++)]
++pub(crate) const fn check_blocking(path: &Path) -> Result<()> {
++    let _: &Path = path;
+     Ok(())
+ }
+ 
+@@ -86,10 +90,12 @@ pub(crate) fn check_blocking(path: &Path) -> Result<()> {
+     if is_below(&real, SHARED_MEMORY) {
+         return Ok(());
+     }
+-    match SYSTEM_PATHS.iter().find(|entry| is_below(&real, entry)) {
+-        Some(entry) => refuse(&format!("{entry} is a system location")),
+-        None => Ok(()),
+-    }
++    SYSTEM_PATHS
++        .iter()
++        .find(|entry| is_below(&real, entry))
++        .map_or(Ok(()), |entry| {
++            refuse(&format!("{entry} is a system location"))
++        })
+ }
+ 
+ /// Whether `real` is `entry` or below it. `entry` is resolved too, because
+@@ -97,7 +103,7 @@ pub(crate) fn check_blocking(path: &Path) -> Result<()> {
+ /// others.
+ #[cfg(target_os = "linux")]
+ fn is_below(real: &Path, entry: &str) -> bool {
+-    fs::canonicalize(entry).is_ok_and(|entry| real.starts_with(entry))
++    fs::canonicalize(entry).is_ok_and(|location| real.starts_with(location))
+ }
+ 
+ /// Where a write to `path` would end up. Unlike `canonicalize`, this works if
+@@ -119,12 +125,10 @@ fn resolve(path: &Path, symlinks_left: u32) -> Result<PathBuf> {
+         return Ok(real);
+     }
+     if let Ok(target) = fs::read_link(path) {
+-        anyhow::ensure!(
+-            symlinks_left > 0,
+-            "too many levels of symbolic links in {}",
+-            path.display()
+-        );
+-        return resolve(&parent.join(target), symlinks_left - 1);
++        let left = symlinks_left
++            .checked_sub(1)
++            .with_context(|| format!("too many levels of symbolic links in {}", path.display()))?;
++        return resolve(&parent.join(target), left);
+     }
+     Ok(resolve(parent, symlinks_left)?.join(last))
+ }
+@@ -156,15 +160,16 @@ fn system_filesystem(real: &Path) -> Option<&'static str> {
+     .find_map(|(magic, name)| (magic == kind).then_some(name))
+ }
+ 
+-#[cfg(all(test, target_os = "linux"))]
++#[cfg(test)]
++#[cfg(target_os = "linux")]
+ mod tests {
+     #![expect(clippy::expect_used, reason = "a test fails by panicking")]
+ 
+     use super::*;
+     use std::os::unix::fs::symlink;
+ 
+-    fn assert_refused(path: impl AsRef<Path>) {
+-        let path = path.as_ref();
++    fn assert_refused(location: impl AsRef<Path>) {
++        let path = location.as_ref();
+         let err = check_blocking(path).expect_err(&format!("{} must be refused", path.display()));
+         assert!(
+             err.to_string().starts_with("refusing to write to"),
+@@ -172,8 +177,8 @@ mod tests {
+         );
+     }
+ 
+-    fn assert_allowed(path: impl AsRef<Path>) {
+-        let path = path.as_ref();
++    fn assert_allowed(location: impl AsRef<Path>) {
++        let path = location.as_ref();
+         let result = check_blocking(path);
+         assert!(
+             result.is_ok(),
+@@ -262,7 +267,7 @@ mod tests {
+         }
+         assert!(check_blocking(&tmp.path().join("loop")).is_err());
+ 
+-        fs::create_dir(tmp.path().join("real"))?;
++        fs::create_dir_all(tmp.path().join("real"))?;
+         link("real", "good")?;
+         assert_allowed(tmp.path().join("good/x.pem"));
+         Ok(())
+@@ -283,7 +288,7 @@ mod tests {
+     fn ssh_directories_are_refused() -> Result<()> {
+         let tmp = tempfile::tempdir()?;
+         assert_refused(tmp.path().join(".ssh/id_ed25519"));
+-        fs::create_dir(tmp.path().join(".ssh"))?;
++        fs::create_dir_all(tmp.path().join(".ssh"))?;
+         symlink(".ssh", tmp.path().join("keys"))?;
+         assert_refused(tmp.path().join("keys/x.pem"));
+         assert_allowed(tmp.path().join("my.ssh/x.pem"));
+diff --git a/src/run_dispatch.rs b/src/run_dispatch.rs
+index 69e3f4c..d495af9 100644
+--- a/src/run_dispatch.rs
++++ b/src/run_dispatch.rs
+@@ -96,7 +96,7 @@ pub(crate) async fn handle_simple_command(cli: &Cli, command: &Commands) -> Resu
+         }
+         Commands::PollOrder { url } => cmd_poll_order(cli, url).await,
+         Commands::DownloadCert { url, output } => cmd_download_cert(cli, url, output).await,
+-        command @ (Commands::DeactivateAccount
++        rest @ (Commands::DeactivateAccount
+         | Commands::KeyRollover {
+             new_key: _,
+             new_key_password: _,
+@@ -119,7 +119,7 @@ pub(crate) async fn handle_simple_command(cli: &Cli, command: &Commands) -> Resu
+             verbose: _,
+             show_secrets: _,
+         }
+-        | Commands::Run(_)) => handle_account_lifecycle_command(cli, command).await,
++        | Commands::Run(_)) => handle_account_lifecycle_command(cli, rest).await,
+     }
+ }
+ 
+@@ -284,13 +284,13 @@ pub(crate) async fn handle_show_dns_persist01(
+ ///
+ /// Exists so [`handle_finalize`] stays within `clippy::too_many_arguments`;
+ /// `cmd_finalize` itself carries an explicit allow for the same reason.
+-pub(crate) struct FinalizeDispatch<'a> {
+-    pub(crate) finalize_url: &'a str,
+-    pub(crate) domains: &'a [String],
++pub(crate) struct FinalizeDispatch<'ctx> {
++    pub(crate) finalize_url: &'ctx str,
++    pub(crate) domains: &'ctx [String],
+     pub(crate) cert_key_algorithm: CertKeyAlgorithm,
+-    pub(crate) key_output: &'a Path,
+-    pub(crate) key_password: Option<&'a SecretString>,
+-    pub(crate) key_password_file: Option<&'a Path>,
++    pub(crate) key_output: &'ctx Path,
++    pub(crate) key_password: Option<&'ctx SecretString>,
++    pub(crate) key_password_file: Option<&'ctx Path>,
+     pub(crate) force: bool,
+ }
+ 
+diff --git a/src/sanitize.rs b/src/sanitize.rs
+index 5647fa1..b14b07a 100644
+--- a/src/sanitize.rs
++++ b/src/sanitize.rs
+@@ -81,18 +81,18 @@ pub(crate) fn is_terminal_safe(s: &str) -> bool {
+ pub(crate) fn untrusted_certificate(cert: &str) -> String {
+     let mut out = String::with_capacity(cert.len().min(MAX_CERT_TEXT));
+     let mut chars = cert.chars().peekable();
+-    let mut kept = 0_usize;
+-    while let Some(c) = chars.next() {
+-        if kept == MAX_CERT_TEXT {
+-            append_truncation_note(&mut out, cert.len());
++    for _ in 0..MAX_CERT_TEXT {
++        let Some(c) = chars.next() else {
+             return out;
+-        }
++        };
+         out.push(if passes_terminal_policy(c, chars.peek().copied()) {
+             c
+         } else {
+             REPLACEMENT
+         });
+-        kept += 1;
++    }
++    if chars.peek().is_some() {
++        append_truncation_note(&mut out, cert.len());
+     }
+     out
+ }
+@@ -133,7 +133,7 @@ fn append_truncation_note(out: &mut String, total_bytes: usize) {
+     // Deliberately ignores the `fmt::Result`: writing to a `String` is
+     // infallible, and this runs on an error-reporting path that must not
+     // itself fail.
+-    let _ = write!(out, "… [truncated, {total_bytes} bytes total]");
++    write!(out, "… [truncated, {total_bytes} bytes total]").unwrap_or_default();
+ }
+ 
+ /// Scrub every terminal-steering character (including `\n` and `\t`) and cap the
+@@ -177,7 +177,7 @@ pub(crate) fn untrusted_block(body: &[u8]) -> String {
+ 
+ #[cfg(test)]
+ mod tests {
+-    #![allow(clippy::expect_used, clippy::panic)]
++    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
+ 
+     use super::*;
+     use alloc::sync::Arc;
+@@ -376,15 +376,15 @@ mod tests {
+ 
+     #[test]
+     fn certificate_cap_admits_one_mebibyte_and_truncates_beyond() {
+-        let exact = "A".repeat(1_048_576);
++        let exact = "A".repeat(0x0010_0000);
+         let out = untrusted_certificate(&exact);
+         assert!(!out.contains("truncated"), "1 MiB must pass through intact");
+-        assert_eq!(out.chars().count(), 1_048_576);
++        assert_eq!(out.chars().count(), 0x0010_0000);
+ 
+-        let over = "A".repeat(1_048_577);
+-        let out = untrusted_certificate(&over);
+-        assert!(out.contains("truncated"));
+-        assert_eq!(out.chars().filter(|c| *c == 'A').count(), 1_048_576);
++        let over = "A".repeat(0x0010_0001);
++        let out_2 = untrusted_certificate(&over);
++        assert!(out_2.contains("truncated"));
++        assert_eq!(out_2.chars().filter(|c| *c == 'A').count(), 0x0010_0000);
+     }
+ 
+     #[test]
+@@ -419,7 +419,10 @@ mod tests {
+ 
+     impl Write for SharedBufWriter {
+         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+-            self.0.lock().expect("lock").extend_from_slice(buf);
++            self.0
++                .lock()
++                .map_err(|e| io::Error::other(e.to_string()))?
++                .extend_from_slice(buf);
+             Ok(buf.len())
+         }
+         fn flush(&mut self) -> io::Result<()> {
+@@ -430,9 +433,9 @@ mod tests {
+     #[derive(Clone)]
+     struct SharedBufMakeWriter(Arc<Mutex<Vec<u8>>>);
+ 
+-    impl<'a> MakeWriter<'a> for SharedBufMakeWriter {
++    impl<'writer> MakeWriter<'writer> for SharedBufMakeWriter {
+         type Writer = SharedBufWriter;
+-        fn make_writer(&'a self) -> Self::Writer {
++        fn make_writer(&'writer self) -> Self::Writer {
+             SharedBufWriter(Arc::clone(&self.0))
+         }
+     }
+@@ -529,8 +532,8 @@ mod proptests {
+ 
+         #[test]
+         fn inline_output_length_is_bounded(s in arb_string()) {
+-            let out = untrusted_inline(&s);
+-            prop_assert!(out.chars().count() <= MAX_UNTRUSTED_TEXT + 64);
++            let out_2 = untrusted_inline(&s);
++            prop_assert!(out_2.chars().count() <= MAX_UNTRUSTED_TEXT + 64);
+         }
+     }
+ }
+diff --git a/src/test_support.rs b/src/test_support.rs
+index 4c84414..970a7ef 100644
+--- a/src/test_support.rs
++++ b/src/test_support.rs
+@@ -34,12 +34,12 @@ fn build_response(route: &Route, nonce: &str) -> Vec<u8> {
+     let mut headers = String::new();
+     headers.push_str(route.status_line);
+     headers.push_str("\r\n");
+-    let _ = writeln!(headers, "Replay-Nonce: {nonce}\r");
++    writeln!(headers, "Replay-Nonce: {nonce}\r").unwrap_or_default();
+     headers.push_str("connection: close\r\n");
+     for (k, v) in &route.extra_headers {
+-        let _ = writeln!(headers, "{k}: {v}\r");
++        writeln!(headers, "{k}: {v}\r").unwrap_or_default();
+     }
+-    let _ = writeln!(headers, "content-length: {}\r", route.body.len());
++    writeln!(headers, "content-length: {}\r", route.body.len()).unwrap_or_default();
+     headers.push_str("\r\n");
+     let mut out = headers.into_bytes();
+     out.extend_from_slice(&route.body);
+@@ -59,7 +59,7 @@ pub(crate) fn spawn_mock(
+ ) -> Arc<Mutex<Vec<CapturedRequest>>> {
+     let captured: Arc<Mutex<Vec<CapturedRequest>>> = Arc::new(Mutex::new(Vec::new()));
+     let captured_clone = Arc::clone(&captured);
+-    let routes = Arc::new(routes);
++    let shared_routes = Arc::new(routes);
+     let nonce_counter = Arc::new(Mutex::new(0_u64));
+ 
+     drop(tokio::spawn(async move {
+@@ -67,14 +67,15 @@ pub(crate) fn spawn_mock(
+             let Ok((socket, _)) = listener.accept().await else {
+                 return;
+             };
+-            let captured = Arc::clone(&captured_clone);
+-            let routes = Arc::clone(&routes);
+-            let nonce_counter = Arc::clone(&nonce_counter);
++            let task_captured = Arc::clone(&captured_clone);
++            let task_routes = Arc::clone(&shared_routes);
++            let task_counter = Arc::clone(&nonce_counter);
+             drop(tokio::spawn(async move {
+                 // Fire-and-forget: any I/O failure simply drops the
+                 // connection. The test will fail loudly via missing
+                 // captured requests if the mock can't talk.
+-                let _unused = handle_connection(socket, &captured, &routes, &nonce_counter).await;
++                let _unused =
++                    handle_connection(socket, &task_captured, &task_routes, &task_counter).await;
+             }));
+         }
+     }));
+@@ -103,7 +104,7 @@ async fn handle_connection(
+         }
+         buf.extend_from_slice(chunk.get(..n).ok_or_else(|| anyhow!("range"))?);
+         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+-            break pos + 4;
++            break pos.saturating_add(4);
+         }
+         if buf.len() > 64 * 1024 {
+             bail!("headers too large");
+@@ -145,7 +146,7 @@ async fn handle_connection(
+         .iter()
+         .find(|r| r.method.eq_ignore_ascii_case(&method) && path.starts_with(r.path_prefix));
+     let earlier_hits = {
+-        let mut lock = captured.lock().map_err(|_| anyhow!("poisoned"))?;
++        let mut lock = captured.lock().map_err(|_guard| anyhow!("poisoned"))?;
+         let earlier_hits = first_match.map_or(0, |r| {
+             lock.iter()
+                 .filter(|c| {
+@@ -166,12 +167,15 @@ async fn handle_connection(
+             first_match.is_some_and(|f| r.method == f.method && r.path_prefix == f.path_prefix)
+         })
+         .collect();
+-    let route = sequence.get(earlier_hits).or(sequence.last()).copied();
++    let route = sequence
++        .get(earlier_hits)
++        .or_else(|| sequence.last())
++        .copied();
+     let response = match route {
+         Some(r) => {
+             let counter_value = {
+-                let mut ctr = nonce_counter.lock().map_err(|_| anyhow!("poisoned"))?;
+-                *ctr += 1;
++                let mut ctr = nonce_counter.lock().map_err(|_guard| anyhow!("poisoned"))?;
++                *ctr = ctr.saturating_add(1);
+                 *ctr
+             };
+             let nonce = format!("nonce-{counter_value:08}");
+@@ -189,5 +193,8 @@ async fn handle_connection(
+ pub(crate) fn collect_captured(
+     captured: &Mutex<Vec<CapturedRequest>>,
+ ) -> Result<Vec<CapturedRequest>> {
+-    Ok(captured.lock().map_err(|_| anyhow!("poisoned"))?.clone())
++    Ok(captured
++        .lock()
++        .map_err(|_guard| anyhow!("poisoned"))?
++        .clone())
+ }
+diff --git a/src/types.rs b/src/types.rs
+index d0d8fdd..54308f2 100644
+--- a/src/types.rs
++++ b/src/types.rs
+@@ -83,20 +83,20 @@ impl Display for ChallengeType {
+ }
+ 
+ impl Serialize for ChallengeType {
+-    fn serialize<S>(&self, s: S) -> result::Result<S::Ok, S::Error>
++    fn serialize<S>(&self, serializer: S) -> result::Result<S::Ok, S::Error>
+     where
+         S: serde::Serializer,
+     {
+-        s.serialize_str(self.as_str())
++        serializer.serialize_str(self.as_str())
+     }
+ }
+ 
+ impl<'de> Deserialize<'de> for ChallengeType {
+-    fn deserialize<D>(d: D) -> result::Result<Self, D::Error>
++    fn deserialize<D>(deserializer: D) -> result::Result<Self, D::Error>
+     where
+         D: serde::Deserializer<'de>,
+     {
+-        Ok(Self::from(String::deserialize(d)?))
++        Ok(Self::from(String::deserialize(deserializer)?))
+     }
+ }
+ 
+@@ -145,13 +145,13 @@ pub(crate) struct DirectoryMeta {
+ /// "DNS name was checked" invariant a static property of the type.
+ #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+ #[serde(try_from = "String", into = "String")]
+-pub struct DnsName(String);
++pub(crate) struct DnsName(String);
+ 
+ impl DnsName {
+     /// Validate and normalize `input` from a user-controlled source (CLI
+     /// `--domain`, config file), returning a `DnsName` whose inner string
+     /// is the canonical form. Lowercases, IDN A-label conversion, etc.
+-    pub fn parse(input: &str) -> Result<Self> {
++    pub(crate) fn parse(input: &str) -> Result<Self> {
+         Ok(Self(validate_and_normalize_dns(input)?))
+     }
+ 
+@@ -161,7 +161,7 @@ impl DnsName {
+     /// the CA to echo identifiers verbatim, so a server returning
+     /// `Example.COM` is non-conformant (and is the canonical SEC-04
+     /// argv-injection vector if accepted and silently normalized).
+-    pub fn parse_canonical(input: &str) -> Result<Self> {
++    pub(crate) fn parse_canonical(input: &str) -> Result<Self> {
+         let normalized = validate_and_normalize_dns(input)?;
+         if normalized != input {
+             bail!("DNS identifier {input:?} is not in canonical form (expected {normalized:?})");
+@@ -170,7 +170,7 @@ impl DnsName {
+     }
+ 
+     /// Borrow the canonical DNS string.
+-    pub fn as_str(&self) -> &str {
++    pub(crate) fn as_str(&self) -> &str {
+         &self.0
+     }
+ 
+@@ -178,7 +178,7 @@ impl DnsName {
+     /// `_acme-challenge.example.com`). Unlike [`DnsName::parse`], which is
+     /// LDH-only for certificate identifiers, this permits the leading `_`
+     /// service label. NOT for certificate identifiers.
+-    pub fn parse_record_name(input: &str) -> Result<Self> {
++    pub(crate) fn parse_record_name(input: &str) -> Result<Self> {
+         Ok(Self(validate_and_normalize_record_name(input)?))
+     }
+ }
+@@ -196,6 +196,7 @@ impl AsRef<str> for DnsName {
+ }
+ 
+ impl From<DnsName> for String {
++    #[inline]
+     fn from(n: DnsName) -> Self {
+         n.0
+     }
+@@ -420,6 +421,10 @@ fn validate_and_normalize_dns_with(input: &str, underscore: UnderscorePolicy) ->
+ /// `IpAddr`'s own `FromStr`. This function remains as a no-op marker
+ /// for callers that want to assert "yes, I validated this", and as the
+ /// extension point for any future post-parse identifier checks.
++#[expect(
++    clippy::unnecessary_wraps,
++    reason = "extension point: callers already handle a refusal"
++)]
+ pub(crate) const fn validate_server_identifier(_id: &Identifier) -> Result<()> {
+     Ok(())
+ }
+@@ -590,7 +595,7 @@ impl Display for AuthorizationStatus {
+ /// validate.
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(try_from = "String", into = "String")]
+-pub struct ChallengeToken(String);
++pub(crate) struct ChallengeToken(String);
+ 
+ /// Maximum accepted token length. Real ACME tokens are ~43 base64url chars
+ /// (32 random bytes); RFC 8555 does not fix an upper bound, so we apply a
+@@ -598,7 +603,7 @@ pub struct ChallengeToken(String);
+ const MAX_CHALLENGE_TOKEN_LEN: usize = 128;
+ 
+ impl ChallengeToken {
+-    pub fn parse(s: &str) -> Result<Self> {
++    pub(crate) fn parse(s: &str) -> Result<Self> {
+         if s.is_empty() {
+             bail!("ACME challenge token is empty");
+         }
+@@ -614,14 +619,14 @@ impl ChallengeToken {
+                 bail!(
+                     "ACME challenge token contains invalid character {:?}; \
+                      expected base64url alphabet [A-Za-z0-9_-]",
+-                    *b as char
++                    char::from(*b)
+                 );
+             }
+         }
+         Ok(Self(s.to_owned()))
+     }
+ 
+-    pub fn as_str(&self) -> &str {
++    pub(crate) fn as_str(&self) -> &str {
+         &self.0
+     }
+ }
+@@ -640,6 +645,7 @@ impl TryFrom<String> for ChallengeToken {
+ }
+ 
+ impl From<ChallengeToken> for String {
++    #[inline]
+     fn from(t: ChallengeToken) -> Self {
+         t.0
+     }
+@@ -651,7 +657,10 @@ impl From<ChallengeToken> for String {
+     dead_code,
+     reason = "RFC 8555 wire shape; unread fields kept for forward-compat"
+ )]
+-#[allow(clippy::struct_field_names)]
++#[expect(
++    clippy::struct_field_names,
++    reason = "the names follow the JSON fields of RFC 8555"
++)]
+ pub(crate) struct Challenge {
+     #[serde(rename = "type")]
+     pub challenge_type: ChallengeType,
+@@ -710,7 +719,7 @@ pub(crate) struct FinalizeRequest {
+ /// §6.7's "Other error types MAY also be used" clause).
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(from = "String", into = "String")]
+-pub enum AcmeErrorType {
++pub(crate) enum AcmeErrorType {
+     AccountDoesNotExist,
+     /// RFC 9773 §5: the certificate named in `replaces` already has a
+     /// replacement.
+@@ -750,7 +759,7 @@ impl AcmeErrorType {
+     /// `true` if this is the RFC 8555 §6.5 `badNonce` error, which
+     /// callers must treat specially (retry the request with a fresh
+     /// nonce instead of bubbling up).
+-    pub const fn is_bad_nonce(&self) -> bool {
++    pub(crate) const fn is_bad_nonce(&self) -> bool {
+         matches!(self, Self::BadNonce)
+     }
+ 
+@@ -799,6 +808,7 @@ impl Display for AcmeErrorType {
+ }
+ 
+ impl From<AcmeErrorType> for String {
++    #[inline]
+     fn from(e: AcmeErrorType) -> Self {
+         e.wire().into_owned()
+     }
+@@ -852,26 +862,26 @@ const MAX_RENDERED_SUBPROBLEMS: usize = 10;
+ 
+ impl Display for AcmeError {
+     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+-        if let Some(ref detail) = self.detail {
++        if let Some(detail) = &self.detail {
+             write!(f, "{}", untrusted_inline(detail))?;
+         }
+-        if let Some(ref error_type) = self.error_type {
++        if let Some(error_type) = &self.error_type {
+             write!(f, " ({error_type})")?;
+         }
+         if let Some(status) = self.status {
+             write!(f, " [status={status}]")?;
+         }
+-        if let Some(ref subs) = self.subproblems
++        if let Some(subs) = &self.subproblems
+             && !subs.is_empty()
+         {
+             write!(f, "; subproblems:")?;
+             for sp in subs.iter().take(MAX_RENDERED_SUBPROBLEMS) {
+                 write!(f, " [{}", sp.error_type)?;
+                 // Validated `DnsName` / `IpAddr` — safe verbatim, unlike its siblings.
+-                if let Some(ref id) = sp.identifier {
++                if let Some(id) = &sp.identifier {
+                     write!(f, " {}={id}", id.type_str())?;
+                 }
+-                if let Some(ref d) = sp.detail {
++                if let Some(d) = &sp.detail {
+                     write!(f, ": {}", untrusted_inline(d))?;
+                 }
+                 write!(f, "]")?;
+@@ -985,7 +995,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn challenge_type_preserves_unknown_via_from_string() -> Result<()> {
++    fn challenge_type_preserves_unknown_via_from_string() {
+         // Wire-side MUST tolerate unknown variants (forward-compat with future
+         // RFCs); strict parser MUST reject them.
+         let unknown = ChallengeType::from("custom-future-01".to_owned());
+@@ -998,7 +1008,6 @@ mod tests {
+             ChallengeType::parse_strict("custom-future-01").is_err(),
+             "must fail"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+@@ -1037,34 +1046,30 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn dns_normalize_rejects_double_wildcard() -> Result<()> {
++    fn dns_normalize_rejects_double_wildcard() {
+         assert!(
+             validate_and_normalize_dns("**.example.com").is_err(),
+             "must fail"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn dns_normalize_rejects_non_leftmost_wildcard() -> Result<()> {
++    fn dns_normalize_rejects_non_leftmost_wildcard() {
+         assert!(
+             validate_and_normalize_dns("foo.*.example.com").is_err(),
+             "must fail"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn dns_normalize_rejects_bare_wildcard_dot() -> Result<()> {
++    fn dns_normalize_rejects_bare_wildcard_dot() {
+         assert!(validate_and_normalize_dns("*.").is_err(), "must fail");
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn dns_normalize_rejects_empty() -> Result<()> {
++    fn dns_normalize_rejects_empty() {
+         assert!(validate_and_normalize_dns("").is_err(), "must fail");
+         assert!(validate_and_normalize_dns(".").is_err(), "must fail");
+-        Ok(())
+     }
+ 
+     #[test]
+@@ -1125,15 +1130,13 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn dns_constructor_rejects_dig_flag_injection() -> Result<()> {
++    fn dns_constructor_rejects_dig_flag_injection() {
+         assert!(Identifier::dns("-X").is_err(), "must fail");
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn dns_constructor_rejects_shell_metacharacters() -> Result<()> {
++    fn dns_constructor_rejects_shell_metacharacters() {
+         assert!(Identifier::dns("foo;rm -rf /").is_err(), "must fail");
+-        Ok(())
+     }
+ 
+     #[test]
+@@ -1144,46 +1147,42 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn ip_constructor_rejects_invalid_input() -> Result<()> {
++    fn ip_constructor_rejects_invalid_input() {
+         assert!(Identifier::ip("not-an-ip").is_err(), "must fail");
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn deserialize_rejects_invalid_ip() -> Result<()> {
++    fn deserialize_rejects_invalid_ip() {
+         let bad = r#"{"type":"ip","value":"not-an-ip"}"#;
+         assert!(
+             serde_json::from_str::<Identifier>(bad).is_err(),
+             "must fail"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn deserialize_rejects_unknown_type() -> Result<()> {
++    fn deserialize_rejects_unknown_type() {
+         let bad = r#"{"type":"evil","value":"anything"}"#;
+         assert!(
+             serde_json::from_str::<Identifier>(bad).is_err(),
+             "must fail"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn deserialize_rejects_unnormalized_dns() -> Result<()> {
++    fn deserialize_rejects_unnormalized_dns() {
+         let bad = r#"{"type":"dns","value":"Example.COM"}"#;
+         assert!(
+             serde_json::from_str::<Identifier>(bad).is_err(),
+             "must fail"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+     fn deserialize_accepts_canonical_dns() -> Result<()> {
+         let ok = r#"{"type":"dns","value":"example.com"}"#;
+         let id: Identifier = serde_json::from_str(ok)?;
+-        assert!(matches!(id, Identifier::Dns(ref n) if n.as_str() == "example.com"));
++        assert!(matches!(&id, Identifier::Dns(n) if n.as_str() == "example.com"));
+         Ok(())
+     }
+ 
+@@ -1202,13 +1201,13 @@ mod tests {
+         let json = serde_json::to_string(&id)?;
+         assert_eq!(json, r#"{"type":"dns","value":"example.com"}"#);
+         let ip = Identifier::ip("192.0.2.1")?;
+-        let json = serde_json::to_string(&ip)?;
+-        assert_eq!(json, r#"{"type":"ip","value":"192.0.2.1"}"#);
++        let ip_json = serde_json::to_string(&ip)?;
++        assert_eq!(ip_json, r#"{"type":"ip","value":"192.0.2.1"}"#);
+         Ok(())
+     }
+ 
+     #[test]
+-    fn dns_normalize_rejects_label_with_leading_or_trailing_dash() -> Result<()> {
++    fn dns_normalize_rejects_label_with_leading_or_trailing_dash() {
+         assert!(
+             validate_and_normalize_dns("foo-.example").is_err(),
+             "must fail"
+@@ -1217,26 +1216,23 @@ mod tests {
+             validate_and_normalize_dns("foo.-bar.example").is_err(),
+             "must fail"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn dns_normalize_rejects_empty_label() -> Result<()> {
++    fn dns_normalize_rejects_empty_label() {
+         assert!(
+             validate_and_normalize_dns("foo..example").is_err(),
+             "must fail"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn dns_normalize_rejects_label_over_63_chars() -> Result<()> {
++    fn dns_normalize_rejects_label_over_63_chars() {
+         let long = "a".repeat(64);
+         assert!(
+             validate_and_normalize_dns(&format!("{long}.example")).is_err(),
+             "must fail"
+         );
+-        Ok(())
+     }
+ 
+     #[test]
+@@ -1312,7 +1308,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn acme_error_display_empty_subproblems_omitted() -> Result<()> {
++    fn acme_error_display_empty_subproblems_omitted() {
+         let err = AcmeError {
+             error_type: Some(AcmeErrorType::BadNonce),
+             detail: Some("Bad nonce".into()),
+@@ -1321,7 +1317,6 @@ mod tests {
+         };
+         let s = format!("{err}");
+         assert!(!s.contains("subproblems"));
+-        Ok(())
+     }
+ 
+     #[test]
+@@ -1367,40 +1362,36 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn challenge_token_parse_rejects_empty() -> Result<()> {
++    fn challenge_token_parse_rejects_empty() {
+         assert!(ChallengeToken::parse("").is_err(), "must fail");
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn challenge_token_parse_rejects_path_traversal() -> Result<()> {
++    fn challenge_token_parse_rejects_path_traversal() {
+         assert!(
+             ChallengeToken::parse("../../etc/passwd").is_err(),
+             "must fail"
+         );
+         assert!(ChallengeToken::parse("a/b").is_err(), "must fail");
+         assert!(ChallengeToken::parse("a\\b").is_err(), "must fail");
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn challenge_token_parse_rejects_oversize() -> Result<()> {
++    fn challenge_token_parse_rejects_oversize() {
+         let big = "a".repeat(129);
+         assert!(ChallengeToken::parse(&big).is_err(), "must fail");
+         let max = "a".repeat(128);
+         assert!(ChallengeToken::parse(&max).is_ok(), "must succeed");
+-        Ok(())
+     }
+ 
+     #[test]
+-    fn challenge_token_parse_rejects_non_base64url_chars() -> Result<()> {
++    fn challenge_token_parse_rejects_non_base64url_chars() {
+         for bad in ["a b", "a+b", "a=b", "a.b", "a\nb", "a\0b"] {
+             assert!(
+                 ChallengeToken::parse(bad).is_err(),
+                 "token {bad:?} should be rejected"
+             );
+         }
+-        Ok(())
+     }
+ 
+     #[test]
+@@ -1475,7 +1466,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn e2_acme_error_display_caps_the_subproblem_list() -> Result<()> {
++    fn e2_acme_error_display_caps_the_subproblem_list() {
+         let subproblems = (0_i32..25_i32)
+             .map(|i| Subproblem {
+                 error_type: AcmeErrorType::Malformed,
+@@ -1497,7 +1488,6 @@ mod tests {
+         );
+         assert!(s.contains("sub0"), "the first subproblems are kept: {s}");
+         assert!(!s.contains("sub10"), "beyond the cap is dropped: {s}");
+-        Ok(())
+     }
+ 
+     // ── Wire-format contracts (RFC 8555 §6.7, RFC 1034) ─────────────────
+@@ -1674,8 +1664,8 @@ mod proptests {
+     proptest! {
+         #[test]
+         fn dns_validation_never_panics(s in arb_string()) {
+-            let _unused = validate_and_normalize_dns(&s);
+-            let _unused = validate_and_normalize_record_name(&s);
++            drop(validate_and_normalize_dns(&s));
++            drop(validate_and_normalize_record_name(&s));
+         }
+ 
+         #[test]
+@@ -1727,7 +1717,6 @@ mod proptests {
+ 
+ #[cfg(test)]
+ mod new_account_request_tests {
+-    #![allow(clippy::expect_used)]
+ 
+     use super::NewAccountRequest;
+ 
