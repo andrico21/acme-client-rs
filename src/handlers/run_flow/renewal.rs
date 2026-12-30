@@ -16,8 +16,7 @@ use tokio::fs;
 
 use crate::cert_info::{cert_days_remaining, cert_san_identifiers, normalize_identifier};
 use crate::client::compute_cert_id;
-use crate::csr::pem_to_der;
-use crate::public_key::is_cut_off;
+use crate::public_key::{is_cut_off, read_first_certificate};
 use crate::{build_client, outln};
 
 use super::RunContext;
@@ -58,6 +57,8 @@ pub(super) enum RenewalDecision {
 // cancel-safe: orchestrates renewal pre-check phases only. Phase-local updates
 // touch in-process RunContext state; no filesystem or ACME server mutation.
 pub(super) async fn check(ctx: &mut RunContext<'_>) -> Result<RenewalDecision> {
+    // It can be from a certificate that another run has replaced since.
+    ctx.ari_cert_id = None;
     if !fs_secure::path_exists(ctx.cert_output).await {
         return Ok(RenewalDecision::Renew);
     }
@@ -272,29 +273,17 @@ async fn check_ari_window(ctx: &mut RunContext<'_>) -> Result<Option<RenewalDeci
 async fn load_ari_certificate_and_client(
     ctx: &RunContext<'_>,
 ) -> Result<Option<(Vec<u8>, AcmeClient)>> {
-    match fs::read_to_string(ctx.cert_output).await {
-        Ok(pem_data) => match pem_to_der(&pem_data) {
-            Ok(cert_der) => {
-                // RFC 9773 §4.1+§6: ARI lookup is an unauthenticated GET,
-                // so the directory-only client is sufficient and no
-                // newAccount call may precede it (signing newAccount with
-                // a stale account_url breaks RFC 8555 §6.2).
-                let ari_client = build_client(ctx.cli).await?;
-                Ok(Some((cert_der, ari_client)))
-            }
-            Err(error) => {
-                tracing::warn!(
-                    "Could not parse certificate {}: {error}",
-                    ctx.cert_output.display()
-                );
-                Ok(None)
-            }
-        },
+    match read_first_certificate(ctx.cert_output).await {
+        Ok(cert_der) => {
+            // RFC 9773 §4.1+§6: ARI lookup is an unauthenticated GET,
+            // so the directory-only client is sufficient and no
+            // newAccount call may precede it (signing newAccount with
+            // a stale account_url breaks RFC 8555 §6.2).
+            let ari_client = build_client(ctx.cli).await?;
+            Ok(Some((cert_der, ari_client)))
+        }
         Err(error) => {
-            tracing::warn!(
-                "Could not read certificate {}: {error}",
-                ctx.cert_output.display()
-            );
+            tracing::warn!("Could not ask the CA for renewal information: {error:#}");
             Ok(None)
         }
     }
@@ -511,7 +500,6 @@ mod tests {
     )]
     #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
-    use super::super::key_file::KeyFile;
     use super::*;
     use crate::cleanup::CleanupRegistry;
     use crate::jws::AccountKey;
@@ -707,13 +695,7 @@ mod tests {
         fn ctx(&self) -> Result<RunContext<'_>> {
             let args = self.run_args()?;
             let challenge_type = ChallengeType::parse_strict(&args.challenge_type)?;
-            RunContext::build(
-                &self.cli,
-                args,
-                challenge_type,
-                KeyFile::Create,
-                &self.registry,
-            )
+            RunContext::build(&self.cli, args, challenge_type, &self.registry)
         }
     }
 

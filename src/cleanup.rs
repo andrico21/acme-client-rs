@@ -21,6 +21,7 @@
 //! dropped *without* `complete` leaves its action registered, so an early
 //! cancel still cleans up — de-registration is opt-in and failure-safe.
 
+use crate::fs_secure;
 use crate::handlers::hooks;
 use alloc::sync::Arc;
 use anyhow::{Context as _, bail, ensure};
@@ -55,6 +56,9 @@ pub(crate) enum CleanupAction {
     },
     /// A local HTTP-01 server task to abort.
     ServerTask(AbortHandle),
+    /// The new private key under its temporary name, before a certificate for
+    /// it is saved.
+    TempFile(PathBuf),
 }
 
 /// Mutex-protected registry state shared by all clones of a [`CleanupRegistry`].
@@ -220,6 +224,7 @@ fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
         CleanupAction::ServerTask(handle) => {
             handle.abort();
         }
+        CleanupAction::TempFile(path) => fs_secure::remove_temp_file(path),
     }
 }
 

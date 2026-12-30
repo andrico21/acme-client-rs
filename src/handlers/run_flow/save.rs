@@ -1,11 +1,13 @@
 //! Put a new certificate and its private key in place.
 //!
-//! Both are first written in full to temporary files, so a full disk is found
-//! before anything is replaced. Then the key is replaced, and last the
-//! certificate. The old key is kept as a backup until both are in place.
+//! The key is written to a temporary file before the CA issues the certificate,
+//! and the certificate to another one before anything is replaced. So a full
+//! disk costs neither the old files nor the new key. Then the key is replaced,
+//! and last the certificate. The old key is kept as a backup until both are in
+//! place.
 
 use std::fs;
-use std::io::{self, ErrorKind, Write as _};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -13,14 +15,77 @@ use tokio::task;
 
 use super::RunContext;
 use super::finalize::{Issued, shell_quote};
-use super::key_backup::{self, OldKey};
+use super::key_backup;
 use super::key_file::KeyFile;
+use crate::cleanup::{CleanupAction, CleanupHandle};
 use crate::fs_secure::{self, Overwrite};
 use crate::path_guard;
 use crate::public_key;
 
 /// How the certificate file is written. Tests pass one that fails.
 type CertWriter = fn(&Path, &[u8]) -> io::Result<()>;
+
+/// The new private key under a temporary name, while the CA issues the
+/// certificate. Ctrl-C deletes it.
+#[must_use = "delete it or save it"]
+pub(super) struct NewKey {
+    /// The file and its registration for Ctrl-C, unless the key file is kept.
+    file: Option<(PathBuf, CleanupHandle)>,
+}
+
+impl NewKey {
+    /// Delete the file: there is no certificate for the key.
+    pub(super) fn delete(self) {
+        if let Some((path, handle)) = self.file {
+            fs_secure::remove_temp_file(&path);
+            handle.complete();
+        }
+    }
+
+    /// The file. From now on Ctrl-C does not delete it any more.
+    fn keep(self) -> Option<PathBuf> {
+        self.file.map(|(path, handle)| {
+            handle.complete();
+            path
+        })
+    }
+}
+
+/// Write the new private key in full to a temporary file, unless the key file
+/// is kept as it is (`--reuse-key`).
+///
+/// # Errors
+///
+/// Fails if the file cannot be written, if the key file must not be replaced,
+/// or if the blocking task panics.
+// NOT cancel-safe: can leave the temporary file, which holds the key.
+pub(super) async fn stage_key(
+    ctx: &RunContext<'_>,
+    key_file: KeyFile,
+    key_bytes: zeroize::Zeroizing<Vec<u8>>,
+) -> Result<NewKey> {
+    let overwrite = match key_file {
+        KeyFile::Create => Overwrite::Forbid,
+        KeyFile::Replace => Overwrite::Allow,
+        KeyFile::Keep => return Ok(NewKey { file: None }),
+    };
+    let key = ctx.key_output.to_path_buf();
+    let path =
+        task::spawn_blocking(move || fs_secure::stage_secret_file(&key, &key_bytes, overwrite))
+            .await
+            .context("key write task panicked")?
+            .with_context(|| {
+                format!(
+                    "failed to write private key to {}, so no certificate was issued",
+                    ctx.key_output.display()
+                )
+            })?;
+    let action = CleanupAction::TempFile(path.clone());
+    let handle = ctx.cleanup_registry.register(action);
+    Ok(NewKey {
+        file: Some((path, handle)),
+    })
+}
 
 /// Replace the content of the certificate file and flush it to disk.
 ///
@@ -36,8 +101,7 @@ pub(super) fn overwrite(path: &Path, pem: &[u8]) -> io::Result<()> {
     fs_secure::sync(&file)
 }
 
-/// Save the private key and the certificate. Returns whether the key file was
-/// kept as it is (`--reuse-key`).
+/// Put the private key and the certificate in place.
 ///
 /// If the process is killed, `key_backup::settle` repairs the files at the
 /// start of the next run. Without an old key there is no backup, so a first
@@ -45,26 +109,27 @@ pub(super) fn overwrite(path: &Path, pem: &[u8]) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// Fails if one of the files cannot be saved. The error says whether the old
-/// files were restored, or where the new ones are.
+/// Fails if one of the files cannot be saved. The new key is never deleted
+/// then. The error says where all files are, and what state the old ones are in.
 // NOT cancel-safe: the files are replaced one after the other.
 pub(super) async fn persist_pair(
     ctx: &RunContext<'_>,
-    key_bytes: zeroize::Zeroizing<Vec<u8>>,
+    key_file: KeyFile,
+    new_key: NewKey,
     cert: &Issued,
     write_cert: CertWriter,
-) -> Result<bool> {
+) -> Result<()> {
     let save = Save {
         key: ctx.key_output.to_path_buf(),
         cert: ctx.cert_output.to_path_buf(),
-        key_file: ctx.key_file,
+        key_file,
+        new_key: new_key.keep(),
         issued: cert.clone(),
         write_cert,
     };
-    task::spawn_blocking(move || save.run(&key_bytes))
+    task::spawn_blocking(move || save.run())
         .await
-        .context("save task panicked")??;
-    Ok(ctx.key_file == KeyFile::Keep)
+        .context("save task panicked")?
 }
 
 /// Everything needed to save one certificate and its key.
@@ -75,27 +140,12 @@ struct Save {
     cert: PathBuf,
     /// What to do with the key file.
     key_file: KeyFile,
+    /// The new key under its temporary name, unless the key file is kept.
+    new_key: Option<PathBuf>,
     /// The new certificate.
     issued: Issued,
     /// Writes the certificate file.
     write_cert: CertWriter,
-}
-
-/// The new files under temporary names.
-struct Staged {
-    /// The private key, unless the key file is kept.
-    key: Option<PathBuf>,
-    /// The certificate, unless no directory for it is writable.
-    cert: Option<PathBuf>,
-}
-
-impl Staged {
-    /// Delete the files that are still there.
-    fn delete(&self) {
-        for path in [&self.key, &self.cert].into_iter().flatten() {
-            fs_secure::remove_temp_file(path);
-        }
-    }
 }
 
 impl Save {
@@ -104,38 +154,35 @@ impl Save {
     /// # Errors
     ///
     /// See [`persist_pair`].
-    fn run(&self, key_bytes: &[u8]) -> Result<()> {
+    fn run(&self) -> Result<()> {
+        // Nothing is replaced unless there is room for the new certificate:
+        // overwriting the old one would destroy it.
+        let staged_cert = self
+            .stage_cert()
+            .map_err(|error| self.not_saved(&error, None, "No other file was changed."))?;
+        let new_cert = staged_cert.as_deref();
+        let has_backup = self
+            .back_up_key()
+            .map_err(|error| self.not_saved(&error, new_cert, "No other file was changed."))?;
         let old_cert = self.old_cert();
-        let staged = self
-            .stage(key_bytes)
-            .context("no file was changed, but the new certificate is lost")?;
-        // Holds a lock until this function returns.
-        let old_key = match self.back_up_key() {
-            Ok(old_key) => old_key,
-            Err(error) => {
-                staged.delete();
-                return Err(error);
+        let Err(error) = self.replace() else {
+            if let Some(path) = new_cert {
+                fs_secure::remove_temp_file(path);
             }
-        };
-        let Err(error) = self.replace(&staged) else {
-            staged.delete();
             if let Err(warning) = key_backup::delete(&self.key) {
                 tracing::warn!("{warning:#}. Delete it yourself.");
             }
             return Ok(());
         };
-        let has_backup = old_key.as_ref().is_some_and(OldKey::is_backed_up);
-        match self.restore(old_cert.as_deref(), has_backup) {
-            Ok(true) => {
-                staged.delete();
-                return Err(error.context("the old certificate and key were restored"));
-            }
-            Ok(false) => {}
+        let old_files = match self.restore(old_cert.as_deref(), has_backup) {
+            Ok(true) => "The old certificate and key were restored.",
+            Ok(false) => "",
             Err(warning) => {
                 tracing::warn!("Could not restore the old certificate and key: {warning:#}");
+                ""
             }
-        }
-        Err(self.not_saved(&error, &staged))
+        };
+        Err(self.not_saved(&error, new_cert, old_files))
     }
 
     /// The content of the certificate file, if there is a complete one.
@@ -143,35 +190,6 @@ impl Save {
         fs::read(&self.cert)
             .ok()
             .filter(|content| !public_key::is_cut_off(content))
-    }
-
-    /// Write both new files in full, without a change to the old ones.
-    ///
-    /// # Errors
-    ///
-    /// Fails if a file cannot be written, or if the key must not be replaced.
-    fn stage(&self, key_bytes: &[u8]) -> Result<Staged> {
-        let mode = match self.key_file {
-            KeyFile::Create => Some(Overwrite::Forbid),
-            KeyFile::Replace => Some(Overwrite::Allow),
-            KeyFile::Keep => None,
-        };
-        let key = mode
-            .map(|overwrite| fs_secure::stage_secret_file(&self.key, key_bytes, overwrite))
-            .transpose()
-            .with_context(|| format!("failed to write private key to {}", self.key.display()))?;
-        let mut staged = Staged { key, cert: None };
-        match self.stage_cert() {
-            Ok(cert) => staged.cert = cert,
-            Err(error) => {
-                staged.delete();
-                return Err(error.context(format!(
-                    "failed to write certificate to {}",
-                    self.cert.display()
-                )));
-            }
-        }
-        Ok(staged)
     }
 
     /// Write the new certificate to a temporary file next to the real one. If
@@ -185,33 +203,28 @@ impl Save {
         let real = path_guard::real_path(&self.cert)?;
         for path in [real.as_path(), &self.key] {
             let written = fs_secure::write_temp_file_for(path, self.issued.pem.as_bytes());
-            let is_denied = written.as_ref().is_err_and(|error| {
-                error
-                    .root_cause()
-                    .downcast_ref::<io::Error>()
-                    .is_some_and(|cause| {
-                        matches!(
-                            cause.kind(),
-                            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
-                        )
-                    })
-            });
-            if !is_denied {
-                return written.map(Some);
+            if !written.as_ref().is_err_and(fs_secure::is_denied) {
+                return written.map(Some).with_context(|| {
+                    format!("failed to write certificate to {}", self.cert.display())
+                });
             }
         }
         Ok(None)
     }
 
-    /// Keep the old key as a backup, if it is going to be replaced.
+    /// Keep the old key as a backup, if it is going to be replaced. Returns
+    /// whether there is a new backup.
     ///
     /// # Errors
     ///
-    /// Fails if there is an old key and no backup of it can be made.
-    fn back_up_key(&self) -> Result<Option<OldKey>> {
-        (self.key_file == KeyFile::Replace)
-            .then(|| key_backup::create(&self.key))
-            .transpose()
+    /// Fails if there is an old key and no backup of it can be made, or if
+    /// there is an old key now although there was none when this run started.
+    fn back_up_key(&self) -> Result<bool> {
+        match self.key_file {
+            KeyFile::Create => fs_secure::refuse_existing(&self.key).map(|()| false),
+            KeyFile::Replace => key_backup::create(&self.key),
+            KeyFile::Keep => Ok(false),
+        }
     }
 
     /// Replace the key, then the certificate.
@@ -220,9 +233,9 @@ impl Save {
     ///
     /// Fails if one of them cannot be replaced. Anything may have been changed
     /// then.
-    fn replace(&self, staged: &Staged) -> Result<()> {
-        match &staged.key {
-            Some(key) => fs_secure::install(key, &self.key).with_context(|| {
+    fn replace(&self) -> Result<()> {
+        match &self.new_key {
+            Some(new_key) => fs_secure::install(new_key, &self.key).with_context(|| {
                 format!("failed to write private key to {}", self.key.display())
             })?,
             None => fs_secure::ensure_secret_perms(&self.key)
@@ -232,8 +245,8 @@ impl Save {
             .with_context(|| format!("failed to write certificate to {}", self.cert.display()))
     }
 
-    /// Put the old certificate and key back. Returns `false` if there was no
-    /// old pair.
+    /// Put the old certificate and key back, and give the new key its temporary
+    /// name again. Returns `false` if there was no old pair.
     ///
     /// The certificate goes first: if that fails, the new key must stay,
     /// because only it belongs to a certificate that can still be saved.
@@ -253,29 +266,42 @@ impl Save {
                 .with_context(|| format!("failed to write {}", self.cert.display()))?;
         }
         if has_backup {
+            if let Some(new_key) = self.new_key.as_ref().filter(|path| !path.exists()) {
+                fs::rename(&self.key, new_key)
+                    .with_context(|| format!("failed to rename {}", self.key.display()))?;
+            }
             key_backup::restore(&self.key)?;
         }
         Ok(true)
     }
 
     /// Say why the pair could not be saved, where all files are and how to put
-    /// the new ones in place.
-    fn not_saved(&self, error: &anyhow::Error, staged: &Staged) -> anyhow::Error {
+    /// the new ones in place. `new_cert` is the temporary file with the new
+    /// certificate, and `old_files` says what happened to the old files.
+    fn not_saved(
+        &self,
+        error: &anyhow::Error,
+        new_cert: Option<&Path>,
+        old_files: &str,
+    ) -> anyhow::Error {
         let quote = |path: &Path| shell_quote(&path.display().to_string());
-        let mut found = Vec::new();
+        let mut found = vec![format!("certificate URL: {}", self.issued.url)];
+        // The new key has its temporary name, unless it was installed.
+        let new_key = self.new_key.as_deref().filter(|path| path.exists());
+        found.push(format!(
+            "its private key: {}",
+            new_key.unwrap_or(&self.key).display()
+        ));
+        let move_key = new_key.map(|path| format!("mv {} {}", quote(path), quote(&self.key)));
         let mut commands = Vec::new();
-        // It is still there only if the key could not be replaced.
-        match staged.key.as_deref().filter(|path| path.exists()) {
-            Some(path) => {
-                found.push(format!("its private key: {}", path.display()));
-                commands.push(format!("mv {} {}", quote(path), quote(&self.key)));
-            }
-            None => found.push(format!("its private key: {}", self.key.display())),
-        }
-        if let Some(path) = &staged.cert {
+        if let Some(path) = new_cert {
             found.insert(0, format!("new certificate: {}", path.display()));
             let from = quote(path);
+            commands.extend(move_key);
             commands.push(format!("cp {from} {} && rm {from}", quote(&self.cert)));
+        } else {
+            commands.push(self.issued.recovery.clone());
+            commands.extend(move_key);
         }
         let backup = key_backup::path_for(&self.key);
         let has_backup = key_backup::exists(&self.key);
@@ -283,21 +309,21 @@ impl Save {
             found.push(format!("old private key: {}", backup.display()));
         }
         let mut text = format!(
-            "the certificate was issued but could not be saved: {error:#}\n\
+            "the certificate was issued but could not be saved: {error:#}\n{old_files}{}\
              Nothing was deleted:\n  {}\n\
-             Fix the problem first.",
-            found.join("\n  ")
+             Fix the problem first. Then put the new files in place:\n  {}\n",
+            if old_files.is_empty() { "" } else { " " },
+            found.join("\n  "),
+            commands.join(" &&\n  "),
         );
-        if !commands.is_empty() {
-            text.push_str(" Then put the new files in place:\n  ");
-            text.push_str(&commands.join("\n  "));
-            text.push_str("\nYou can also download the certificate again.");
+        if new_cert.is_some() {
+            text.push_str("You can also download the certificate again:\n  ");
+            text.push_str(&self.issued.recovery);
+            text.push('\n');
         }
         text.push_str(
-            " This command does that; add any other global options you normally use:\n  ",
+            "Add any other global options that you normally use to the `download-cert` command.\n",
         );
-        text.push_str(&self.issued.recovery);
-        text.push('\n');
         if has_backup {
             text.push_str(
                 "The next run then deletes the old private key. To use the old key again \

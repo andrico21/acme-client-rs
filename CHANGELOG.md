@@ -98,17 +98,31 @@ are documented only in git history and GitHub releases.
   certificate. `run` now writes both new files in full before it replaces
   anything. Until the certificate is saved, it keeps the old key next to the new
   one as `.acme-old.` and 16 hex digits.
-  - If saving fails, the old certificate and key are restored. If that is not
-    possible either, nothing is deleted, and the error lists all files and the
-    commands that put the new ones in place.
+  - If saving fails, the old certificate and key stay in place or are restored.
+    If they cannot be restored, no file is deleted.
+  - If saving fails, the new key is kept too, also for a first issuance. The
+    error names it and the URL of the certificate, and shows the commands that
+    put the new files in place.
   - If `run` was killed, the next run repairs the files and renews without
-    `--force`.
-  - If a second run starts while the first one saves the same files, it stops
-    and changes nothing. Where file locks are not supported, such as on Windows
-    and some network filesystems, it continues without this protection.
-  - A first issuance has no old pair. If saving fails, the new key is kept and
-    the error shows how to get the certificate. If it was killed, the next run
-    can need `--force`.
+    `--force`. After a first issuance that was killed, it can need `--force`.
+- **A full disk cost a certificate and its key.** `run` now writes 64 KB next to
+  each output file before it orders a certificate, so a full disk or quota is
+  found while nothing is lost. It also writes the new key to disk before the CA
+  issues the certificate.
+- **Two runs for the same files at the same time could leave a certificate and a
+  key that do not belong together**, and both reported success. `run` now locks
+  the files from before it orders a certificate until both are saved, and
+  `finalize` locks its key file. A second one stops at once, before the CA issues
+  anything.
+  - A run that finds no renewal due does not need the lock.
+  - Runs that share a key file with `--reuse-key` do not stop each other, unless
+    they write the same certificate file.
+  - The lock is on an empty file next to the key, `.acme-lock.` and 16 hex
+    digits, which stays there. With `--reuse-key` there is one next to the
+    certificate too. It does not block later runs, also not after a run was
+    killed.
+  - Where file locks are not supported, such as on Windows and some network
+    filesystems, runs continue without this protection.
 - A `--key-output` file name longer than 228 bytes no longer makes `run` fail
   after the certificate was issued. Names of up to 255 bytes work.
 - IP addresses and names longer than 64 bytes are no longer put in the CSR
@@ -124,8 +138,8 @@ are documented only in git history and GitHub releases.
   stops before it contacts the CA, even if no renewal is due yet. It also stops
   if there is an `.acme-old.` file and it is not clear which key belongs to the
   certificate. `--force` then renames that file and keeps it.
-- `run` checks that both output files can be written before it orders a
-  certificate. A symlink as `--key-output` was refused before too, but only
+- `run` checks that both output files can be written, and that there are 64 KB of
+  free space for each, before it orders a certificate. A symlink as `--key-output` was refused before too, but only
   after the certificate was issued. A key file that is itself a bind mount is
   now refused as well, because it cannot be replaced: mount its directory.
 - On Linux, no command writes to system locations any more: kernel filesystems

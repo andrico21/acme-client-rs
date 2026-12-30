@@ -6,11 +6,12 @@
 //! and post-issuance hook invocation.
 //!
 //! `cmd_run` is a thin dispatcher: preflight → context build → renewal
-//! check → account → optional preauth → order → authorize → finalize.
+//! check and lock → account → optional preauth → order → authorize → finalize.
 //! Each phase lives in a sibling module and borrows the shared `RunContext`.
 
 mod account_step;
 mod authorize;
+mod claim;
 mod command;
 mod context;
 mod deadline;
@@ -24,6 +25,9 @@ mod key_file;
 #[cfg(test)]
 mod key_safety_tests;
 mod order_step;
+#[cfg(test)]
+#[cfg(unix)]
+mod parallel_run_tests;
 mod poll_delay;
 mod preauth;
 mod preflight;
@@ -34,3 +38,4 @@ mod save;
 pub(crate) use command::cmd_run;
 use context::RunContext;
 use poll_delay::next_poll_delay;
+pub(crate) use run_lock::acquire as lock_key_file;

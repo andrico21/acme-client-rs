@@ -12,8 +12,6 @@ use core::num::NonZeroUsize;
 use std::path::Path;
 use tokio::sync::OnceCell;
 
-use super::key_file::KeyFile;
-
 /// Shared state for every phase of the run subcommand.
 ///
 /// Built once in `cmd_run` from CLI args and normalized inputs; each phase
@@ -80,8 +78,6 @@ pub(super) struct RunContext<'ctx> {
     pub cert_key_alg: CertKeyAlgorithm,
     /// CA certificate profile name sent with the order; `None` uses the CA default.
     pub profile: Option<&'ctx str>,
-    /// What to do with the file at `key_output`, as decided by the preflight.
-    pub key_file: KeyFile,
     /// Contact email address sent in the `newAccount` request as `mailto:`;
     /// `None` omits the contact field.
     pub contact: Option<&'ctx str>,
@@ -123,7 +119,6 @@ impl<'ctx> RunContext<'ctx> {
         cli: &'ctx Cli,
         args: &'ctx RunArgs,
         challenge_type: ChallengeType,
-        key_file: KeyFile,
         cleanup_registry: &'ctx CleanupRegistry,
     ) -> Result<Self> {
         let domains: Vec<String> = args
@@ -162,7 +157,6 @@ impl<'ctx> RunContext<'ctx> {
             persist_until: args.persist_until,
             cert_key_alg: args.cert_key_algorithm,
             profile: args.profile.as_deref(),
-            key_file,
             contact: args.contact.as_deref(),
             cleanup_registry,
             domains,

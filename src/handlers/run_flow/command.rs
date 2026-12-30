@@ -6,15 +6,15 @@ use crate::types::ChallengeType;
 use anyhow::Result;
 
 use super::super::check_wildcard_compatible;
-use super::{
-    RunContext, account_step, authorize, finalize, order_step, preauth, preflight, renewal,
-};
+use super::{RunContext, account_step, authorize, claim, finalize, order_step, preauth, preflight};
 
-/// Runs the `run` flow: challenge-type parsing and wildcard check, preflight,
-/// renewal decision, output-path check, account, optional pre-authorization,
-/// order placement, authorization, and finalize.
+/// Runs the `run` flow.
 ///
-/// Returns `Ok(())` without issuing when the renewal check decides `Skip`.
+/// The phases are: challenge-type parsing and wildcard check, preflight,
+/// renewal decision and lock, output-path check, account, optional
+/// pre-authorization, order placement, authorization, and finalize.
+///
+/// Returns `Ok(())` without issuing when no renewal is due.
 ///
 /// # Errors
 ///
@@ -23,7 +23,8 @@ use super::{
 /// rejected hook, outputs that are the same file, an existing `--key-output`
 /// that this run may not replace, or failed account-key auto-generation), an
 /// input domain is not a valid identifier, the ARI client build in
-/// `renewal::check` fails, the output-path check fails, or the account,
+/// `renewal::check` fails, a certificate must be issued but another run holds
+/// the lock, the output-path check fails, or the account,
 /// pre-authorization, order, authorization, or finalize step fails.
 ///
 /// # Panics
@@ -47,16 +48,15 @@ pub(crate) async fn cmd_run(
     // wildcard rejection happens before any side effect (account-key gen).
     check_wildcard_compatible(&args.domains, &challenge_type)?;
 
-    let key_file = preflight::run(cli, args).await?;
+    let look = preflight::run(cli, args).await?;
 
-    let mut ctx = RunContext::build(cli, args, challenge_type, key_file, cleanup_registry)?;
+    let mut ctx = RunContext::build(cli, args, challenge_type, cleanup_registry)?;
 
-    match renewal::check(&mut ctx).await? {
-        renewal::RenewalDecision::Skip => return Ok(()),
-        renewal::RenewalDecision::Reissue | renewal::RenewalDecision::Renew => {}
-    }
+    let Some(claim) = claim::decide(&mut ctx, args, look).await? else {
+        return Ok(());
+    };
 
-    finalize::check_outputs(&ctx).await?;
+    finalize::check_outputs(&ctx, claim.key_file).await?;
 
     let mut client = account_step::create_or_lookup(&mut ctx).await?;
 
@@ -68,7 +68,7 @@ pub(crate) async fn cmd_run(
 
     authorize::authorize(&ctx, &mut client, &order).await?;
 
-    finalize::finalize(&ctx, &mut client, order, &order_url).await?;
+    finalize::finalize(&ctx, &mut client, order, &order_url, claim).await?;
 
     Ok(())
 }

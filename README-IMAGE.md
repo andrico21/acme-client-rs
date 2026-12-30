@@ -1114,7 +1114,11 @@ This catches mistakes; it is not a sandbox. To print the certificate, use `--pri
 
 The account key, `--cert-output` and `--key-output` must be three different files, also through symlinks and hard links (hard links are not detected on Windows). `run`, `finalize` and `download-cert` check this, and `--force` does not change it.
 
-While `run` replaces a certificate and its key, it keeps the old key next to the new one as `.acme-old.` and 16 hex digits, a hash of the key's file name. If the run is interrupted, do not delete this file: the next run uses it to repair the certificate and the key, and then deletes it. If it is not clear which key belongs to the certificate, the next run stops before it contacts the CA and names the file. `.acme-tmp.` files are what a killed run was writing. They can contain a private key; delete them when no run is active. An empty `.acme-lock.` file can also remain. It does not block the next run, which deletes it when it repairs or saves files.
+While `run` replaces a certificate and its key, it keeps the old key next to the new one as `.acme-old.` and 16 hex digits, a hash of the key's file name. If the run is interrupted, do not delete this file: the next run uses it to repair the certificate and the key, and then deletes it. If it is not clear which key belongs to the certificate, the next run stops before it contacts the CA and names the file.
+
+`.acme-tmp.` files are left by a run that was killed or could not save its files. They can contain a private key. If an error message named the file, it belongs to a certificate that was issued: follow the message first. Otherwise delete it when no run is active.
+
+From before it orders a certificate until both files are saved, `run` holds a lock on `.acme-lock.` and the same 16 hex digits. `finalize` does the same for its `--key-output`. A second run for the same key file stops at once, before the CA issues anything. A run that finds no renewal due does not need the lock. Runs that share a key file with `--reuse-key` do not stop each other: each one locks its own certificate file. The empty lock file always stays and does not block later runs; do not delete it while a run is active. Where file locks are not supported, for example on Windows and some network filesystems, runs continue without this protection.
 
 ### Key Rollover (RFC 8555 §7.3.5)
 

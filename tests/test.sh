@@ -2463,7 +2463,7 @@ else
   fail "104" "A blank password was accepted"
 fi
 
-# ── TC-105/106: a mounted certificate file, and a full disk ─────────────────
+# ── TC-105/106/107: a mounted certificate file, and a full disk ─────────────
 
 # Runs a bash script as root of its own user and mount namespace. The network
 # stays the same, so the CA can still reach the challenge server.
@@ -2523,7 +2523,7 @@ else
   fi
 fi
 
-log_test "106" "A full disk leaves the old certificate and key alone"
+log_test "106" "A full disk is found before anything is ordered"
 FULL_CERT="${WORK_DIR}/tc106-cert.pem"
 FULL_KEY="${WORK_DIR}/tc106-key.pem"
 FULL_DIR="${WORK_DIR}/tc106-disk"
@@ -2536,7 +2536,7 @@ cat /dev/zero > "$dir/filler" 2>/dev/null
 acme "$@" && exit 92
 cmp "$cert" "$dir/cert.pem" && cmp "$key" "$dir/key.pem" || exit 93
 rm "$dir/filler"
-ls -A "$dir"'
+ls -A "$dir" | grep -v "^\.acme-lock\."'
 if [[ ${#NAMESPACE[@]} -eq 0 ]]; then
   skip "No permission to mount a filesystem"
 elif ! acme --account-key "${ACCT_KEY}" run --challenge-type http-01 --http-port 5002 \
@@ -2545,11 +2545,44 @@ elif ! acme --account-key "${ACCT_KEY}" run --challenge-type http-01 --http-port
 elif OUTPUT=$("${NAMESPACE[@]}" bash -c "${FULL_SCRIPT}" _ "${FULL_CERT}" "${FULL_KEY}" "${FULL_DIR}" \
   --account-key "${ACCT_KEY}" run --challenge-type http-01 --http-port 5002 --days 9999 \
   --cert-output "${FULL_DIR}/cert.pem" --key-output "${FULL_DIR}/key.pem" "${SINGLE_DOMAIN}" 2>&1) \
-  && [[ "${OUTPUT}" == *"no file was changed"* ]] \
+  && [[ "${OUTPUT}" == *"No space left on device"* ]] \
+  && [[ "${OUTPUT}" != *"Order URL"* ]] \
   && [[ "$(tail -n 2 <<< "${OUTPUT}")" == $'cert.pem\nkey.pem' ]]; then
-  pass "Old pair unchanged, and no temporary file is left"
+  pass "Nothing ordered, old pair unchanged, and no temporary file is left"
 else
   fail "106" "Old pair changed, or the run did not fail as expected"
+  echo "  Output: ${OUTPUT}"
+fi
+
+log_test "107" "A disk that fills up after the order costs neither the old pair nor the new key"
+LATE_DIR="${WORK_DIR}/tc107-disk"
+mkdir -p "${LATE_DIR}"
+export -f pair_matches
+# The filesystem has room for five files: its root, the old pair, the lock file
+# and the new key, but not for the new certificate.
+# shellcheck disable=SC2016 # expanded by the inner shell
+LATE_SCRIPT='cert=$1 key=$2 dir=$3; shift 3
+mount -t tmpfs -o size=1m,nr_inodes=5 none "$dir" || exit 90
+cp "$cert" "$dir/cert.pem" && cp "$key" "$dir/key.pem" || exit 91
+error=$(acme "$@" 2>&1) && exit 92
+echo "$error"
+cmp "$cert" "$dir/cert.pem" && cmp "$key" "$dir/key.pem" || exit 93
+# These overwrite one file and rename another, which works without more room.
+# The printed commands do not have the other global options that a user needs.
+acme-client-rs() { "$ACME_BIN" $INSECURE_FLAG "$@"; }
+commands=$(sed -n "/put the new files in place:\$/,/^[^ ]/{/^  /p}" <<< "$error")
+[[ "$commands" == *download-cert* && "$commands" == *"  mv "* ]] || exit 94
+eval "$commands" || exit 95
+pair_matches "$dir/cert.pem" "$dir/key.pem" || exit 96
+! cmp -s "$cert" "$dir/cert.pem"'
+if [[ ${#NAMESPACE[@]} -eq 0 ]]; then
+  skip "No permission to mount a filesystem"
+elif OUTPUT=$("${NAMESPACE[@]}" bash -c "${LATE_SCRIPT}" _ "${FULL_CERT}" "${FULL_KEY}" "${LATE_DIR}" \
+  --account-key "${ACCT_KEY}" run --challenge-type http-01 --http-port 5002 --days 9999 \
+  --cert-output "${LATE_DIR}/cert.pem" --key-output "${LATE_DIR}/key.pem" "${SINGLE_DOMAIN}" 2>&1); then
+  pass "Old pair unchanged, and the printed commands put the new one in place"
+else
+  fail "107" "Old pair changed, or the new key is lost (exit $?)"
   echo "  Output: ${OUTPUT}"
 fi
 
@@ -2578,6 +2611,56 @@ else
     fail "108" "Certificate after a private key not revoked"
     echo "  Output: ${OUTPUT}"
   fi
+fi
+
+# ── TC-109: two runs for the same files at the same time ────────────────────
+
+log_test "109" "Only one of two runs at the same time orders a certificate"
+TWIN_CERT="${WORK_DIR}/tc109-cert.pem"
+TWIN_KEY="${WORK_DIR}/tc109-key.pem"
+TWIN_HOOK="${WORK_DIR}/tc109-hook.sh"
+TWIN_REACHED="${WORK_DIR}/tc109-reached"
+TWIN_GO="${WORK_DIR}/tc109-go"
+# Stops the first run after it placed its order.
+cat > "${TWIN_HOOK}" << HOOKEOF
+#!/usr/bin/env bash
+[[ "\${ACME_ACTION}" == create ]] || exit 0
+touch "${TWIN_REACHED}"
+for _ in {1..300}; do [[ -e "${TWIN_GO}" ]] && exit 0; sleep 0.1; done
+exit 1
+HOOKEOF
+chmod +x "${TWIN_HOOK}"
+TWIN_ACCOUNT="${WORK_DIR}/tc109-account.key"
+TWIN_ARGS=(--account-key "${TWIN_ACCOUNT}" run --cert-output "${TWIN_CERT}" --key-output "${TWIN_KEY}")
+TWIN_OK=true
+for STATE in "first issuance" "renewal"; do
+  rm -f "${TWIN_REACHED}" "${TWIN_GO}" "${TWIN_ACCOUNT}"
+  # With a new account, the server cannot reuse an authorization, which would
+  # skip the hook.
+  acme generate-key --account-key "${TWIN_ACCOUNT}" >/dev/null 2>&1
+  acme "${TWIN_ARGS[@]}" --challenge-type dns-01 --dns-hook "${TWIN_HOOK}" "${SINGLE_DOMAIN}" \
+    > "${WORK_DIR}/tc109.log" 2>&1 &
+  TWIN_PID=$!
+  for _ in {1..300}; do [[ -e "${TWIN_REACHED}" ]] && break; sleep 0.1; done
+  if [[ ! -e "${TWIN_REACHED}" ]]; then
+    TWIN_OK=false
+    echo "  First run (${STATE}) did not wait"
+  fi
+  if OUTPUT=$(acme "${TWIN_ARGS[@]}" --challenge-type http-01 --http-port 5002 --force "${SINGLE_DOMAIN}" 2>&1) \
+    || [[ "${OUTPUT}" != *"another run is already replacing"* ]] || [[ "${OUTPUT}" == *"Order URL"* ]]; then
+    TWIN_OK=false
+    echo "  Second run (${STATE}): ${OUTPUT}"
+  fi
+  touch "${TWIN_GO}"
+  if ! wait "${TWIN_PID}" || ! pair_matches "${TWIN_CERT}" "${TWIN_KEY}"; then
+    TWIN_OK=false
+    echo "  First run (${STATE}): $(cat "${WORK_DIR}/tc109.log")"
+  fi
+done
+if ${TWIN_OK}; then
+  pass "Second run stopped before it ordered anything, and the pair matches"
+else
+  fail "109" "Two runs at the same time were not kept apart"
 fi
 
 # ═════════════════════════════════════════════════════════════════════════════

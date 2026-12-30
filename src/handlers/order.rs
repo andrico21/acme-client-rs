@@ -17,6 +17,7 @@ use anyhow::{Context as _, Result};
 
 use crate::cli::{CertKeyAlgorithm, Cli};
 use crate::csr::{encrypt_private_key, generate_csr};
+use crate::handlers::run_flow::lock_key_file;
 use crate::sanitize::{untrusted_block, untrusted_inline};
 use crate::types::Identifier;
 use crate::{build_client, outln};
@@ -217,7 +218,7 @@ pub(crate) async fn cmd_respond_challenge(cli: &Cli, url: &str) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails if URL validation or parsing fails, any domain is invalid, `key_output` is the account key, the password is blank or its file cannot be read, `build_client` fails, CSR generation or encryption fails or panics in a blocking task, the key write fails (including a path refused by the guard, an existing file without `force`, or a symlink even with `force`) or its blocking task panics, or the finalize request fails (transport or CA rejection) or its response is invalid JSON.
+/// Fails if URL validation or parsing fails, any domain is invalid, `key_output` is the account key or refused by the path guard, the password is blank or its file cannot be read, another run holds the lock for `key_output`, `build_client` fails, CSR generation or encryption fails or panics in a blocking task, the key write fails (including an existing file without `force`, or a symlink even with `force`) or its blocking task panics, or the finalize request fails (transport or CA rejection) or its response is invalid JSON.
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per command-line option"
@@ -256,6 +257,8 @@ pub(crate) async fn cmd_finalize(
     if let Some(given) = &password {
         given.refuse_blank()?;
     }
+    path_guard::check(key_output).await?;
+    let lock = lock_key_file(key_output).await?;
     let mut client = build_client(cli).await?;
     let domains_for_csr = normalized.clone();
     let (csr_der, key_pem) =
@@ -292,6 +295,7 @@ pub(crate) async fn cmd_finalize(
     .with_context(|| format!("failed to write private key to {key_display}"))?;
 
     let order = client.finalize_order(&target, &csr_der).await?;
+    drop(lock);
     super::emit_result(
         cli,
         || {

@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail, ensure};
 use sha2::{Digest as _, Sha256};
 
-use super::run_lock::{self, RunLock};
 use crate::fs_secure;
 use crate::public_key::{self, PublicKey};
 
@@ -59,38 +58,19 @@ pub(super) fn exists(key: &Path) -> bool {
     fs::symlink_metadata(path_for(key)).is_ok()
 }
 
-/// The old key while a run saves the new files.
-#[derive(Debug)]
-pub(super) struct OldKey {
-    /// Whether this run made the backup.
-    is_backed_up: bool,
-    /// Keeps other runs away from the backup.
-    _lock: Option<RunLock>,
-}
-
-impl OldKey {
-    /// Whether this run made the backup.
-    pub(super) const fn is_backed_up(&self) -> bool {
-        self.is_backed_up
-    }
-}
-
-/// Keep the private key at `key` under its backup name. Makes no backup if
-/// there is no key, or if there is a backup already: that one is from a run
-/// that was cut off, see [`LastRun::CutOff`].
+/// Keep the private key at `key` under its backup name.
+///
+/// Returns `false` if it makes no backup, because there is no key, or because
+/// there is a backup already: that one is from a run that was cut off, see
+/// [`LastRun::CutOff`].
 ///
 /// # Errors
 ///
-/// Fails if the key can neither be linked nor renamed, or if another run is
-/// saving its files.
-pub(super) fn create(key: &Path) -> Result<OldKey> {
+/// Fails if the key can neither be linked nor renamed.
+pub(super) fn create(key: &Path) -> Result<bool> {
     let backup = path_for(key);
-    let lock = run_lock::acquire(key)?;
     if exists(key) || fs::symlink_metadata(key).is_err() {
-        return Ok(OldKey {
-            is_backed_up: false,
-            _lock: lock,
-        });
+        return Ok(false);
     }
     // A second name for the same file has the same owner and mode, and there
     // is a key at every moment. Not every filesystem allows it.
@@ -103,10 +83,7 @@ pub(super) fn create(key: &Path) -> Result<OldKey> {
             )
         })?;
     }
-    Ok(OldKey {
-        is_backed_up: true,
-        _lock: lock,
-    })
+    Ok(true)
 }
 
 /// Put the backup back at `key`.
@@ -141,17 +118,17 @@ pub(super) fn delete(key: &Path) -> Result<()> {
     }
 }
 
-/// Finish or undo what an interrupted run left. Call this only if there is a
-/// backup, and before anything else looks at the key.
+/// Finish or undo what an interrupted run left. Call this only with the lock
+/// of [`super::run_lock`] and if there is a backup, and before anything else
+/// looks at the key.
 ///
 /// With `force`, a backup that cannot be explained gets another name instead
 /// of stopping the run. It may be the only copy of a key, so it is not deleted.
 ///
 /// # Errors
 ///
-/// Fails if another run is saving its files right now, if `force` is not set
-/// and it is not clear what the backup is for, or if the backup cannot be
-/// deleted or renamed.
+/// Fails if `force` is not set and it is not clear what the backup is for, or
+/// if the backup cannot be deleted or renamed.
 ///
 /// # Panics
 ///
@@ -163,7 +140,6 @@ pub(super) fn settle(
     force: bool,
 ) -> Result<LastRun> {
     let backup = path_for(key);
-    let _lock = run_lock::acquire(key)?;
     match explain(&backup, key, cert, password) {
         Ok(Backup::CutOff) => {
             tracing::warn!(

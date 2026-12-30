@@ -1,9 +1,9 @@
 //! Certificate finalize / poll / download phase.
 //!
-//! Builds the CSR, posts it to `order.finalize`, polls until the order is
-//! `valid`, downloads the certificate chain, and writes the certificate +
-//! (optionally encrypted) private key to disk. Fires the `--on-cert-issued`
-//! hook last.
+//! Builds the CSR, writes the (optionally encrypted) private key to a temporary
+//! file, posts the CSR to `order.finalize`, polls until the order is `valid`,
+//! downloads the certificate chain, and puts both files in place. Fires the
+//! `--on-cert-issued` hook last.
 
 use std::path::Path;
 
@@ -23,26 +23,31 @@ use crate::csr::{
 use crate::outln;
 use crate::password::Password;
 use crate::path_guard;
-use crate::public_key::{self, PublicKey};
+use crate::public_key;
 use crate::types::{Order, OrderStatus};
 
 use super::super::run_hook;
 use super::RunContext;
+use super::claim::Claim;
 use super::key_file::KeyFile;
 use super::save;
 
-/// Runs the finalize phase: builds and submits the CSR, polls until the order
-/// is `valid`, downloads the certificate, saves the key and certificate, then
-/// runs the `--on-cert-issued` hook.
+/// Runs the finalize phase.
+///
+/// Builds the CSR, writes the new key to a temporary file, submits the CSR,
+/// polls until the order is `valid`, downloads the certificate, puts both files
+/// in place, releases the lock of `claim`, and runs the `--on-cert-issued`
+/// hook.
+///
+/// The key is written before the CA issues the certificate, because a
+/// certificate without its key is worthless.
 ///
 /// # Errors
 ///
-/// Fails if CSR generation or loading `--reuse-key` fails, the `finalize`
-/// request or polling fails (including an `invalid` order or the 10-minute
-/// timeout), the order has no certificate URL or downloading fails, the
-/// download is not a certificate for the CSR's key, the password file cannot be read, key encryption fails, writing the key or
-/// certificate fails (after attempting to restore the old pair), or the hook
-/// fails.
+/// Fails if CSR generation or loading `--reuse-key` fails, the password file
+/// cannot be read, key encryption fails, the key cannot be written,
+/// [`obtain_certificate`] fails, putting the files in place fails (after
+/// attempting to restore the old pair), or the hook fails.
 // NOT cancel-safe: generates CSR (off-runtime), submits to CA, polls until
 // ready, downloads cert, writes cert + private key to disk, and invokes
 // on_cert_issued hook. Drop between finalize POST and disk write would
@@ -55,47 +60,77 @@ pub(super) async fn finalize(
     client: &mut AcmeClient,
     order: Order,
     order_url: &url::Url,
+    claim: Claim,
 ) -> Result<()> {
-    let (submitted, key_pem, csr_key) = submit_csr(ctx, client, order).await?;
-    let issued = poll_until_issued(ctx, client, submitted, order_url).await?;
-    let cert = download_certificate(ctx, client, issued).await?;
-    public_key::check_download(&cert.pem, Some(&csr_key))?;
-    let password = key_password(ctx).await?;
+    let Claim { key_file, lock } = claim;
+    info!(
+        "Step {}: Finalizing order",
+        if ctx.pre_authorize { 5_i32 } else { 4_i32 }
+    );
+    let (csr_der, key_pem) = create_csr(ctx).await?;
+    let password = key_password(ctx, key_file).await?;
     let (key_bytes, key_encrypted) = encode_key_bytes(key_pem, password).await?;
-    let skip_key_write = save::persist_pair(ctx, key_bytes, &cert, save::overwrite).await?;
-    report_key_saved(ctx, skip_key_write, key_encrypted);
+    let new_key = save::stage_key(ctx, key_file, key_bytes).await?;
+    let cert = match obtain_certificate(ctx, client, order, order_url, &csr_der).await {
+        Ok(cert) => cert,
+        Err(error) => {
+            new_key.delete();
+            return Err(error);
+        }
+    };
+    save::persist_pair(ctx, key_file, new_key, &cert, save::overwrite).await?;
+    drop(lock);
+    report_key_saved(ctx, key_file == KeyFile::Keep, key_encrypted);
     report_certificate(ctx, &cert.pem, key_encrypted);
     run_cert_issued_hook(ctx, key_encrypted).await?;
 
     Ok(())
 }
 
-/// Generates a fresh CSR key pair (or loads `--reuse-key`) and submits the CSR
-/// to the order's `finalize` URL. Returns the new order state, the private key
-/// and its public key.
+/// Submits the CSR to the order's `finalize` URL, polls until the order is
+/// `valid`, downloads the certificate and checks it.
+///
+/// # Errors
+///
+/// Fails if the `finalize` request fails (transport error, non-success status,
+/// or invalid response JSON), if polling fails (including an `invalid` order or
+/// the 10-minute timeout), if the order has no certificate URL or downloading
+/// fails, or if the download is not a certificate for the CSR's key.
+// NOT cancel-safe: submits the CSR to the CA; dropping after the finalize POST
+// can leave an issued order/certificate that this run will not poll/download/write.
+async fn obtain_certificate(
+    ctx: &RunContext<'_>,
+    client: &mut AcmeClient,
+    order: Order,
+    order_url: &url::Url,
+    csr_der: &[u8],
+) -> Result<Issued> {
+    let csr_key = public_key::of_csr(csr_der)?;
+    let submitted = client.finalize_order(&order.finalize, csr_der).await?;
+    if !ctx.json && !ctx.silent {
+        outln!("Order status: {}", submitted.status);
+    }
+    let issued = poll_until_issued(ctx, client, submitted, order_url).await?;
+    let cert = download_certificate(ctx, client, issued).await?;
+    public_key::check_download(&cert.pem, Some(&csr_key))?;
+    Ok(cert)
+}
+
+/// Generates a fresh key pair (or loads `--reuse-key`) and a CSR for it.
+/// Returns the CSR and the private key.
 ///
 /// # Errors
 ///
 /// Fails if the `--reuse-key` file cannot be read or parsed, CSR generation
-/// fails, the blocking CSR task panics, or the `finalize` request fails
-/// (transport error, non-success status, or invalid response JSON).
-// NOT cancel-safe: submits the CSR to the CA; dropping after the finalize POST
-// can leave an issued order/certificate that this run will not poll/download/write.
-async fn submit_csr(
-    ctx: &RunContext<'_>,
-    client: &mut AcmeClient,
-    order: Order,
-) -> Result<(Order, zeroize::Zeroizing<String>, PublicKey)> {
-    info!(
-        "Step {}: Finalizing order",
-        if ctx.pre_authorize { 5_i32 } else { 4_i32 }
-    );
+/// fails, or the blocking CSR task panics.
+// cancel-safe: at worst a new key that nobody has used is lost.
+async fn create_csr(ctx: &RunContext<'_>) -> Result<(Vec<u8>, zeroize::Zeroizing<String>)> {
     // CSR generation involves RSA/ECDSA keygen (hundreds of ms for RSA-4096),
     // so it MUST run on the blocking pool, not the async runtime.
     let domains_for_csr = ctx.domains.clone();
     let cert_key_alg = ctx.cert_key_alg;
     let reuse_key_path = ctx.reuse_key.map(Path::to_path_buf);
-    let (csr_der, key_pem) = task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
         if let Some(path) = reuse_key_path {
             let kp = load_keypair_from_pem_file(&path)?;
             build_csr_with_keypair(&domains_for_csr, &kp)
@@ -104,13 +139,7 @@ async fn submit_csr(
         }
     })
     .await
-    .context("CSR generation task panicked")??;
-    let csr_key = public_key::of_csr(&csr_der)?;
-    let submitted = client.finalize_order(&order.finalize, &csr_der).await?;
-    if !ctx.json && !ctx.silent {
-        outln!("Order status: {}", submitted.status);
-    }
-    Ok((submitted, key_pem, csr_key))
+    .context("CSR generation task panicked")?
 }
 
 /// Polls the order URL until its status is `valid`, honoring the server's
@@ -171,6 +200,8 @@ pub(super) struct Issued {
     pub pem: String,
     /// The shell command that downloads the certificate again with `download-cert`.
     pub recovery: String,
+    /// Where the CA serves the certificate.
+    pub url: url::Url,
 }
 
 /// Quote `value` for a POSIX shell. The certificate URL comes from the server.
@@ -224,6 +255,7 @@ async fn download_certificate(
     Ok(Issued {
         pem: client.download_certificate(&cert_url).await?,
         recovery: recovery_command(ctx, client.account_url(), cert_url.as_str()),
+        url: cert_url,
     })
 }
 
@@ -234,8 +266,8 @@ async fn download_certificate(
 ///
 /// Fails if the `--key-password-file` cannot be read.
 // NOT cancel-safe: see `PasswordFiles::resolve`.
-async fn key_password(ctx: &RunContext<'_>) -> Result<Option<Password>> {
-    if ctx.key_file == KeyFile::Keep {
+async fn key_password(ctx: &RunContext<'_>, key_file: KeyFile) -> Result<Option<Password>> {
+    if key_file == KeyFile::Keep {
         return Ok(None);
     }
     ctx.cli
@@ -250,8 +282,7 @@ async fn key_password(ctx: &RunContext<'_>) -> Result<Option<Password>> {
 /// # Errors
 ///
 /// Fails if encrypting the key fails or the blocking encryption task panics.
-// NOT cancel-safe: runs inside the finalized issuance tail before private-key
-// persistence; cancellation can leave the issued cert/key pair incomplete.
+// cancel-safe: only computes.
 async fn encode_key_bytes(
     key_pem: zeroize::Zeroizing<String>,
     password: Option<Password>,
@@ -349,19 +380,18 @@ async fn run_cert_issued_hook(ctx: &RunContext<'_>, key_encrypted: bool) -> Resu
     Ok(())
 }
 
-/// Check the key password and both output paths before anything is ordered. A
-/// certificate that cannot be saved is wasted and still counts against the
-/// CA's rate limits.
+/// Check the key password, both output paths and the free space for them before
+/// anything is ordered. A certificate that cannot be saved is wasted and still
+/// counts against the CA's rate limits.
 ///
 /// # Errors
 ///
 /// Fails if `--reuse-key` is the account key, if a new key file is to be
 /// written and its password is blank or cannot be read, if a target that will be written fails the `fs_secure` checks (system path,
 /// symlinked key, key that is a mount point, directory, unwritable file, or
-/// uncreatable parent), or if
-/// the blocking task panics.
-// cancel-safe: at worst leaves an empty temporary file or a new directory.
-pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
+/// uncreatable parent, or no free space), or if the blocking task panics.
+// cancel-safe: at worst leaves a temporary file or a new directory.
+pub(super) async fn check_outputs(ctx: &RunContext<'_>, key_file: KeyFile) -> Result<()> {
     if let Some(src) = ctx.reuse_key
         && path_guard::is_same_file(src, &ctx.cli.account_key).await?
     {
@@ -370,7 +400,7 @@ pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
             src.display()
         );
     }
-    let keeps_key_file = ctx.key_file == KeyFile::Keep;
+    let keeps_key_file = key_file == KeyFile::Keep;
     if keeps_key_file && (ctx.key_password.is_some() || ctx.key_password_file.is_some()) {
         tracing::warn!(
             "private key {} is not protected by a password: the file of a reused key is kept \
@@ -378,7 +408,7 @@ pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
             ctx.key_output.display()
         );
     }
-    if let Some(password) = key_password(ctx).await? {
+    if let Some(password) = key_password(ctx, key_file).await? {
         password.refuse_blank()?;
     }
     let key = (!keeps_key_file).then(|| ctx.key_output.to_path_buf());

@@ -19,9 +19,13 @@ use std::thread;
 use anyhow::{Context as _, Result};
 use tokio::time::sleep;
 
+#[cfg(target_os = "linux")]
+use super::flow_tests::save_to;
 use super::flow_tests::{Flow, error_of, is_pair, new_pair, save_in};
 use super::key_backup;
 use super::key_safety_tests::assert_ca_not_contacted;
+#[cfg(target_os = "linux")]
+use super::save::overwrite;
 use crate::csr::encrypt_private_key;
 
 /// The backup of `key.pem`.
@@ -447,45 +451,13 @@ async fn error_after_the_key_was_replaced_restores_the_old_pair() -> Result<()> 
     assert!(err.contains("were restored"), "{err}");
     assert_eq!(fs::read_to_string(&key)?, old_key);
     assert_eq!(flow.read("cert.pem")?, old_cert);
-    assert_eq!(fs::read_dir(&folder)?.count(), 1, "nothing else is left");
-    Ok(())
-}
-
-/// A second run starts while the first one is between the two files.
-#[cfg(unix)]
-fn write_during_second_run(path: &Path, pem: &[u8]) -> io::Result<()> {
-    let key = path.with_file_name("key.pem");
-    for force in [false, true] {
-        let result = key_backup::settle(&key, path, None, force);
-        fs::write(
-            path.with_file_name(format!("second-{force}")),
-            format!("{result:?}"),
-        )?;
-    }
-    fs::write(path, pem)
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn second_run_does_not_touch_the_backup_of_a_running_one() -> Result<()> {
-    // The backup is new, or from a run that was cut off.
-    for is_cut_off in [false, true] {
-        let flow = Flow::new().await?;
-        drop(flow.write_old_pair()?);
-        if is_cut_off {
-            fs::rename(flow.path("key.pem"), backup_of(&flow))?;
-            fs::write(flow.path("cert.pem"), "")?;
-        }
-        let (cert, key) = new_pair()?;
-        save_in(flow.folder(), &cert, &key, write_during_second_run).await?;
-        assert_eq!(flow.read("key.pem")?, key, "the key of the new certificate");
-        assert_eq!(flow.read("cert.pem")?, cert);
-        assert!(!backup_of(&flow).exists(), "the first run deleted it");
-        for force in [false, true] {
-            let result = flow.read(&format!("second-{force}"))?;
-            assert!(result.contains("another run"), "{result}");
-        }
-    }
+    assert!(!key_backup::exists(&key), "no backup is left");
+    let new_key = err
+        .lines()
+        .find_map(|line| line.strip_prefix("  its private key: "))
+        .context("the error names the new key")?;
+    assert_ne!(Path::new(new_key), key);
+    assert!(fs::read_to_string(new_key)?.contains("PRIVATE KEY"));
     Ok(())
 }
 
@@ -494,24 +466,33 @@ async fn second_run_does_not_touch_the_backup_of_a_running_one() -> Result<()> {
 /// The lock file for `key.pem`.
 #[cfg(unix)]
 fn lock_file_of(flow: &Flow) -> PathBuf {
-    let backup = backup_of(flow).display().to_string();
-    PathBuf::from(backup.replace(".acme-old.", ".acme-lock."))
+    key_backup::hidden_path(&flow.path("key.pem"), "lock")
 }
 
+/// The other process is between the two files.
 #[cfg(unix)]
 #[tokio::test]
 async fn run_stops_while_another_process_holds_the_lock() -> Result<()> {
-    let flow = Flow::new().await?;
-    drop(flow.write_old_pair()?);
-    let other = start_saving(&flow, None).await?;
-    let before = read_files(&flow);
-    for option in ["--ari", "--force"] {
-        let err = error_of(flow.run(&[option]).await);
-        assert!(err.contains("another run is saving"), "{err}");
-        assert_eq!(read_files(&flow), before);
-        assert_ca_not_contacted(&flow)?;
+    // The backup is new, or from a run that was cut off.
+    for is_cut_off in [false, true] {
+        let flow = Flow::new().await?;
+        drop(flow.write_old_pair()?);
+        if is_cut_off {
+            fs::rename(flow.path("key.pem"), backup_of(&flow))?;
+            fs::write(flow.path("cert.pem"), "")?;
+        }
+        let other = start_saving(&flow, None).await?;
+        let before = read_files(&flow);
+        assert!(before.iter().all(Option::is_some), "{before:?}");
+        for option in ["--ari", "--force"] {
+            let err = error_of(flow.run(&[option]).await);
+            assert!(err.contains("another run is already"), "{err}");
+            assert_eq!(read_files(&flow), before);
+        }
+        assert!(flow.orders()?.is_empty(), "no order may be placed");
+        kill(other)?;
     }
-    kill(other)
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -521,12 +502,16 @@ async fn lock_of_a_killed_run_does_not_block_the_next_run() -> Result<()> {
     let (old_cert, _) = flow.write_old_pair()?;
     let other = start_saving(&flow, None).await?;
     let err = error_of(flow.run(&[]).await);
-    assert!(err.contains("another run is saving"), "{err}");
+    assert!(err.contains("another run is already"), "{err}");
     kill(other)?;
     assert!(lock_file_of(&flow).exists(), "nobody deleted the file");
     flow.run(&[]).await?;
     assert_renewed(&flow, &old_cert)?;
-    assert!(!lock_file_of(&flow).exists(), "the next run deleted it");
+    assert_eq!(
+        fs::read(lock_file_of(&flow))?,
+        b"",
+        "empty, and never deleted"
+    );
     Ok(())
 }
 
@@ -558,6 +543,60 @@ async fn locks_of_other_programs_do_not_stop_a_run() -> Result<()> {
     Ok(())
 }
 
+/// The only file with a temporary name, which must hold `content` and be
+/// named in the error `err`.
+fn assert_kept(flow: &Flow, content: &str, err: &str) -> Result<()> {
+    let mut found = Vec::new();
+    for name in flow.file_names()? {
+        if name.starts_with(".acme-tmp.") && flow.read(&name)? == content {
+            found.push(flow.path(&name).display().to_string());
+        }
+    }
+    let [path] = found.as_slice() else {
+        anyhow::bail!("one file expected: {found:?}");
+    };
+    assert!(err.contains(path), "{err}");
+    Ok(())
+}
+
+/// There is no room for the new certificate next to the old one. Here because
+/// the path of the temporary file would be too long, which is not reported as
+/// a missing permission either.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn certificate_without_room_changes_nothing_and_keeps_the_new_key() -> Result<()> {
+    for has_old_pair in [true, false] {
+        let flow = Flow::new().await?;
+        let (old_cert, old_key) = new_pair()?;
+        let mut folder = flow.path("deep");
+        while folder.as_os_str().len() < 3800 {
+            folder.push("d".repeat(200));
+        }
+        let left = 4080_usize.saturating_sub(folder.as_os_str().len());
+        folder.push("d".repeat(left.min(250)));
+        fs::create_dir_all(&folder)?;
+        let cert = folder.join("c");
+        if has_old_pair {
+            fs::write(&cert, &old_cert)?;
+            fs::write(flow.path("key.pem"), &old_key)?;
+        }
+        let (new_cert, new_key) = new_pair()?;
+        let paths = [cert.as_path(), &flow.path("key.pem")];
+        let err = error_of(save_to(paths, &new_cert, &new_key, overwrite).await);
+        assert!(err.contains("https://ca.example/cert/1"), "{err}");
+        assert!(err.contains("RECOVERY COMMAND"), "{err}");
+        assert_kept(&flow, &new_key, &err)?;
+        assert_eq!(cert.exists(), has_old_pair);
+        assert_eq!(flow.path("key.pem").exists(), has_old_pair);
+        if has_old_pair {
+            assert_eq!(fs::read_to_string(&cert)?, old_cert);
+            assert_eq!(flow.read("key.pem")?, old_key);
+        }
+        assert!(!backup_of(&flow).exists(), "no backup is left");
+    }
+    Ok(())
+}
+
 /// Like a filesystem that becomes read-only: the old certificate stays, but
 /// cannot be written again either.
 fn refused_write(path: &Path, _pem: &[u8]) -> io::Result<()> {
@@ -576,7 +615,11 @@ async fn old_key_is_restored_if_the_certificate_file_became_read_only() -> Resul
     assert!(err.contains("were restored"), "{err}");
     assert_eq!(flow.read("cert.pem")?, old_cert);
     assert_eq!(flow.read("key.pem")?, old_key);
-    assert_eq!(flow.file_names()?, ["account.key", "cert.pem", "key.pem"]);
+    assert!(!backup_of(&flow).exists(), "no backup is left");
+    // The certificate was issued and counts against the rate limits.
+    assert_kept(&flow, &new_key, &err)?;
+    assert_kept(&flow, &new_cert, &err)?;
+    assert!(err.contains("https://ca.example/cert/1"), "{err}");
     Ok(())
 }
 
