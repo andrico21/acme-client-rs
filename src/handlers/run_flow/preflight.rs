@@ -18,6 +18,24 @@ use tracing::info;
 use crate::cli::{Cli, RunArgs};
 use crate::handlers::account::cmd_generate_key;
 
+/// Runs preflight checks and side effects for `run` before `RunContext` is built.
+///
+/// Guards `--cert-output`, `--key-output`, and `--challenge-dir` with
+/// `path_guard::check`, validates hooks, optionally generates the account key
+/// at `--account-key` when `--generate-account-key-if-missing` is set and the
+/// key is missing, and refuses an existing `--key-output` when `--cert-output`
+/// does not exist unless `--reuse-key` or `--force` is set.
+///
+/// # Errors
+///
+/// Fails if `path_guard::check` refuses `--cert-output`, `--key-output`, or
+/// `--challenge-dir` (system location, system filesystem such as `/proc` or
+/// `/sys`, a `.ssh` component, an empty path, or a symlink loop; Linux only),
+/// if a configured hook cannot be resolved or inspected (Unix only), if hook
+/// violations are found without `--unsafe-hooks`, if auto-generating the
+/// account key fails to generate, encrypt, or write it, or if `--cert-output`
+/// does not exist while `--key-output` does and neither `--reuse-key` nor
+/// `--force` is set.
 // NOT cancel-safe: writes account-key file via cmd_generate_key.
 pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
     // First, so that not even an account key is created before a refusal.

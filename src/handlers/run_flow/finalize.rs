@@ -30,6 +30,18 @@ use crate::types::{Order, OrderStatus};
 use super::super::run_hook;
 use super::RunContext;
 
+/// Runs the finalize phase: builds and submits the CSR, polls until the order
+/// is `valid`, downloads the certificate, saves the key and certificate, then
+/// runs the `--on-cert-issued` hook.
+///
+/// # Errors
+///
+/// Fails if CSR generation or loading `--reuse-key` fails, the `finalize`
+/// request or polling fails (including an `invalid` order or the 10-minute
+/// timeout), the order has no certificate URL or downloading fails, the
+/// password file cannot be read, key encryption fails, writing the key or
+/// certificate fails (after attempting to restore the old pair), or the hook
+/// fails.
 // NOT cancel-safe: generates CSR (off-runtime), submits to CA, polls until
 // ready, downloads cert, writes cert + private key to disk, and invokes
 // on_cert_issued hook. Drop between finalize POST and disk write would
@@ -57,6 +69,14 @@ pub(super) async fn finalize(
     Ok(())
 }
 
+/// Generates a fresh CSR key pair (or loads `--reuse-key`) and submits the CSR
+/// to the order's `finalize` URL.
+///
+/// # Errors
+///
+/// Fails if the `--reuse-key` file cannot be read or parsed, CSR generation
+/// fails, the blocking CSR task panics, or the `finalize` request fails
+/// (transport error, non-success status, or invalid response JSON).
 // NOT cancel-safe: submits the CSR to the CA; dropping after the finalize POST
 // can leave an issued order/certificate that this run will not poll/download/write.
 async fn submit_csr(
@@ -90,6 +110,13 @@ async fn submit_csr(
     Ok((submitted, key_pem))
 }
 
+/// Polls the order URL until its status is `valid`, honoring the server's
+/// `Retry-After` (capped at 5 minutes) with a 2-second default between polls.
+///
+/// # Errors
+///
+/// Fails if the order becomes `invalid`, a poll request fails, or the order
+/// does not reach `valid` within 10 minutes.
 // NOT cancel-safe: after finalize POST, polling is required to reach and
 // retrieve the issued certificate; dropping here can orphan this run's cert.
 async fn poll_until_issued(
@@ -136,7 +163,9 @@ async fn poll_until_issued(
 
 /// The issued certificate, and the command that downloads it again.
 pub(super) struct Issued {
+    /// The PEM-encoded certificate chain returned by the CA.
     pub pem: String,
+    /// The shell command that downloads the certificate again with `download-cert`.
     pub recovery: String,
 }
 
@@ -167,6 +196,13 @@ pub(super) fn recovery_command(
     command
 }
 
+/// Downloads the certificate chain for a `valid` order and builds the
+/// `download-cert` recovery command.
+///
+/// # Errors
+///
+/// Fails if the order has no certificate URL or the download request fails
+/// (transport error, non-success status, or a non-UTF-8 body).
 // NOT cancel-safe: runs after finalize POST; dropping before disk persistence
 // can lose the issued certificate for this run.
 async fn download_certificate(
@@ -187,6 +223,13 @@ async fn download_certificate(
     })
 }
 
+/// Takes the key password from `--key-password` (consuming it) or the trimmed
+/// first line of `--key-password-file` when it is non-empty; `None` if neither
+/// yields one.
+///
+/// # Errors
+///
+/// Fails if the `--key-password-file` cannot be read.
 // cancel-safe: only consumes an in-memory CLI password synchronously or reads
 // the password file; it does not modify external state.
 async fn resolve_key_password(ctx: &mut RunContext<'_>) -> Result<Option<secrecy::SecretString>> {
@@ -210,6 +253,12 @@ async fn resolve_key_password(ctx: &mut RunContext<'_>) -> Result<Option<secrecy
         .map(secrecy::SecretString::from))
 }
 
+/// Encrypts the PEM private key with `password` when given, returning the key
+/// bytes and whether the key is encrypted.
+///
+/// # Errors
+///
+/// Fails if encrypting the key fails or the blocking encryption task panics.
 // NOT cancel-safe: runs inside the finalized issuance tail before private-key
 // persistence; cancellation can leave the issued cert/key pair incomplete.
 async fn encode_key_bytes(
@@ -232,6 +281,16 @@ async fn encode_key_bytes(
     Ok((key_bytes, key_encrypted))
 }
 
+/// Writes the private key to `--key-output` with secret permissions, or only
+/// re-asserts `0600` when `--reuse-key` resolves to that same file. Returns
+/// whether the write was skipped.
+///
+/// # Errors
+///
+/// Fails if writing the key (or chmodding the reused key) fails, including
+/// refusing an existing key file unless `--force` is set or a certificate
+/// already exists at `--cert-output`, refusing a symlink or protected path, or
+/// if the blocking task panics.
 // NOT cancel-safe: writes or chmods the private-key path; dropping may leave
 // persistence incomplete even though the order has already been finalized.
 async fn persist_private_key(
@@ -269,6 +328,7 @@ async fn persist_private_key(
     Ok(skip_key_write)
 }
 
+/// Prints the private-key outcome unless `--json` or `--silent` is set.
 fn report_key_saved(ctx: &RunContext<'_>, skip_key_write: bool, key_encrypted: bool) {
     if !ctx.json && !ctx.silent {
         if skip_key_write {
@@ -296,6 +356,14 @@ type CertWriter = fn(&Path, &[u8]) -> io::Result<()>;
 /// The order matters: after a crash between the two, the old certificate is
 /// still due and the next run repairs the pair. The other way round, a fresh
 /// certificate without its key would make later runs skip.
+///
+/// # Errors
+///
+/// Fails if reading the old pair or writing the key fails. If writing the
+/// certificate fails, returns that error; when an old pair was read, it first
+/// restores it (annotating the error as restored), and if no old pair was read
+/// or restoring fails, it returns the error with the `download-cert` recovery
+/// command (logging any restore failure).
 // NOT cancel-safe: dropping between the two writes leaves a mismatched pair.
 pub(super) async fn persist_pair(
     ctx: &RunContext<'_>,
@@ -325,12 +393,20 @@ pub(super) async fn persist_pair(
     )))
 }
 
+/// The previous certificate and private key read from disk before overwriting.
 struct OldPair {
+    /// Raw certificate file contents.
     cert: Vec<u8>,
+    /// Raw private-key file contents, zeroized on drop.
     key: zeroize::Zeroizing<Vec<u8>>,
 }
 
-/// The certificate and key on disk, or `None` unless both are regular files.
+/// The certificate and key on disk, or `None` unless both paths are files
+/// (symlinks followed) and both can be read.
+///
+/// # Errors
+///
+/// Fails if the blocking read task panics; unreadable files yield `None`.
 // cancel-safe: only reads.
 async fn read_old_pair(ctx: &RunContext<'_>) -> Result<Option<OldPair>> {
     let cert_path = ctx.cert_output.to_path_buf();
@@ -350,6 +426,11 @@ async fn read_old_pair(ctx: &RunContext<'_>) -> Result<Option<OldPair>> {
 
 /// Put the old pair back. The certificate goes first: if even that fails, the
 /// new key must stay, because only it fits the certificate the CA issued.
+///
+/// # Errors
+///
+/// Fails if writing the certificate fails, if `key_unchanged` is false and
+/// writing the key fails, or if the blocking task panics.
 // NOT cancel-safe: dropping between the two writes leaves a mismatched pair.
 async fn restore_old_pair(
     ctx: &RunContext<'_>,
@@ -370,6 +451,11 @@ async fn restore_old_pair(
     .context("restore task panicked")?
 }
 
+/// Writes the issued certificate to `--cert-output` using `write_cert`.
+///
+/// # Errors
+///
+/// Fails if `write_cert` returns an error or the blocking write task panics.
 // NOT cancel-safe: writes the issued certificate to disk; dropping may leave
 // certificate persistence incomplete after successful issuance.
 async fn persist_certificate(
@@ -387,6 +473,8 @@ async fn persist_certificate(
     Ok(())
 }
 
+/// Prints the certificate outcome: a JSON summary in `--json` mode, else the
+/// path and (with `--print-cert`) the sanitized certificate; `--silent` prints nothing.
 fn report_certificate(ctx: &RunContext<'_>, cert: &str, key_encrypted: bool) {
     if ctx.json && !ctx.silent {
         outln!(
@@ -411,6 +499,14 @@ fn report_certificate(ctx: &RunContext<'_>, cert: &str, key_encrypted: bool) {
     }
 }
 
+/// Runs the `--on-cert-issued` hook, if configured, with `ACME_DOMAINS`,
+/// `ACME_CERT_PATH`, `ACME_KEY_PATH`, and `ACME_KEY_ENCRYPTED` in its
+/// environment.
+///
+/// # Errors
+///
+/// Fails if the hook fails path validation (unless `--unsafe-hooks` downgrades
+/// violations to warnings), cannot be spawned, times out, or exits non-zero.
 // NOT cancel-safe: invokes a user hook with external side effects after the
 // certificate/key have been written.
 async fn run_cert_issued_hook(ctx: &RunContext<'_>, key_encrypted: bool) -> Result<()> {
@@ -438,6 +534,14 @@ async fn run_cert_issued_hook(ctx: &RunContext<'_>, key_encrypted: bool) -> Resu
 
 /// Check both output paths before anything is ordered. A certificate that
 /// cannot be saved is wasted and still counts against the CA's rate limits.
+///
+/// # Errors
+///
+/// Fails if `--key-output` resolves to the account key (unless `--reuse-key`
+/// resolves to the same file, in which case the key target is skipped
+/// entirely), if a target that will be written fails the `fs_secure` checks
+/// (system path, symlinked key, directory, unwritable file, or uncreatable
+/// parent), or if the blocking task panics.
 // cancel-safe: at worst leaves an empty temporary file or a new directory.
 pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
     let keeps_key_file = match ctx.reuse_key {
@@ -462,6 +566,8 @@ pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
     .context("output check task panicked")?
 }
 
+/// Whether `first` and `second` canonicalize to the same path, falling back to
+/// exact `Path` equality when either canonicalization fails.
 // cancel-safe: read-only canonicalize lookups, no side effects.
 async fn paths_resolve_same(first: &Path, second: &Path) -> bool {
     match (canonicalize(first).await, canonicalize(second).await) {

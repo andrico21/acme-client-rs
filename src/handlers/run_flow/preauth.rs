@@ -34,21 +34,45 @@ use super::super::{
 };
 use super::RunContext;
 
+/// Tracks the challenge artifacts provisioned for one pre-authorization so they can be
+/// removed after validation or on failure.
 #[derive(Default)]
 struct ChallengeCleanup {
+    /// Registry handle for a DNS TXT record created by the DNS hook; `None` when no
+    /// hook created one.
     dns_cleanup_handle: Option<CleanupHandle>,
+    /// Registry handle for the HTTP-01 challenge file or server task; `None` for
+    /// non-HTTP challenges.
     http_cleanup_handle: Option<CleanupHandle>,
+    /// DNS record identity for the cleanup hook; `Some` once the TXT record has been
+    /// provisioned, before `respond_to_challenge`.
     dns_cleanup: Option<DnsChallengeCleanup>,
+    /// Standalone HTTP-01 accept-loop task; `None` with `--challenge-dir` or a non-HTTP
+    /// challenge.
     serve_task: Option<JoinHandle<Result<(), anyhow::Error>>>,
+    /// HTTP-01 token file written under `--challenge-dir`; `None` otherwise or before the
+    /// write completes.
     challenge_file: Option<PathBuf>,
 }
 
+/// Identity of a provisioned DNS challenge record, used by the cleanup hook.
 struct DnsChallengeCleanup {
+    /// Identifier DNS name passed to the hook as `ACME_DOMAIN`.
     domain: DnsName,
+    /// TXT record name (`_acme-challenge.<domain>` or `_validation-persist.<domain>`),
+    /// with a leading `*.` stripped and no trailing dot.
     txt_name: DnsName,
+    /// TXT record value that was provisioned.
     txt_value: String,
 }
 
+/// Pre-authorizes every requested identifier via `newAuthz` and completes its challenge
+/// before an order is created.
+///
+/// # Errors
+///
+/// Fails if a requested identifier cannot be parsed (invalid DNS name or IP literal, or
+/// unbalanced IPv6 brackets), or if `preauthorize_identifier` fails for any identifier.
 // NOT cancel-safe: creates ACME authorizations, provisions local/DNS/TLS
 // challenge material, and signals CA validation. Registered cleanup covers
 // SIGINT best-effort rollback, not arbitrary future cancellation.
@@ -68,6 +92,16 @@ pub(super) async fn preauthorize(ctx: &RunContext<'_>, client: &mut AcmeClient) 
     Ok(())
 }
 
+/// Requests a new authorization for one identifier and, unless it is already `valid`,
+/// drives its selected challenge to `valid` and cleans up artifacts afterwards.
+///
+/// # Errors
+///
+/// Fails if `new_authorization` fails (including a server without `newAuthz`), the
+/// authorization offers no challenge of `ctx.challenge_type` or, for http-01, dns-01,
+/// and tls-alpn-01, that challenge has no token, challenge provisioning or the
+/// challenge-ready hook fails, the challenge type is unsupported, or polling fails
+/// (timeout, failed validation, terminal status, or a CA request error).
 // NOT cancel-safe: `new_authorization` mutates CA-side state, and the selected
 // challenge helper may publish local or DNS challenge material before later
 // awaits complete.
@@ -150,6 +184,13 @@ async fn preauthorize_identifier(
     Ok(())
 }
 
+/// Publishes the HTTP-01 key authorization (as a file under `--challenge-dir` or via a
+/// standalone listener) and notifies the CA that the challenge is ready.
+///
+/// # Errors
+///
+/// Fails if the key authorization cannot be computed, writing the challenge file or
+/// binding the listener fails, or `respond_to_challenge` fails.
 // NOT cancel-safe: publishes HTTP-01 challenge material and then sends the
 // nonce-consuming challenge response. In challenge-dir mode, register file
 // cleanup before the blocking write so cancellation cannot leak a token file.
@@ -202,6 +243,17 @@ async fn provision_preauth_http01(
     Ok(cleanup)
 }
 
+/// Creates the dns-01 TXT record through the DNS hook or prints manual instructions
+/// (when not silent), waits for propagation, runs the challenge-ready hook, then
+/// notifies the CA.
+///
+/// # Errors
+///
+/// Fails if the identifier is an IP address, computing the record name or TXT value
+/// fails, the DNS hook create fails, the propagation check fails (resolver or query
+/// error, closed stdout while waiting for Enter, or the record not seen within
+/// `--dns-wait`), computing the key authorization for the challenge-ready hook fails,
+/// the challenge-ready hook fails, or `respond_to_challenge` fails.
 // NOT cancel-safe: may run external DNS and challenge-ready hooks, publish DNS
 // challenge material, and then send the nonce-consuming challenge response.
 async fn provision_preauth_dns01(
@@ -263,6 +315,18 @@ async fn provision_preauth_dns01(
     })
 }
 
+/// Creates the dns-persist-01 TXT record through the DNS hook or prints manual
+/// instructions (when not silent), waits for propagation, runs the challenge-ready
+/// hook, then notifies the CA.
+///
+/// # Errors
+///
+/// Fails if the identifier is an IP address, the challenge has no `issuer-domain-names`
+/// or its count is outside 1-10, the account URL is unknown, the record name or value
+/// is invalid (including any issuer domain name in manual mode), the DNS hook create
+/// fails, the propagation check fails (resolver or query error, closed stdout while
+/// waiting for Enter, or the record not seen within `--dns-wait`), the challenge-ready
+/// hook fails, or `respond_to_challenge` fails.
 // NOT cancel-safe: may run external DNS and challenge-ready hooks, publish
 // persistent DNS validation material, and then send the nonce-consuming
 // challenge response.
@@ -346,6 +410,14 @@ async fn provision_preauth_dns_persist01(
     })
 }
 
+/// Prints TLS-ALPN-01 setup instructions and waits for Enter (both only when not
+/// silent), runs the challenge-ready hook if set, and notifies the CA that the
+/// challenge is ready.
+///
+/// # Errors
+///
+/// Fails if the key authorization cannot be computed, `wait_for_enter` fails because
+/// stdout is closed, the challenge-ready hook fails, or `respond_to_challenge` fails.
 // NOT cancel-safe: waits for operator/hook-provided TLS-ALPN-01 setup and then
 // sends the nonce-consuming challenge response.
 async fn provision_preauth_tlsalpn01(
@@ -378,6 +450,14 @@ async fn provision_preauth_tlsalpn01(
     Ok(ChallengeCleanup::default())
 }
 
+/// Polls the authorization until it becomes `valid`; runs cleanup before returning on
+/// timeout, a failed challenge, or a terminal status, but not on a failed fetch.
+///
+/// # Errors
+///
+/// Fails if `--challenge-timeout` elapses, the selected challenge becomes `invalid`,
+/// the authorization enters `invalid`, `deactivated`, `expired`, or `revoked`, or a
+/// `get_authorization_with_retry_after` request fails.
 // NOT cancel-safe: polls authorization with nonce-consuming POST-as-GET calls.
 // Every failure path — timeout, challenge failure, terminal authz status —
 // runs the full `cleanup_preauth_challenge` rollback before bailing, so DNS
@@ -452,6 +532,10 @@ async fn poll_preauth_until_valid(
     Ok(())
 }
 
+/// Removes the artifacts of a provisioned pre-authorization challenge.
+///
+/// Runs the DNS cleanup hook when one is configured, aborts the HTTP server task,
+/// removes the challenge file, and completes the corresponding registry handles.
 // NOT cancel-safe: runs best-effort external DNS cleanup before deregistering
 // the cleanup handle, then aborts/removes HTTP artifacts. If cancelled before
 // `complete`, the DNS cleanup action remains registered for SIGINT cleanup.
@@ -483,6 +567,14 @@ async fn cleanup_preauth_challenge(ctx: &RunContext<'_>, cleanup: &mut Challenge
     }
 }
 
+/// Waits for a TXT record to appear when `--dns-wait` is set, or prompts for Enter when
+/// there is no DNS hook and output is not silent; otherwise returns immediately.
+///
+/// # Errors
+///
+/// Fails if the DNS resolver cannot be initialized or queried, the record is not found
+/// within `--dns-wait` seconds (running the cleanup hook first when a DNS hook is set),
+/// or `wait_for_enter` fails because stdout is closed.
 // NOT cancel-safe: loops over DNS TXT lookups and may run the logged DNS cleanup
 // hook on timeout, completing the registry handle once the record is released.
 async fn wait_for_dns_txt_propagation(

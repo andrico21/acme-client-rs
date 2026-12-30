@@ -23,15 +23,37 @@ use super::RunContext;
 
 /// Outcome of the renewal pre-check.
 ///
-/// - `Skip`    — existing cert is still valid; `cmd_run` returns immediately.
+/// - `Skip`    — no issuance needed; `cmd_run` returns immediately.
 /// - `Reissue` — domain set changed; issue a new cert without ARI replacement.
 /// - `Renew`   — proceed with issuance (may carry an ARI `cert_id` for replaceOrder).
 pub(super) enum RenewalDecision {
+    /// Skip issuance; `cmd_run` returns immediately (renewal not due, or domain
+    /// mismatch without `--reissue-on-mismatch`).
     Skip,
+    /// Requested domain set differs from the certificate; issue without ARI replacement.
     Reissue,
+    /// Proceed with issuance, using `ctx.ari_cert_id` when ARI requested a replace.
     Renew,
 }
 
+/// Decides whether the existing certificate needs renewal, reissuance, or can be skipped.
+///
+/// Returns `Renew` when `ctx.cert_output` does not exist (or its existence check
+/// fails) or every check returns `None`. Checks run in order: domain mismatch,
+/// ARI window, then `--days`.
+///
+/// # Errors
+///
+/// Fails only when `--ari` is set, the existing certificate is readable and
+/// parses, and `build_client` fails: invalid directory URL or `--account-url`,
+/// account-key password-file read, account-key load or decryption, HTTP client
+/// construction, directory fetch or parse, or an invalid endpoint advertised by
+/// the directory.
+///
+/// # Panics
+///
+/// Panics if the OS random source fails while selecting the ARI renewal instant
+/// (`UnwrapErr<SysRng>` in `apply_ari_info`).
 // cancel-safe: orchestrates renewal pre-check phases only. Phase-local updates
 // touch in-process RunContext state; no filesystem or ACME server mutation.
 pub(super) async fn check(ctx: &mut RunContext<'_>) -> Result<RenewalDecision> {
@@ -52,6 +74,14 @@ pub(super) async fn check(ctx: &mut RunContext<'_>) -> Result<RenewalDecision> {
     Ok(RenewalDecision::Renew)
 }
 
+/// Compares the certificate's SANs with the requested domains.
+///
+/// Returns `None` when they match or the certificate cannot be read or parsed.
+///
+/// # Errors
+///
+/// Never fails; unreadable or unparseable certificates are logged and treated
+/// as `None`.
 // cancel-safe: reads existing certificate SANs only. Cancellation leaves no
 // filesystem, ACME server, or RunContext mutation behind.
 async fn check_domain_mismatch(ctx: &RunContext<'_>) -> Result<Option<RenewalDecision>> {
@@ -88,6 +118,11 @@ async fn check_domain_mismatch(ctx: &RunContext<'_>) -> Result<Option<RenewalDec
     }
 }
 
+/// Returns `Reissue` when `--reissue-on-mismatch` is set, otherwise `Skip`, and
+/// reports the mismatch unless `--silent`.
+///
+/// `added` lists requested identifiers missing from the certificate; `removed`
+/// lists certificate SANs missing from the requested set. Both appear in the report.
 fn decide_domain_mismatch(
     ctx: &RunContext<'_>,
     cert_sans: &BTreeSet<String>,
@@ -174,6 +209,25 @@ fn decide_domain_mismatch(
 // cost that repeated runs inside a spanning window may flap
 // skip→renew→skip — tolerable for an idempotent cron client that does
 // its own pre-issuance freshness checks.
+/// Applies the ARI suggested window when `--ari` is enabled.
+///
+/// Stores the built directory client in `ctx.early_client` even when returning
+/// `None`, unless the certificate cannot be read or parsed or `build_client`
+/// fails. Returns `Some(Skip)` if now is before the selected random instant;
+/// returns `None` when `--ari` is disabled, the certificate is unreadable or
+/// unparseable, ARI is unsupported or the lookup fails, the window is invalid,
+/// or now is at or after the selected instant (renewal should proceed).
+///
+/// # Errors
+///
+/// Fails if the certificate parses and `build_client` fails while constructing
+/// the ARI client: invalid directory URL or `--account-url`, account-key
+/// password-file read, account-key load or decryption, HTTP client construction,
+/// directory fetch or parse, or an invalid endpoint advertised by the directory.
+///
+/// # Panics
+///
+/// Panics if the OS random source fails while selecting the renewal instant.
 // cancel-safe: reads the existing certificate, performs directory/ARI GETs, and
 // mutates only ctx.early_client / ctx.ari_cert_id in memory. Dropping before
 // return leaves no ACME order, account, challenge, or filesystem state.
@@ -190,6 +244,17 @@ async fn check_ari_window(ctx: &mut RunContext<'_>) -> Result<Option<RenewalDeci
     Ok(decision)
 }
 
+/// Reads the existing certificate as DER and builds a directory-only client.
+///
+/// Returns `Ok(None)` (after logging a warning) when the file cannot be read or
+/// its PEM cannot be parsed.
+///
+/// # Errors
+///
+/// Fails if `build_client` fails: invalid directory URL or `--account-url`,
+/// account-key password-file read, account-key load or decryption, HTTP client
+/// construction, directory fetch or parse, or an invalid endpoint advertised by
+/// the directory.
 // cancel-safe: reads the existing certificate and constructs a directory-only
 // client. No ACME account/order/challenge state or filesystem mutation occurs.
 async fn load_ari_certificate_and_client(
@@ -223,6 +288,10 @@ async fn load_ari_certificate_and_client(
     }
 }
 
+/// Fetches ARI renewal info, returning `None` if the server does not advertise
+/// ARI or the lookup fails.
+///
+/// Both cases are logged.
 // cancel-safe: performs only unauthenticated ARI GETs. RFC 9773 renewalInfo
 // lookup does not mutate CA state or consume order/challenge state.
 async fn fetch_ari_info(ari_client: &AcmeClient, cert_der: &[u8]) -> Option<RenewalInfo> {
@@ -239,6 +308,17 @@ async fn fetch_ari_info(ari_client: &AcmeClient, cert_der: &[u8]) -> Option<Rene
     }
 }
 
+/// Evaluates ARI info against the current time and the suggested window.
+///
+/// Returns `Some(Skip)` if now is before the selected renewal instant. Otherwise
+/// returns `None` (renewal should proceed) and sets `ctx.ari_cert_id` when
+/// `compute_cert_id` succeeds; if it fails, `ctx.ari_cert_id` stays `None` and
+/// the later `--days` check can still skip. Returns `None` without setting a
+/// certificate ID when the window is invalid.
+///
+/// # Panics
+///
+/// Panics if the OS random source fails while selecting the renewal instant.
 fn apply_ari_info(
     ctx: &mut RunContext<'_>,
     info: &RenewalInfo,
@@ -298,6 +378,15 @@ fn apply_ari_info(
     None
 }
 
+/// Skips renewal when the certificate has more days remaining than `--days`.
+///
+/// Only applies when `ctx.ari_cert_id` is `None` and `--days` is configured;
+/// returns `Some(Skip)` above the threshold and `None` otherwise. It also runs
+/// after ARI selected renewal when the certificate ID could not be computed.
+///
+/// # Errors
+///
+/// Never fails; certificate read or parse errors are logged and renewal proceeds.
 // cancel-safe: reads certificate expiry only. Cancellation leaves no filesystem,
 // ACME server, or RunContext mutation behind.
 async fn check_days_threshold(ctx: &RunContext<'_>) -> Result<Option<RenewalDecision>> {
@@ -351,6 +440,11 @@ async fn check_days_threshold(ctx: &RunContext<'_>) -> Result<Option<RenewalDeci
     Ok(None)
 }
 
+/// Parses the ARI `suggestedWindow` start and end RFC 3339 timestamps.
+///
+/// # Errors
+///
+/// Fails if either timestamp is not valid RFC 3339 or `end <= start`.
 fn parse_ari_window(
     start: &str,
     end: &str,
@@ -390,6 +484,7 @@ fn select_renewal_instant(
     start.saturating_add(time::Duration::nanoseconds(offset_i64))
 }
 
+/// Formats a timestamp as RFC 3339, falling back to `Display` on failure.
 fn format_rfc3339(dt: OffsetDateTime) -> String {
     dt.format(&Rfc3339).unwrap_or_else(|_| dt.to_string())
 }

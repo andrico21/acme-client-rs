@@ -15,6 +15,22 @@ use crate::types::{Identifier, Order};
 
 use super::RunContext;
 
+/// Places a new order for `ctx.domains` and returns the order and its URL.
+///
+/// Sends `ctx.profile` when set and the ARI `replaces` field (RFC 9773 §5) when
+/// `ctx.ari_cert_id` is set (consuming it). Unless `--json` or `--silent` is
+/// active, also prints the order URL, profile, and status.
+///
+/// If the CA advertises a profile list and `ctx.profile` is not in it, logs a
+/// warning but still sends the order. If the CA answers `alreadyReplaced`, logs
+/// a warning and retries once without `replaces`.
+///
+/// # Errors
+///
+/// Fails if any domain is not a valid DNS name or IP literal (including
+/// unbalanced IPv6 brackets), or if a `newOrder` request fails: nonce fetch or
+/// JWS signing, HTTP transport error, 4xx/5xx response, missing or invalid
+/// `Location` header, or an unparseable order JSON body.
 // NOT cancel-safe: new_order / new_order_replacing performs an HTTP
 // newOrder request; cancellation can leave an orphan order on the CA side.
 pub(super) async fn place(

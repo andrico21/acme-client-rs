@@ -41,11 +41,30 @@ use super::super::RunContext;
 /// a later Ctrl-C does not re-fire an action for a resource already released.
 #[derive(Default)]
 pub(super) struct ProvisionResult {
+    /// Token file written in `--challenge-dir` mode; `None` for standalone and
+    /// non-HTTP-01 provisioners.
     pub challenge_file: Option<PathBuf>,
+    /// Background HTTP-01 server task from standalone mode; `None` otherwise.
     pub serve_task: Option<JoinHandle<Result<(), anyhow::Error>>>,
+    /// Handle that de-registers the registered SIGINT cleanup action; the
+    /// caller calls `complete()` after teardown, once the resource is released.
+    /// `None` when no cleanup action was registered.
     pub cleanup_handle: Option<CleanupHandle>,
 }
 
+/// Prepares HTTP-01 validation and asks the ACME server to check it.
+///
+/// File mode (`ctx.challenge_dir` set) writes the token file and returns its
+/// path; standalone mode binds `ctx.http_port` on `0.0.0.0` and returns the
+/// server task.
+///
+/// # Errors
+///
+/// Fails if the account key thumbprint or challenge file write fails, the
+/// standalone listener cannot bind (`AddrInUse`, privileged-port permission,
+/// or another bind error), or `respond_to_challenge` fails (transport,
+/// non-success status, or invalid JSON). An error carried by the challenge
+/// response is only warned about.
 // NOT cancel-safe: spawns HTTP-01 server task, writes challenge file, and
 // signals CA via respond_to_challenge. Drop mid-flow leaves a registered
 // JoinHandle/file in CleanupRegistry, which is drained only on SIGINT or the
@@ -132,6 +151,21 @@ pub(super) async fn provision_http01(
     Ok(result)
 }
 
+/// Prints manual DNS-01 instructions unless `ctx.silent`, waits for the TXT
+/// record, runs the optional `on_challenge_ready` hook, and asks the ACME
+/// server to validate.
+///
+/// Waits by polling `dns_txt_check` when `ctx.dns_wait` is `Some` (seconds),
+/// otherwise for Enter unless `ctx.silent`; `ctx.dns_hook` must be `None`
+/// (debug-asserted).
+///
+/// # Errors
+///
+/// Fails if the identifier is an IP address, the TXT record name or value
+/// cannot be built, printing instructions fails, DNS propagation times out or
+/// a lookup fails, Enter cannot be read because stdout is closed, the account
+/// key thumbprint or `on_challenge_ready` hook fails, or `respond_to_challenge`
+/// fails.
 // NOT cancel-safe: may invoke external DNS create hook (remote side effect)
 // and signal CA. Drop between hook success and respond_to_challenge leaves
 // the TXT record published with no cleanup. Caller must run to completion.
@@ -193,6 +227,21 @@ pub(super) async fn provision_dns01(
     Ok(ProvisionResult::default())
 }
 
+/// Validates the CA's issuer names, builds the persistent dns-persist-01 TXT
+/// record, prints instructions unless `ctx.silent`, and waits for propagation.
+///
+/// Runs the optional `on_challenge_ready` hook, then asks the ACME server to
+/// validate. `ctx.persist_until` is a Unix timestamp included in the record
+/// when set; `ctx.persist_policy` is an optional `policy` parameter value
+/// included when set. Waits like `provision_dns01`.
+///
+/// # Errors
+///
+/// Fails if the identifier is an IP address, `issuer_domain_names` is missing,
+/// empty, or has more than 10 entries, the account URL is unknown, the record
+/// name or value fails validation, printing instructions fails, propagation
+/// times out or a DNS lookup fails, Enter cannot be read because stdout is
+/// closed, the hook fails, or `respond_to_challenge` fails.
 // NOT cancel-safe: identical contract to provision_dns01 — external DNS
 // hook + CA signal. dns-persist-01 record is intentionally long-lived.
 pub(super) async fn provision_dns_persist01(
@@ -272,6 +321,15 @@ pub(super) async fn provision_dns_persist01(
     Ok(ProvisionResult::default())
 }
 
+/// Prints manual TLS-ALPN-01 instructions, waits for Enter unless `ctx.silent`,
+/// runs the optional `on_challenge_ready` hook, and asks the ACME server to
+/// validate; the TLS server must be provided externally.
+///
+/// # Errors
+///
+/// Fails if printing instructions fails, Enter cannot be read because stdout
+/// is closed, the account key thumbprint or `on_challenge_ready` hook fails,
+/// or `respond_to_challenge` fails.
 // NOT cancel-safe: invokes on_challenge_ready hook (remote side effect)
 // then signals CA. User must keep TLS-ALPN server alive externally.
 pub(super) async fn provision_tlsalpn01(
@@ -306,6 +364,17 @@ pub(super) async fn provision_tlsalpn01(
     Ok(ProvisionResult::default())
 }
 
+/// Polls the DNS TXT record for `txt_name` every 5 seconds until its value
+/// matches `txt_value` byte for byte or `timeout_secs` elapses.
+///
+/// `timeout_secs` is in seconds; 0 fails without polling. A failed check
+/// sleeps a full 5-second interval, so the timeout can be overshot by up to 5
+/// seconds.
+///
+/// # Errors
+///
+/// Fails if the DNS checker cannot be initialized, a TXT lookup fails, or the
+/// record is not found with the expected value before the timeout.
 // cancel-safe: pure DNS polling loop with sleep; no external mutation.
 // Dropping aborts the wait with no side effects.
 async fn wait_for_dns_propagation(
