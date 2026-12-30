@@ -62,6 +62,9 @@ pub(super) struct RunContext<'a> {
     pub cert_key_alg: CertKeyAlgorithm,
     pub profile: Option<&'a str>,
     pub force: bool,
+    /// `cert_output` existed when the run started, so this run replaces that
+    /// certificate and may overwrite its key. Set in `cmd_run`.
+    pub replacing_existing: bool,
     pub contact: Option<&'a str>,
     pub cleanup_registry: &'a crate::cleanup::CleanupRegistry,
 
@@ -125,6 +128,7 @@ impl<'a> RunContext<'a> {
             cert_key_alg: args.cert_key_algorithm,
             profile: args.profile.as_deref(),
             force: args.force,
+            replacing_existing: false,
             contact: args.contact.as_deref(),
             cleanup_registry,
             domains,
@@ -201,6 +205,7 @@ pub(crate) async fn cmd_run(
     preflight::run(cli, args).await?;
 
     let mut ctx = RunContext::build(cli, args, challenge_type, cleanup_registry)?;
+    ctx.replacing_existing = crate::fs_secure::path_exists(ctx.cert_output).await;
 
     match renewal::check(&mut ctx).await? {
         renewal::RenewalDecision::Skip => return Ok(()),

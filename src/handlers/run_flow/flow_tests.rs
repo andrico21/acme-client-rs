@@ -182,6 +182,14 @@ impl Flow {
         std::fs::read_to_string(self.path(name)).with_context(|| format!("read {name}"))
     }
 
+    /// Put an old certificate and key on disk and return the certificate.
+    fn write_old_pair(&self) -> Result<String> {
+        let cert = leaf_pem()?;
+        std::fs::write(self.path("cert.pem"), &cert)?;
+        std::fs::write(self.path("key.pem"), OLD_KEY)?;
+        Ok(cert)
+    }
+
     /// `run` with `cert.pem` and `key.pem` as outputs.
     async fn run(&self, extra: &[&str]) -> Result<()> {
         self.run_to(&self.path("cert.pem"), &self.path("key.pem"), extra)
@@ -276,5 +284,17 @@ async fn mock_serves_same_route_in_sequence() -> Result<()> {
     assert!(err.contains("refused by the mock CA"), "{err}");
     flow.run(&[]).await?;
     assert_eq!(flow.orders()?.len(), 2);
+    Ok(())
+}
+
+// ── Renewal replaces the key ────────────────────────────────────────────────
+
+#[tokio::test]
+async fn renewal_overwrites_existing_key_without_force() -> Result<()> {
+    let flow = Flow::new().await?;
+    flow.write_old_pair()?;
+    flow.run(&["--days", "9999"]).await?;
+    assert_eq!(flow.read("cert.pem")?, flow.issued);
+    assert!(flow.read("key.pem")?.contains("PRIVATE KEY"));
     Ok(())
 }
