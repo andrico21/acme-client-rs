@@ -35,6 +35,27 @@ use super::super::super::{
 use super::super::RunContext;
 use super::DnsPending;
 
+/// Provisions all TXT records, waits for propagation, answers the challenges and
+/// polls the authorizations to `valid`, then cleans the records up.
+///
+/// Returns `Ok(())` without publishing a record when every authorization is
+/// already valid.
+///
+/// # Errors
+///
+/// Fails if `--dns-hook` is unset, a record cannot be provisioned
+/// (authorization fetch, challenge selection, record derivation or create hook),
+/// DNS propagation cannot be checked (resolver initialization failure, task
+/// panic or a TXT record still missing when `--dns-wait` expires), the ready
+/// hook fails or times out, a challenge response cannot be sent, or polling an
+/// authorization fails (fetch error, challenge `invalid`, authorization
+/// `invalid`/`deactivated`/`expired`/`revoked`, or `--challenge-timeout`
+/// expiry).
+///
+/// A create-hook failure, a propagation timeout or a polling failure cleans up
+/// the records published so far (propagation timeouts log cleanup failures; the
+/// others are silent). All other failures leave them to the caller's cleanup
+/// registry.
 // NOT cancel-safe: creates DNS records via external hook in Phase 1 and
 // signals CAs in Phase 3. Drop mid-pipeline leaves published TXT records
 // behind: the registry is drained on SIGINT or the top-level error path, not
@@ -66,13 +87,29 @@ pub(super) async fn run_phased_dns(
 /// TXT-record material derived from an authorization, owned so the caller can
 /// drop its borrow of the authorization before awaiting the create hook.
 struct DnsRecordMaterial {
+    /// Identifier being validated; used as `ACME_DOMAIN` and in messages.
     domain: DnsName,
+    /// URL of the challenge to respond to.
     challenge_url: url::Url,
+    /// dns-01 token; `None` for dns-persist-01.
     token: Option<ChallengeToken>,
+    /// TXT record name to publish (`_acme-challenge.` or `_validation-persist.`
+    /// plus the base domain, with any `*.` wildcard prefix stripped and no
+    /// trailing dot).
     txt_name: DnsName,
+    /// TXT record value to publish: base64url SHA-256 of the key authorization
+    /// for dns-01, or the RFC 8659 issue-value string for dns-persist-01.
     txt_value: String,
 }
 
+/// Creates one TXT record per pending authorization, stopping at the first failure.
+///
+/// # Errors
+///
+/// Fails if an authorization cannot be fetched or offers no challenge of the
+/// configured type, its record cannot be derived, or the create hook fails
+/// (records created so far are then cleaned up silently; failures in the
+/// earlier steps leave them to the caller's cleanup registry).
 // NOT cancel-safe: creates DNS records through an external hook; cancellation
 // during hook create or rollback can leave remote TXT records behind.
 async fn provision_records(
@@ -92,6 +129,17 @@ async fn provision_records(
     Ok(pending)
 }
 
+/// Fetches one authorization and, unless it is already valid, creates its TXT record.
+///
+/// Returns `None` for an authorization already `valid`. The created record is
+/// registered in the cleanup registry before being returned.
+///
+/// # Errors
+///
+/// Fails if the authorization fetch fails, no challenge of the configured type
+/// is offered, the record cannot be derived, or the create hook fails (records
+/// in `pending` are then cleaned up silently; failures in the earlier steps
+/// leave them untouched).
 // NOT cancel-safe: may create one DNS record and may run best-effort cleanup
 // for previously-created records if hook creation fails.
 async fn provision_record_for_authz(
@@ -167,6 +215,14 @@ async fn provision_record_for_authz(
     }))
 }
 
+/// Derives the TXT record name and value for one authorization's challenge,
+/// carrying the challenge URL and dns-01 token.
+///
+/// # Errors
+///
+/// Fails for an IP identifier, a missing dns-01 token, a missing dns-persist-01
+/// issuer list or one whose length is not 1–10, an unknown account URL
+/// (dns-persist-01), or a record name/value rejected by validation.
 fn dns_record_material(
     ctx: &RunContext<'_>,
     client: &AcmeClient,
@@ -226,6 +282,9 @@ fn dns_record_material(
     })
 }
 
+/// Runs the cleanup hook for every pending record without logging hook failures.
+///
+/// Each entry's cleanup handle is marked complete after its hook returns.
 // NOT cancel-safe: dropping during best-effort cleanup can leave DNS records
 // behind and cleanup handles incomplete.
 async fn cleanup_pending_silent(hook: &Path, pending: &mut [DnsPending], unsafe_hooks: bool) {
@@ -244,6 +303,7 @@ async fn cleanup_pending_silent(hook: &Path, pending: &mut [DnsPending], unsafe_
     }
 }
 
+/// Like [`cleanup_pending_silent`], but logs each hook failure as a warning.
 // NOT cancel-safe: same contract as `cleanup_pending_silent`, but surfaces
 // hook failures to the operator. Used where the run is about to abort for a
 // reason the operator needs to see.
@@ -263,6 +323,20 @@ async fn cleanup_pending_logged(hook: &Path, pending: &mut [DnsPending], unsafe_
     }
 }
 
+/// Waits for every pending TXT record to become visible to the resolver, up to
+/// `--dns-wait` seconds each.
+///
+/// Checks run concurrently, limited by `--dns-propagation-concurrency`; a
+/// resolver error counts as "not yet propagated". Each check's deadline starts
+/// only after it acquires its concurrency permit. Does nothing if `--dns-wait`
+/// is unset.
+///
+/// # Errors
+///
+/// Fails if the DNS resolver cannot be initialized, a propagation task panics
+/// or fails, or a record is still missing when its deadline expires. In the
+/// last case all pending records are cleaned up first, with cleanup failures
+/// logged; the other failures leave records to the caller's cleanup registry.
 // NOT cancel-safe: cancellation while waiting skips this phase's immediate
 // rollback; DNS records remain registered only for best-effort registry cleanup.
 async fn wait_for_propagation(
@@ -333,6 +407,17 @@ async fn wait_for_propagation(
     Ok(())
 }
 
+/// Runs `--on-challenge-ready` (if set) and sends the challenge response for each
+/// record, one at a time.
+///
+/// # Errors
+///
+/// Fails if the ready hook cannot be run, times out or exits non-zero, a dns-01
+/// record lacks its token (only checked when the ready hook is set), key
+/// authorization cannot be computed, or sending the challenge response fails
+/// (transport error, CA rejection or malformed response). No cleanup is
+/// performed on failure; published records stay registered for the caller's
+/// cleanup registry.
 // NOT cancel-safe: runs user hooks and signals ACME challenges; cancellation
 // can leave CA validation in progress and DNS records pending cleanup.
 async fn run_hooks_and_respond(
@@ -383,6 +468,13 @@ async fn run_hooks_and_respond(
     Ok(())
 }
 
+/// Polls each pending authorization until it is `valid`, cleaning up on the first failure.
+///
+/// # Errors
+///
+/// Fails if an authorization fetch fails, the challenge is `invalid`, an
+/// authorization reaches `invalid`/`deactivated`/`expired`/`revoked`, or
+/// `--challenge-timeout` expires; all pending records are then cleaned up silently.
 // NOT cancel-safe: owns the failure-cleanup decision for the whole pending
 // set. Cancellation here skips the rollback of every published TXT record;
 // only the SIGINT registry remains.
@@ -409,6 +501,14 @@ async fn poll_authorizations_until_valid(
     Ok(())
 }
 
+/// Polls one authorization until it becomes `valid`, reaches a failure state,
+/// or `--challenge-timeout` expires.
+///
+/// # Errors
+///
+/// Fails if the authorization fetch fails, the challenge is `invalid`, the
+/// authorization reaches `invalid`/`deactivated`/`expired`/`revoked`, or the
+/// timeout expires while still pending.
 // cancel-safe: pure polling of one authorization. Every failure path is a
 // plain `bail!` with no external side effect; rollback of published TXT
 // records is owned by the caller, which holds the whole pending set.
@@ -478,6 +578,7 @@ async fn poll_one_authorization_until_valid(
     Ok(())
 }
 
+/// Runs the cleanup hook for every pending record, logging failures as warnings.
 // NOT cancel-safe: cancellation during cleanup may leave later records
 // uncleaned; completed cleanup handles are marked only after each hook returns.
 async fn cleanup_records(ctx: &RunContext<'_>, pending: &mut [DnsPending], hook: &Path) {

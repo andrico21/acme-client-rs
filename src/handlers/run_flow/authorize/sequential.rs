@@ -25,6 +25,14 @@ use super::provisioners::{
 // HTTP server task, DNS hook, file write) and polls CA. Drop between
 // provision and final poll leaves dangling cleanup state.
 
+/// Completes every authorization in `order`, one at a time, skipping those
+/// already `valid`.
+///
+/// # Errors
+///
+/// Fails if any authorization cannot be fetched, offers no challenge of
+/// `ctx.challenge_type` (or the type is unsupported), has no challenge token
+/// (except for dns-persist-01), fails provisioning, or does not become valid.
 // NOT cancel-safe: delegates to authorize_one per authorization; inherits its
 // contract (external provisioning side effects, explicit abort/cleanup).
 pub(super) async fn run_sequential(
@@ -38,6 +46,19 @@ pub(super) async fn run_sequential(
     Ok(())
 }
 
+/// Provisions and validates the single authorization at `authz_url`.
+///
+/// Returns `Ok` without provisioning when the authorization is already
+/// `valid`. Dispatches to the provisioner for `ctx.challenge_type`, polls until
+/// valid, then cleans up the provisioned resources. On a polling failure, the
+/// poll loop performs the cleanup itself.
+///
+/// # Errors
+///
+/// Fails if fetching the authorization fails, no challenge of
+/// `ctx.challenge_type` is offered (or the type is unsupported), the challenge
+/// has no token (except dns-persist-01), the matching provisioner fails, or
+/// polling fails.
 // NOT cancel-safe: dispatches to per-challenge provisioners with external side
 // effects and then authorizes one identifier. Caller must run to completion so
 // provisioned HTTP resources are explicitly aborted/cleaned.
@@ -101,6 +122,21 @@ async fn authorize_one(
     Ok(())
 }
 
+/// Polls `authz_url` until the authorization is `valid`.
+///
+/// Sleeps before each request for the server's `Retry-After` (RFC 8555
+/// §7.5.1), defaulting to 2 seconds when the header is absent, and caps the
+/// delay at 5 minutes and at the remaining `ctx.challenge_timeout` (seconds).
+///
+/// # Errors
+///
+/// Fails if an authorization fetch fails, a challenge of `ctx.challenge_type`
+/// has status `invalid`, the authorization reaches `invalid`, `deactivated`,
+/// `expired`, or `revoked`, or the deadline is reached before a poll. The
+/// deadline is checked before each sleep, so the final request can outlast it.
+///
+/// Cleanup runs before the error is returned for every failure after a
+/// successful fetch; a failed fetch returns without cleanup.
 // NOT cancel-safe: owns the post-provision polling window. Cancellation before
 // this helper returns skips explicit HTTP server abort/file cleanup for the
 // in-flight challenge.
