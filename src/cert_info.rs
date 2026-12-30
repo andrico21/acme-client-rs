@@ -5,6 +5,14 @@ use std::path::Path;
 use tokio::fs;
 
 /// Parse a PEM certificate and return the number of days until expiry.
+///
+/// The result is negative for an expired certificate and is truncated toward
+/// zero, so a certificate with 12 hours left reports `0`.
+///
+/// # Errors
+///
+/// Fails if the file cannot be read, the PEM block cannot be parsed, or its
+/// contents are not a valid X.509 certificate.
 // cancel-safe: reads cert from disk + parses. Pure read.
 pub(crate) async fn cert_days_remaining(path: &Path) -> Result<i64> {
     let pem_data = fs::read_to_string(path)
@@ -25,6 +33,15 @@ pub(crate) async fn cert_days_remaining(path: &Path) -> Result<i64> {
 /// Parse a PEM certificate and return the set of SAN identifiers (DNS names + IPs).
 ///
 /// DNS names are lowercased; IP addresses are canonicalized via `std::net::IpAddr`.
+/// Returns an empty set when the certificate has no SAN extension or the
+/// extension does not parse as a `SubjectAlternativeName`. SAN entries other
+/// than DNS names and IP addresses (including IP entries that are not 4 or 16
+/// bytes) are ignored.
+///
+/// # Errors
+///
+/// Fails if the file cannot be read, the PEM block cannot be parsed, or its
+/// contents are not a valid X.509 certificate.
 // cancel-safe: reads cert from disk + parses SAN list. Pure read.
 pub(crate) async fn cert_san_identifiers(path: &Path) -> Result<BTreeSet<String>> {
     use x509_parser::prelude::{

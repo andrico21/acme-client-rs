@@ -10,6 +10,11 @@ use crate::cli::CertKeyAlgorithm;
 ///
 /// Returns `(csr_der, key_pem)` where `key_pem` is the freshly generated
 /// PKCS#8-PEM-encoded private key (zeroized on drop).
+///
+/// # Errors
+///
+/// Fails if generating the key pair for `alg` fails, or if
+/// [`build_csr_with_keypair`] rejects `domains` or cannot serialize the CSR.
 pub(crate) fn generate_csr(
     domains: &[String],
     alg: CertKeyAlgorithm,
@@ -46,6 +51,12 @@ fn csr_common_name(domains: &[String]) -> Option<&str> {
 /// the key (zeroized on drop) — the PEM round-trip lets the caller use
 /// the same downstream write/encrypt/copy logic regardless of where the
 /// key came from.
+///
+/// # Errors
+///
+/// Fails if `domains` is empty, if any entry is neither a valid IP address nor
+/// ASCII (rcgen stores non-IP entries as `IA5String` SANs and does not validate
+/// DNS syntax), or if signing and serializing the CSR fails.
 pub(crate) fn build_csr_with_keypair(
     domains: &[String],
     key_pair: &rcgen::KeyPair,
@@ -75,6 +86,14 @@ pub(crate) fn build_csr_with_keypair(
 /// decrypted on the fly. `rcgen::KeyPair::from_pem` auto-detects the
 /// algorithm from the PKCS#8 OID, so `--cert-key-algorithm` is not
 /// consulted on this path.
+///
+/// # Errors
+///
+/// Fails if `path` cannot be read (I/O error or non-UTF-8 content), if the
+/// file text contains `ENCRYPTED PRIVATE KEY`, or if rcgen cannot parse the
+/// PEM contents as a key it supports: the ring backend accepts only
+/// unencrypted PKCS#8 DER (Ed25519, ECDSA P-256/P-384, or RSA) and rejects
+/// PKCS#1 and SEC1 blocks.
 pub(crate) fn load_keypair_from_pem_file(path: &Path) -> Result<rcgen::KeyPair> {
     let pem = zeroize::Zeroizing::new(
         fs::read_to_string(path)
@@ -91,11 +110,33 @@ pub(crate) fn load_keypair_from_pem_file(path: &Path) -> Result<rcgen::KeyPair> 
         .with_context(|| format!("failed to parse --reuse-key PEM at {}", path.display()))
 }
 
+/// Decodes the first PEM block in `pem_data` to its raw DER contents.
+///
+/// The PEM label is not checked and text outside the block is ignored, so a
+/// block of the wrong type is decoded too; callers that need a certificate
+/// parse the returned DER themselves (the revoke path forwards it to the CA
+/// unparsed).
+///
+/// # Errors
+///
+/// Fails if `pem_data` has no complete BEGIN/END block, an empty or mismatched
+/// begin/end tag, a malformed header line (one without `:`), or a base64 body
+/// that does not decode.
 pub(crate) fn pem_to_der(pem_data: &str) -> Result<Vec<u8>> {
     let parsed = pem::parse(pem_data).context("failed to parse PEM data")?;
     Ok(parsed.contents().to_vec())
 }
 
+/// Encrypts an unencrypted PKCS#8 private key PEM with `password`.
+///
+/// The result is an `ENCRYPTED PRIVATE KEY` PEM using PBES2 with scrypt
+/// (`log_n = 14`, i.e. `N = 16384`, `r = 8`, `p = 1`) and AES-256-CBC, with
+/// random 16-byte salt and IV values. `password` is used as raw bytes.
+///
+/// # Errors
+///
+/// Fails if `key_pem` cannot be parsed as PEM, its contents are not a PKCS#8
+/// `PrivateKeyInfo`, or PBES2 scrypt/AES-256-CBC encryption fails.
 pub(crate) fn encrypt_private_key(key_pem: &str, password: &str) -> Result<String> {
     use rand_core::Rng as _;
 
