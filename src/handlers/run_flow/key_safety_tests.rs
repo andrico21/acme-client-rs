@@ -784,23 +784,27 @@ async fn new_domain_is_noticed_if_the_certificate_file_starts_with_a_key() -> Re
 
 // ── Only a certificate may be sent to the CA ────────────────────────────────
 
-/// Files without a certificate that can be revoked. All but the first two hold
-/// a private key.
-fn files_without_a_certificate(cert: &str, key: &str) -> Vec<String> {
+/// Files without a certificate that can be revoked, each with the line endings
+/// of Unix and of Windows. All but the first two hold a private key.
+fn files_without_a_certificate(cert_pem: &str, key_pem: &str) -> Vec<String> {
+    // On Windows, rcgen writes the line endings of Windows.
+    let [cert, key] = [cert_pem, key_pem].map(|pem| pem.replace("\r\n", "\n"));
     let body =
         |pem: &str| -> String { pem.lines().filter(|line| !line.starts_with('-')).collect() };
-    vec![
+    let contents = [
         "placeholder\n".to_owned(),
         cert.replace("CERTIFICATE", "CERTIFICATE REQUEST"),
-        key.to_owned(),
+        key.clone(),
         // The wrong label.
         format!(
             "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
-            body(key)
+            body(&key)
         ),
         // No end of the certificate.
         format!("{}{key}", cert.replace("-----END CERTIFICATE-----\n", "")),
-    ]
+    ];
+    let windows = contents.clone().map(|text| text.replace('\n', "\r\n"));
+    [contents, windows].concat()
 }
 
 #[tokio::test]
