@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::Result;
 use secrecy::SecretString;
 
-use crate::account_key::resolve_account_key_password;
+use crate::account_key::{refuse_blank_password_file, resolve_account_key_password};
 use crate::cli::{CertKeyAlgorithm, Cli, Commands};
 use crate::handlers::{
     cmd_account, cmd_deactivate, cmd_download_cert, cmd_finalize, cmd_generate_config,
@@ -235,9 +235,10 @@ fn unexpected_context_command(name: &str) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails if the password file cannot be read, key generation or PEM encoding
-/// fails, scrypt encryption fails or panics, or the key cannot be written (for
-/// example because the file exists and `force` is false).
+/// Fails if the password file cannot be read or its first line is blank, key
+/// generation or PEM encoding fails, scrypt encryption fails or panics, or the
+/// key cannot be written (for example because the file exists and `force` is
+/// false).
 // cancel-safe before the final `spawn_blocking` write, NOT cancel-safe once it
 // is spawned: the detached blocking task may create the secret file after the
 // caller has gone away. Inherits `cmd_generate_key`'s contract verbatim.
@@ -254,6 +255,11 @@ pub(crate) async fn handle_generate_key(
         cli.account_key_password_file.as_deref(),
     )
     .await?;
+    refuse_blank_password_file(
+        pw.as_ref(),
+        cli.account_key_password_file.as_deref(),
+        "--account-key-password-file",
+    )?;
     cmd_generate_key(
         &cli.account_key,
         algorithm,
@@ -374,9 +380,9 @@ pub(crate) async fn handle_finalize(cli: &Cli, args: FinalizeDispatch<'_>) -> Re
 ///
 /// # Errors
 ///
-/// Fails if the password file cannot be read, the new key cannot be loaded,
-/// `build_client` fails, the account lookup or creation fails, or the CA
-/// rejects the key change.
+/// Fails if the password file cannot be read or its first line is blank, the
+/// new key cannot be loaded, `build_client` fails, the account lookup or
+/// creation fails, or the CA rejects the key change.
 // NOT cancel-safe: rotates account key on CA. Drop after key-change POST
 // but before caller saves the new key reference leaves account using new
 // key with no local record.
@@ -395,4 +401,77 @@ pub(crate) async fn handle_key_rollover(
         agree_tos,
     )
     .await
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::panic_in_result_fn,
+    reason = "a test fails by panicking and has no published docs"
+)]
+mod tests {
+    use super::handle_simple_command;
+    use crate::account_key::load_account_key_with_password;
+    use crate::cli::Cli;
+    use anyhow::{Context as _, Result};
+    use std::fs;
+
+    #[tokio::test]
+    async fn generate_key_refuses_blank_password_file() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let key_path = tmp.path().join("account.key");
+        let password_file = tmp.path().join("password.txt");
+        fs::write(&password_file, "\n")?;
+        let cli = <Cli as clap::Parser>::try_parse_from([
+            "acme-client-rs",
+            "--silent",
+            "--account-key",
+            &key_path.display().to_string(),
+            "--account-key-password-file",
+            &password_file.display().to_string(),
+            "generate-key",
+        ])?;
+
+        let err = handle_simple_command(&cli, &cli.command)
+            .await
+            .err()
+            .context("generate-key must refuse a blank password file")?;
+        assert!(
+            format!("{err:#}").contains("password"),
+            "error must mention the blank password: {err:#}"
+        );
+        assert!(
+            !key_path.exists(),
+            "no account key may be written for a blank password file"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generate_key_with_password_file_is_encrypted() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let key_path = tmp.path().join("account.key");
+        let password_file = tmp.path().join("password.txt");
+        fs::write(&password_file, "hunter2\n")?;
+        let cli = <Cli as clap::Parser>::try_parse_from([
+            "acme-client-rs",
+            "--silent",
+            "--account-key",
+            &key_path.display().to_string(),
+            "--account-key-password-file",
+            &password_file.display().to_string(),
+            "generate-key",
+        ])?;
+
+        handle_simple_command(&cli, &cli.command).await?;
+        let pem = fs::read_to_string(&key_path)?;
+        assert!(
+            pem.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----"),
+            "generated key must be encrypted: {pem}"
+        );
+        let key = load_account_key_with_password(&key_path, Some("hunter2")).await?;
+        assert!(key.jwk()?.get("kty").is_some(), "key must load");
+        Ok(())
+    }
 }

@@ -29,6 +29,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use super::finalize::{Issued, persist_pair, recovery_command};
 use super::{RunContext, cmd_run};
 use crate::cli::{Cli, Commands};
+use crate::run_dispatch::handle_simple_command;
 use crate::test_support::{CapturedRequest, Route, collect_captured, spawn_mock};
 
 const OLD_KEY: &str = "old key, not a real one\n";
@@ -426,6 +427,40 @@ async fn generated_account_key_refuses_blank_password_file() -> Result<()> {
         "no account key may be written"
     );
     assert!(flow.orders()?.is_empty(), "no order may be placed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn key_rollover_refuses_blank_new_key_password_file_before_contacting_ca() -> Result<()> {
+    let flow = Flow::new().await?;
+    let new_key = AccountKey::generate(KeyAlgorithm::Es256)?;
+    let new_key_path = flow.path("new-account.key");
+    fs::write(&new_key_path, new_key.to_pkcs8_pem()?)?;
+    let password_file = flow.path("new-password.txt");
+    fs::write(&password_file, "\n")?;
+    let directory = format!("{}/directory", flow.base);
+    let account_key = flow.path("account.key").display().to_string();
+    let cli = <Cli as clap::Parser>::try_parse_from([
+        "acme-client-rs",
+        "--insecure",
+        "--silent",
+        "--directory",
+        &directory,
+        "--account-key",
+        &account_key,
+        "key-rollover",
+        "--new-key",
+        &new_key_path.display().to_string(),
+        "--new-key-password-file",
+        &password_file.display().to_string(),
+    ])?;
+
+    let err = error_of(handle_simple_command(&cli, &cli.command).await);
+    assert!(err.contains("password"), "{err}");
+    assert!(
+        collect_captured(&flow.requests)?.is_empty(),
+        "the CA may not be contacted"
+    );
     Ok(())
 }
 
