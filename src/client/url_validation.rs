@@ -28,6 +28,15 @@ pub(super) const MAX_ACME_URL_LEN: usize = 8000;
 /// Hostnames (non-literal) are NOT resolved here — that check happens
 /// connect-time inside `SsrfSafeResolver`, which closes the DNS-rebinding
 /// race that synchronous resolution would leave open.
+///
+/// # Errors
+///
+/// Fails if `url` exceeds `MAX_ACME_URL_LEN` bytes, is not parseable as a URL,
+/// uses a scheme other than `http`/`https`, contains userinfo, uses `http`
+/// when `tls` is `RequireHttps` or for a non-loopback host, or is an IP
+/// literal that `is_private_or_special_ip` classifies as private/special when
+/// `net` is `PublicOnly` and `tls` is `RequireHttps` (`AllowHttpLoopback`
+/// implies `AllowPrivate`).
 pub(crate) fn validate_acme_url(url: &str, tls: TlsPolicy, net: NetworkPolicy) -> Result<()> {
     if url.len() > MAX_ACME_URL_LEN {
         bail!(
@@ -93,6 +102,10 @@ pub(crate) fn validate_acme_url(url: &str, tls: TlsPolicy, net: NetworkPolicy) -
 ///
 /// Thin wrapper over `validate_acme_url` that also emits the
 /// loopback-testing warning when `http://` is permitted via `--insecure`.
+///
+/// # Errors
+///
+/// Fails with the same conditions as `validate_acme_url`.
 pub(crate) fn validate_directory_url(url: &str, tls: TlsPolicy, net: NetworkPolicy) -> Result<()> {
     validate_acme_url(url, tls, net).with_context(|| format!("invalid directory URL {url:?}"))?;
     if reqwest::Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "http") {
@@ -108,6 +121,13 @@ pub(crate) fn validate_directory_url(url: &str, tls: TlsPolicy, net: NetworkPoli
 /// LDH labels only, no wildcard (`*`), no underscore (`_`),
 /// no trailing dot, A-label (Punycode) form if non-ASCII source,
 /// ASCII-lowercase, total length ≤ 253 octets, ≥ 1 label.
+///
+/// # Errors
+///
+/// Fails if `name` is empty, longer than 253 bytes, non-ASCII, ends with `.`,
+/// or contains `*` or `_`; or if any dot-separated label is empty, longer
+/// than 63 bytes, has a non-alphanumeric first or last byte, or contains a
+/// byte outside `[A-Za-z0-9-]`.
 pub(crate) fn validate_issuer_domain_name(name: &str) -> Result<String> {
     if name.is_empty() {
         bail!("issuer-domain-name is empty");
@@ -161,6 +181,12 @@ pub(crate) fn validate_issuer_domain_name(name: &str) -> Result<String> {
 /// value grammar forbids literal `;` (TXT structural separator), control
 /// chars, space, DEL. RFC 9110 §4.2.4 forbids userinfo. Fragments are
 /// stripped from a URI's identity, so we reject them too.
+///
+/// # Errors
+///
+/// Fails if `uri` is empty, longer than `MAX_ACME_URL_LEN` bytes, non-ASCII,
+/// contains `;`, or contains a byte below `0x21` or equal to `0x7f`; or if
+/// `reqwest::Url::parse` rejects it, or it contains userinfo or a fragment.
 pub(crate) fn validate_account_uri(uri: &str) -> Result<String> {
     if uri.is_empty() {
         bail!("accounturi is empty");
@@ -197,6 +223,11 @@ pub(crate) fn validate_account_uri(uri: &str) -> Result<String> {
 ///
 /// Priority-1 (RFC contract): `value = *(%x21-3A / %x3C-7E)` —
 /// printable ASCII excluding space (`%x20`), semicolon (`%x3B`), and DEL (`%x7F`).
+///
+/// # Errors
+///
+/// Fails if `value` is empty or contains a byte that is neither in
+/// `0x21..=0x3A` nor in `0x3C..=0x7E`.
 pub(crate) fn validate_caa_parameter_value(value: &str) -> Result<&str> {
     if value.is_empty() {
         bail!("CAA parameter value is empty");

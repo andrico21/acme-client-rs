@@ -62,8 +62,10 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs))
 }
 
+/// Media type of the signed JWS request body (RFC 8555 §6.2).
 const JOSE_CONTENT_TYPE: &str = "application/jose+json";
 
+/// ACME protocol client holding the immutable directory and mutable session transport.
 pub(crate) struct AcmeClient {
     /// Immutable after construction (RFC 8555 §7.1.1).
     directory: Directory,
@@ -80,7 +82,9 @@ pub(crate) struct AcmeClient {
 /// learned an account URL (e.g. from a same-process ARI precheck).
 #[derive(Clone, Copy)]
 enum SigningMode {
+    /// Use KID when `account_url` is set, otherwise the inline JWK.
     Auto,
+    /// Always sign with the inline JWK, ignoring any cached `account_url`.
     ForceJwk,
 }
 
@@ -88,15 +92,23 @@ enum SigningMode {
 /// methods can borrow `&self.directory.X` (URLs) and `&mut self.transport`
 /// at the same call site without a borrow conflict.
 struct Transport {
+    /// HTTP client configured with the session's TLS and network policies.
     http: reqwest::Client,
+    /// Account key used to sign outgoing JWS requests and build the public JWK.
     account_key: AccountKey,
+    /// Cached single-use Replay-Nonce; `None` means the next signed request fetches one.
     nonce: Option<String>,
+    /// Account URL used as the JWS `kid`; `None` until an account URL is known.
     account_url: Option<Url>,
+    /// Whether `--insecure` was selected: disables TLS certificate verification
+    /// and permits `http://` on loopback (testing only).
     insecure: bool,
+    /// Whether private and special-purpose network addresses are allowed.
     allow_private: bool,
 }
 
 impl Transport {
+    /// Derive the TLS and network policies from the stored client flags.
     const fn url_policies(&self) -> (TlsPolicy, NetworkPolicy) {
         policies_from_cli_flags(NetFlags {
             insecure: self.insecure,
@@ -106,6 +118,12 @@ impl Transport {
 
     // ── Nonce management (RFC 8555 §7.2) ────────────────────────────────
 
+    /// Fetch a fresh nonce from the directory's `newNonce` endpoint via HEAD.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `new_nonce` fails URL validation, the HTTP request fails, or
+    /// the response lacks a valid ASCII `Replay-Nonce` header.
     // NOT cancel-safe: HEAD newNonce consumes a server nonce; drop mid-flight
     // leaks a nonce slot until the CA's TTL expires.
     async fn fetch_nonce(&self, new_nonce: &Url) -> Result<String> {
@@ -134,6 +152,11 @@ impl Transport {
         Ok(nonce)
     }
 
+    /// Return the cached nonce, fetching a fresh one when the cache is empty.
+    ///
+    /// # Errors
+    ///
+    /// Fails only when the cache is empty and [`Self::fetch_nonce`] fails.
     // NOT cancel-safe: pops cached nonce or calls fetch_nonce; cancellation
     // mid-fetch leaks a nonce.
     async fn get_nonce(&mut self, new_nonce: &Url) -> Result<String> {
@@ -143,6 +166,7 @@ impl Transport {
         }
     }
 
+    /// Cache the `Replay-Nonce` response header, if present and valid ASCII.
     fn save_nonce(&mut self, headers: &HeaderMap) {
         if let Some(val) = headers.get("replay-nonce")
             && let Ok(text) = val.to_str()
@@ -161,6 +185,10 @@ impl Transport {
     /// [`Self::signed_request_force_jwk`] instead — RFC 8555 §6.2 forbids `kid`
     /// on `newAccount` regardless of any cached account URL on the same
     /// client instance.
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as [`Self::signed_request_inner`].
     // NOT cancel-safe: consumes a nonce and may mutate server state (account,
     // order, authz, challenge). Drop mid-POST leaves CA-side state partially
     // updated; retry with fresh nonce is the only recovery.
@@ -181,6 +209,10 @@ impl Transport {
     /// This entry point exists so a single client instance can be reused
     /// for multiple newAccount calls (e.g. after an ARI precheck stashed
     /// an account URL) without violating §6.2.
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as [`Self::signed_request_inner`].
     // NOT cancel-safe: same as `signed_request`.
     async fn signed_request_force_jwk(
         &mut self,
@@ -192,6 +224,12 @@ impl Transport {
             .await
     }
 
+    /// Sign and POST `payload` to `url`, retrying once on `badNonce`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `url` fails URL validation, nonce retrieval or JWS signing
+    /// fails, the HTTP request fails, or reading the response body fails.
     // NOT cancel-safe: see `signed_request`.
     async fn signed_request_inner(
         &mut self,
@@ -265,6 +303,12 @@ impl AcmeClient {
     /// When `danger_accept_invalid_certs` is `true`, TLS certificate
     /// verification is disabled.  **Only use for testing** (e.g. Pebble).
     /// `connect_timeout_secs` is forwarded to the HTTP client.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the directory URL or any advertised endpoint URL fails
+    /// validation, building the HTTP client fails, the GET fails, the server
+    /// returns a non-2xx status, or the body is not a valid directory object.
     // cancel-safe: GET /directory is idempotent and read-only.
     pub(crate) async fn new(
         directory_url: &str,
@@ -338,14 +382,18 @@ impl AcmeClient {
 
     // ── Accessors ───────────────────────────────────────────────────────
 
+    /// Set the account URL used as the JWS `kid` on subsequent signed requests;
+    /// `newAccount` requests still sign with the inline JWK.
     pub(crate) fn set_account_url(&mut self, url: Url) {
         self.transport.account_url = Some(url);
     }
 
+    /// Return the account URL as a string, or `None` if no account URL is set.
     pub(crate) fn account_url(&self) -> Option<&str> {
         self.transport.account_url.as_ref().map(Url::as_str)
     }
 
+    /// Borrow the account signing key used for JWS signing and key authorizations.
     pub(crate) const fn account_key(&self) -> &AccountKey {
         &self.transport.account_key
     }
@@ -356,6 +404,13 @@ impl AcmeClient {
     ///
     /// If `eab` is `Some((kid, hmac_key))`, an External Account Binding
     /// (RFC 8555 §7.3.4) is included in the request.
+    ///
+    /// # Errors
+    ///
+    /// Fails if EAB signing fails, the server requires EAB but none was given,
+    /// request serialization or the signed POST fails, the CA returns an HTTP
+    /// error, the `Location` header is missing, invalid, or rejected by policy,
+    /// or the response body is not a valid account object.
     // NOT cancel-safe: POST newAccount creates/looks-up account on CA. Drop
     // mid-flight may leave a half-registered account; caller must re-issue with
     // onlyReturnExisting=true to recover.
@@ -421,6 +476,13 @@ impl AcmeClient {
     /// Unlike [`AcmeClient::create_account`] this sends no `termsOfServiceAgreed`,
     /// so it cannot accept a CA's terms on the operator's behalf. Commands whose
     /// intent is read or maintenance use this; registration stays explicit.
+    ///
+    /// # Errors
+    ///
+    /// Fails if request serialization or the signed POST fails, if the CA
+    /// answers `accountDoesNotExist` or another HTTP error, or if the
+    /// `Location` header is missing, invalid, or rejected by policy, or the
+    /// body is not a valid account object.
     // NOT cancel-safe: nonce-consuming POST. No account is created either way,
     // so a cancelled lookup is safe to retry.
     pub(crate) async fn lookup_account(&mut self) -> Result<Account> {
@@ -468,6 +530,11 @@ impl AcmeClient {
     }
 
     /// Deactivate the current account (RFC 8555 §7.3.6).
+    ///
+    /// # Errors
+    ///
+    /// Fails if no account URL is set, request serialization or the signed POST
+    /// fails, the CA returns an HTTP error, or the body is not a valid account.
     // NOT cancel-safe: irreversibly deactivates the account on the CA.
     pub(crate) async fn deactivate_account(&mut self) -> Result<Account> {
         let url: Url = self
@@ -491,6 +558,12 @@ impl AcmeClient {
     // ── Order operations (RFC 8555 §7.4) ────────────────────────────────
 
     /// Submit a new order.  Returns `(order, order_url)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if building or sending the order request fails, the CA returns an
+    /// HTTP error, the `Location` header is missing, invalid, or rejected by
+    /// policy, or the body is not a valid order.
     // NOT cancel-safe: creates a new order on the CA (rate-limit consuming).
     pub(crate) async fn new_order(
         &mut self,
@@ -508,6 +581,13 @@ impl AcmeClient {
     /// `replaces` is the ARI certID of the certificate being replaced. Returns
     /// `None` if the CA answers `alreadyReplaced`: it has issued, or is
     /// issuing, a replacement, so only an order without `replaces` can succeed.
+    ///
+    /// # Errors
+    ///
+    /// Fails if building or sending the order request fails, or the response
+    /// is an HTTP error, has a missing, invalid, or policy-rejected `Location`
+    /// header, or is not a valid order. An `alreadyReplaced` client-error
+    /// response returns `Ok(None)`.
     // NOT cancel-safe: creates a new (replaces) order on the CA per RFC 9773.
     pub(crate) async fn new_order_replacing(
         &mut self,
@@ -530,6 +610,11 @@ impl AcmeClient {
         self.read_new_order(&resp).map(Some)
     }
 
+    /// Serialize a new-order request and POST it to the directory's `newOrder` URL.
+    ///
+    /// # Errors
+    ///
+    /// Fails if serializing the request or the signed POST fails.
     // NOT cancel-safe: inner POST newOrder; same semantics as new_order.
     async fn post_new_order(
         &mut self,
@@ -558,6 +643,13 @@ impl AcmeClient {
             .await
     }
 
+    /// Validate a new-order response and extract the order and its URL.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the response has an HTTP error status, the `Location` header
+    /// is missing, invalid, or rejected by policy, or the body is not a valid
+    /// order.
     fn read_new_order(&self, resp: &AcmeResponse) -> Result<(Order, Url)> {
         resp.ensure_success()?;
 
@@ -571,6 +663,11 @@ impl AcmeClient {
     }
 
     /// Finalize an order by submitting a CSR (RFC 8555 §7.4).
+    ///
+    /// # Errors
+    ///
+    /// Fails if serializing the request or the signed POST fails, the CA
+    /// returns an HTTP error, or the body is not a valid order.
     // NOT cancel-safe: submits CSR; CA begins issuance. Drop mid-flight may
     // still produce a certificate on the CA side that the client never sees.
     pub(crate) async fn finalize_order(
@@ -591,6 +688,10 @@ impl AcmeClient {
     }
 
     /// Poll an order's current status (POST-as-GET).
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as [`Self::poll_order_with_retry_after`].
     // NOT cancel-safe: POST-as-GET still consumes a nonce, but order state is
     // unaffected; safe to retry.
     pub(crate) async fn poll_order(&mut self, order_url: &Url) -> Result<Order> {
@@ -599,6 +700,11 @@ impl AcmeClient {
 
     /// Poll an order's current status, returning the server-suggested
     /// `Retry-After` delay (RFC 8555 §7.4 / RFC 9110 §10.2.3) if present.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the signed POST fails, the CA returns an HTTP error, or the
+    /// body is not a valid order.
     // NOT cancel-safe: consumes a nonce per poll; order state read-only but
     // nonce leakage on cancel.
     pub(crate) async fn poll_order_with_retry_after(
@@ -619,6 +725,11 @@ impl AcmeClient {
     // ── Authorization & challenge (RFC 8555 §7.5) ───────────────────────
 
     /// Fetch an authorization object (POST-as-GET).
+    ///
+    /// # Errors
+    ///
+    /// Fails for the same reasons as
+    /// [`Self::get_authorization_with_retry_after`].
     // NOT cancel-safe: nonce-consuming POST-as-GET; authz state read-only.
     pub(crate) async fn get_authorization(&mut self, authz_url: &Url) -> Result<Authorization> {
         Ok(self.get_authorization_with_retry_after(authz_url).await?.0)
@@ -627,6 +738,11 @@ impl AcmeClient {
     /// Fetch an authorization, returning the server-suggested `Retry-After`
     /// delay (RFC 8555 §7.5.1) if present. Mirrors the `poll_order` /
     /// `poll_order_with_retry_after` pair.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the signed POST fails, the CA returns an HTTP error, or the body
+    /// is not a valid authorization.
     // NOT cancel-safe: nonce-consuming POST-as-GET; authz state read-only.
     pub(crate) async fn get_authorization_with_retry_after(
         &mut self,
@@ -647,6 +763,11 @@ impl AcmeClient {
     /// Indicate to the server that a challenge is ready (RFC 8555 §7.5.1).
     ///
     /// The payload is an empty JSON object `{}`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the signed POST fails, the CA returns an HTTP error, or the
+    /// body is not a valid challenge.
     // NOT cancel-safe: triggers CA-side validation attempt; drop mid-flight
     // may still cause the CA to attempt validation against the deployed token.
     pub(crate) async fn respond_to_challenge(&mut self, challenge_url: &Url) -> Result<Challenge> {
@@ -662,6 +783,11 @@ impl AcmeClient {
     // ── Certificate (RFC 8555 §7.4.2, §7.6) ────────────────────────────
 
     /// Download the issued certificate chain (POST-as-GET).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the signed POST fails, the CA returns an HTTP error, or the
+    /// response body is not valid UTF-8.
     // NOT cancel-safe: nonce-consuming POST-as-GET; cert payload itself is
     // immutable, so retry is safe.
     pub(crate) async fn download_certificate(&mut self, cert_url: &Url) -> Result<String> {
@@ -679,6 +805,12 @@ impl AcmeClient {
     /// Replaces the current signing key with `new_key`.  The request is a
     /// nested JWS: the outer JWS is signed by the **old** (current) key
     /// and the inner JWS is signed by the **new** key.
+    ///
+    /// # Errors
+    ///
+    /// Fails if no account URL is set, building the inner payload or JWS fails
+    /// (JWK conversion, serialization, signing), the signed POST fails, or the
+    /// CA returns an HTTP error.
     // NOT cancel-safe: rotates the account key on the CA. Drop mid-flight may
     // leave the CA with the new key active while the client still believes it
     // holds the old one - manual reconciliation required.
@@ -721,6 +853,13 @@ impl AcmeClient {
     ///
     /// Sends a POST to the `newAuthz` endpoint before creating an order.
     /// Returns `(authorization, authz_url)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the directory has no `newAuthz` URL, serialization or the
+    /// signed POST fails, the CA returns an HTTP error, the `Location` header
+    /// is missing, invalid, or rejected by policy, or the body is not a valid
+    /// authorization.
     // NOT cancel-safe: creates a new authz on the CA (pre-authorization flow).
     pub(crate) async fn new_authorization(
         &mut self,
@@ -752,6 +891,11 @@ impl AcmeClient {
     }
 
     /// Revoke a certificate (RFC 8555 §7.6).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the directory has no `revokeCert` URL, serialization or the
+    /// signed POST fails, or the CA returns an HTTP error.
     // NOT cancel-safe: irreversibly revokes the certificate. CA may complete
     // revocation even if the client drops mid-flight.
     pub(crate) async fn revoke_certificate(
@@ -787,6 +931,18 @@ impl AcmeClient {
     /// — it MUST NOT be a POST-as-GET, and it MUST NOT require an account.
     /// This means the call does not consume a nonce and is safe to issue
     /// before `create_account`.
+    ///
+    /// Only integer delta-seconds are parsed from `Retry-After`; an HTTP-date
+    /// or malformed value yields `None`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the directory has no `renewalInfo` URL, the certificate cannot
+    /// be parsed or its Authority Key Identifier is missing, unparseable, or
+    /// has no `keyIdentifier`, the renewalInfo URL is a cannot-be-a-base URL
+    /// or fails URL validation, the GET fails or reading its body fails, the CA
+    /// returns an HTTP error, the body is not a valid renewal-info object, or
+    /// the suggested window has invalid RFC 3339 timestamps or `end <= start`.
     // cancel-safe: unauthenticated GET; no nonce consumption, no server-side
     // state mutation.
     pub(crate) async fn get_renewal_info(
@@ -863,6 +1019,12 @@ impl AcmeClient {
 ///
 /// - AKI = raw bytes of the keyIdentifier from the Authority Key Identifier extension
 /// - Serial = DER encoding of the certificate's serial number (as a signed INTEGER)
+///
+/// # Errors
+///
+/// Fails if `cert_der` is not a valid X.509 certificate, the certificate has
+/// no Authority Key Identifier extension, that extension cannot be parsed,
+/// or it has no `keyIdentifier`.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "the enum belongs to x509-parser and may grow"

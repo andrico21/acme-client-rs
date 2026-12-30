@@ -6,13 +6,16 @@
 
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Classify an IP as "must not be reached by an ACME client" unless the
+/// Classifies an IP as "must not be reached by an ACME client" unless the
 /// operator explicitly opted in.
 ///
-/// Covers loopback, RFC1918, link-local
-/// (incl. cloud metadata at 169.254.169.254), CGNAT, multicast, broadcast,
-/// reserved/documentation ranges, IPv6 loopback/ULA/link-local/multicast,
-/// and IPv4-mapped IPv6 (a common SSRF bypass).
+/// Covers loopback, RFC1918 private, link-local (incl. cloud metadata at
+/// 169.254.169.254), unspecified, multicast, broadcast, documentation,
+/// CGNAT, IETF protocol assignments, benchmarking, and reserved IPv4
+/// ranges; IPv6 loopback, unspecified, ULA, link-local, multicast, and
+/// documentation; IPv4-mapped IPv6 (a common SSRF bypass); and NAT64
+/// well-known-prefix (`64:ff9b::/96`) or IPv4-compatible (`::/96`) IPv6
+/// addresses whose embedded IPv4 is itself private or special.
 pub(crate) const fn is_private_or_special_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_private_or_special_ipv4(v4),
@@ -25,6 +28,12 @@ pub(crate) const fn is_private_or_special_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Classifies an IPv4 address as private or special-purpose.
+///
+/// Matches loopback, RFC1918 private, link-local, multicast, broadcast,
+/// unspecified, documentation, CGNAT (RFC 6598, `100.64.0.0/10`), IETF
+/// protocol assignments (RFC 6890, `192.0.0.0/24`), benchmarking (RFC 2544,
+/// `198.18.0.0/15`), and reserved (RFC 1112, `240.0.0.0/4`) ranges.
 const fn is_private_or_special_ipv4(ip: Ipv4Addr) -> bool {
     if ip.is_loopback()
         || ip.is_private()
@@ -56,6 +65,16 @@ const fn is_private_or_special_ipv4(ip: Ipv4Addr) -> bool {
     false
 }
 
+/// Classifies an IPv6 address as private or special-purpose.
+///
+/// Matches loopback, unspecified, multicast, unique local addresses (RFC 4193,
+/// `fc00::/7`), link-local (`fe80::/10`), documentation (RFC 3849,
+/// `2001:db8::/32`), and NAT64 well-known-prefix (RFC 6052, `64:ff9b::/96`)
+/// or deprecated IPv4-compatible (RFC 4291 §2.5.5.1, `::/96`) addresses when
+/// their embedded IPv4 is private or special.
+///
+/// IPv4-mapped addresses (`::ffff:0:0/96`) are not matched here;
+/// `is_private_or_special_ip` unwraps them before calling this function.
 const fn is_private_or_special_ipv6(ip: Ipv6Addr) -> bool {
     if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
         return true;
@@ -110,7 +129,8 @@ const fn embedded_ipv4(segments: [u16; 8]) -> Ipv4Addr {
 pub(crate) enum TlsPolicy {
     /// `https://` only (RFC 8555 §6.1 default).
     RequireHttps,
-    /// Permit `http://` for loopback hosts only — `--insecure`.
+    /// Permits `http://` for loopback hosts only and disables TLS certificate
+    /// verification — `--insecure`.
     AllowHttpLoopback,
 }
 
@@ -118,14 +138,23 @@ pub(crate) enum TlsPolicy {
 /// cannot be positionally swapped with `TlsPolicy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NetworkPolicy {
-    /// Reject private / loopback / link-local / special-purpose IP literals.
+    /// Rejects IPs for which `is_private_or_special_ip` is true (private,
+    /// loopback, link-local, special-purpose), both as URL literals and as
+    /// DNS-resolved addresses.
     PublicOnly,
-    /// Permit private/special IPs — `--allow-private-network` (also implied by
-    /// `TlsPolicy::AllowHttpLoopback`).
+    /// Permits private/special IPs — `--allow-private-network`.
+    ///
+    /// Also implied by `TlsPolicy::AllowHttpLoopback`: `policies_from_cli_flags`
+    /// selects it when `insecure` is set, and `validate_acme_url` grants it
+    /// whenever `tls` is `AllowHttpLoopback`.
     AllowPrivate,
 }
 
 impl TlsPolicy {
+    /// Maps the `--insecure` flag to a `TlsPolicy`.
+    ///
+    /// Returns `AllowHttpLoopback` when `insecure` is `true`, otherwise
+    /// `RequireHttps`.
     pub(crate) const fn from_insecure(insecure: bool) -> Self {
         if insecure {
             Self::AllowHttpLoopback
@@ -134,12 +163,20 @@ impl TlsPolicy {
         }
     }
 
+    /// Reports whether this policy disables TLS certificate verification.
+    ///
+    /// `AllowHttpLoopback` (from `--insecure`) returns `true`, so HTTPS
+    /// requests under that policy also accept invalid certificates.
     pub(crate) const fn accepts_invalid_certs(self) -> bool {
         matches!(self, Self::AllowHttpLoopback)
     }
 }
 
 impl NetworkPolicy {
+    /// Maps the `--allow-private-network` flag to a `NetworkPolicy`.
+    ///
+    /// Returns `AllowPrivate` when `allow_private` is `true`, otherwise
+    /// `PublicOnly`.
     pub(crate) const fn from_allow_private(allow_private: bool) -> Self {
         if allow_private {
             Self::AllowPrivate
@@ -148,6 +185,9 @@ impl NetworkPolicy {
         }
     }
 
+    /// Reports whether this policy permits private or special-purpose addresses.
+    ///
+    /// Returns `true` only for `AllowPrivate`; `PublicOnly` returns `false`.
     pub(crate) const fn allows_private(self) -> bool {
         matches!(self, Self::AllowPrivate)
     }
@@ -156,15 +196,23 @@ impl NetworkPolicy {
 /// CLI network-safety flags, named to make call sites swap-proof.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NetFlags {
+    /// Whether `insecure` is enabled (`--insecure`, `ACME_INSECURE`, or config
+    /// `insecure = true`): permits `http://` on loopback and disables TLS
+    /// certificate verification.
     pub insecure: bool,
+    /// Whether `allow_private_network` is enabled (`--allow-private-network`,
+    /// `ACME_ALLOW_PRIVATE_NETWORK`, or config): permits private and
+    /// special-purpose addresses.
     pub allow_private_network: bool,
 }
 
-/// Build (tls, network) policy pair from the CLI flags as a single call.
+/// Builds the `(tls, network)` policy pair from the CLI flags in one call.
 ///
-/// The
-/// canonical conversion used by every handler — keeps the bool→enum hop in one
-/// place so call sites read `let (tls, net) = policies_from_cli_flags(...)`.
+/// This is the canonical conversion used by every handler that contacts the
+/// ACME server and keeps the bool-to-enum mapping in one place. `--insecure`
+/// implies `NetworkPolicy::AllowPrivate` because the connect-time
+/// `SsrfSafeResolver` only sees `NetworkPolicy` and must also allow loopback,
+/// private, and other special-purpose hosts.
 pub(crate) const fn policies_from_cli_flags(flags: NetFlags) -> (TlsPolicy, NetworkPolicy) {
     let tls = TlsPolicy::from_insecure(flags.insecure);
     // --insecure implies private/loopback access: validate_acme_url and the
