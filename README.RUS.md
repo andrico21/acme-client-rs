@@ -91,20 +91,20 @@ acme-client-rs generate-key --algorithm ed25519
 
 ### Алгоритм ключа сертификата
 
-Закрытый ключ сертификата (используемый в CSR) отделён от ключа аккаунта. По умолчанию используется ECDSA P-256. Изменить можно с помощью `--cert-key-algorithm`:
+Закрытый ключ сертификата (используемый в CSR) отделён от ключа аккаунта. По умолчанию используется ECDSA P-384. Некоторые старые устройства поддерживают только P-256; для них используйте `ec-p256`. Изменить можно с помощью `--cert-key-algorithm`:
 
 ```sh
-# По умолчанию: ECDSA P-256
-acme-client-rs run --cert-key-algorithm ec-p256 ...
-
-# ECDSA P-384
+# По умолчанию: ECDSA P-384
 acme-client-rs run --cert-key-algorithm ec-p384 ...
+
+# ECDSA P-256
+acme-client-rs run --cert-key-algorithm ec-p256 ...
 
 # Ed25519
 acme-client-rs run --cert-key-algorithm ed25519 ...
 ```
 
-Поддерживаемые значения: `ec-p256` (P-256/SHA-256, по умолчанию), `ec-p384` (P-384/SHA-384), `ed25519`.
+Поддерживаемые значения: `ec-p256` (P-256/SHA-256), `ec-p384` (P-384/SHA-384, по умолчанию), `ed25519`.
 
 ### Вызов DNS-01
 
@@ -1346,7 +1346,7 @@ PEBBLE_VA_ALWAYS_VALID=1 pebble -config ./test/config/pebble-config.json
 | `--pre-authorize` | `false` | Предварительная авторизация идентификаторов через newAuthz перед созданием заказа (RFC 8555 Section 7.4.1) |
 | `--persist-policy <POLICY>` | - | Политика для записей dns-persist-01 (например, `wildcard` для области wildcard + поддомены) |
 | `--persist-until <TIMESTAMP>` | - | Unix-метка времени для параметра `persistUntil` в dns-persist-01 |
-| `--cert-key-algorithm <ALG>` | `ec-p256` | Алгоритм ключа сертификата для CSR: `ec-p256`, `ec-p384` или `ed25519` |
+| `--cert-key-algorithm <ALG>` | `ec-p384` | Алгоритм ключа сертификата для CSR: `ec-p256`, `ec-p384` или `ed25519` |
 | `--ari` | `false` | **Режим продления ARI (RFC 9773):** запрос рекомендуемого окна продления от сервера и пропуск выпуска, если окно ещё не открылось. При продлении поле `replaces` включается в заказ для связывания нового сертификата со старым. Переход на `--days`, если ARI недоступна. |
 | `--reissue-on-mismatch` | `false` | Разрешить перевыпуск при несовпадении запрошенных доменов с SAN существующего сертификата (по умолчанию: пропуск с предупреждением) |
 | `--print-cert` | `false` | Вывести PEM выпущенного сертификата в stdout после сохранения в файл |

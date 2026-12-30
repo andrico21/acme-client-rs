@@ -91,20 +91,20 @@ acme-client-rs generate-key --algorithm ed25519
 
 ### Certificate Key Algorithm
 
-The certificate private key (used in the CSR) is separate from the account key. By default, ECDSA P-256 is used. You can change it with `--cert-key-algorithm`:
+The certificate private key (used in the CSR) is separate from the account key. By default, ECDSA P-384 is used. Some old devices support only P-256; use `ec-p256` for them. You can change it with `--cert-key-algorithm`:
 
 ```sh
-# Default: ECDSA P-256
-acme-client-rs run --cert-key-algorithm ec-p256 ...
-
-# ECDSA P-384
+# Default: ECDSA P-384
 acme-client-rs run --cert-key-algorithm ec-p384 ...
+
+# ECDSA P-256
+acme-client-rs run --cert-key-algorithm ec-p256 ...
 
 # Ed25519
 acme-client-rs run --cert-key-algorithm ed25519 ...
 ```
 
-Supported values: `ec-p256` (P-256/SHA-256, default), `ec-p384` (P-384/SHA-384), `ed25519`.
+Supported values: `ec-p256` (P-256/SHA-256), `ec-p384` (P-384/SHA-384, default), `ed25519`.
 
 ### DNS-01 Challenge
 
@@ -1375,7 +1375,7 @@ Global options can be placed before or after the subcommand.
 | `--pre-authorize` | `false` | Pre-authorize identifiers via newAuthz before creating the order (RFC 8555 Section 7.4.1) |
 | `--persist-policy <POLICY>` | - | Policy for dns-persist-01 records (e.g., `wildcard` for wildcard + subdomain scope) |
 | `--persist-until <TIMESTAMP>` | - | Unix timestamp for dns-persist-01 `persistUntil` parameter |
-| `--cert-key-algorithm <ALG>` | `ec-p256` | Certificate key algorithm for CSR: `ec-p256`, `ec-p384`, or `ed25519` |
+| `--cert-key-algorithm <ALG>` | `ec-p384` | Certificate key algorithm for CSR: `ec-p256`, `ec-p384`, or `ed25519` |
 | `--ari` | `false` | **ARI renewal mode (RFC 9773):** query the server's suggested renewal window and skip issuance if the window has not opened. When renewing, the `replaces` field is included in the order to link the new cert to the old one. Falls back to `--days` if ARI is unavailable. |
 | `--reissue-on-mismatch` | `false` | Allow reissuance when requested domains differ from the existing certificate's SANs (default: skip with warning) |
 | `--print-cert` | `false` | Print the issued certificate PEM to stdout after saving to file |

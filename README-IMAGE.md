@@ -260,7 +260,7 @@ docker run --rm -v ./acme-data:/data andrico21/acme-client-rs \
 
 ### Certificate Key Algorithm
 
-The certificate private key (used in the CSR) is separate from the account key. By default ECDSA P-256 is used; change it with `--cert-key-algorithm`:
+The certificate private key (used in the CSR) is separate from the account key. By default ECDSA P-384 is used; some old devices support only P-256. Change it with `--cert-key-algorithm`:
 
 ```sh
 docker run --rm -p 80:80 -v ./acme-data:/data andrico21/acme-client-rs \
@@ -270,7 +270,7 @@ docker run --rm -p 80:80 -v ./acme-data:/data andrico21/acme-client-rs \
     --contact admin@example.com example.com
 ```
 
-Supported values: `ec-p256` (P-256/SHA-256, default), `ec-p384` (P-384/SHA-384), `ed25519`.
+Supported values: `ec-p256` (P-256/SHA-256), `ec-p384` (P-384/SHA-384, default), `ed25519`.
 
 ## Challenge Types
 
@@ -1096,7 +1096,7 @@ Global options can be placed before or after the subcommand.
 | `--pre-authorize` | `false` | Pre-authorize identifiers via newAuthz before creating the order (RFC 8555 §7.4.1) |
 | `--persist-policy <POLICY>` | - | Policy for dns-persist-01 records (e.g., `wildcard`) |
 | `--persist-until <TIMESTAMP>` | - | Unix timestamp for dns-persist-01 `persistUntil` |
-| `--cert-key-algorithm <ALG>` | `ec-p256` | Certificate key algorithm: `ec-p256`, `ec-p384`, or `ed25519` |
+| `--cert-key-algorithm <ALG>` | `ec-p384` | Certificate key algorithm: `ec-p256`, `ec-p384`, or `ed25519` |
 | `--ari` | `false` | **ARI renewal mode (RFC 9773):** query the server's suggested window; include `replaces` on renewal. Falls back to `--days`. |
 | `--reissue-on-mismatch` | `false` | Allow reissuance when requested domains differ from the existing cert's SANs |
 | `--print-cert` | `false` | Print the issued certificate PEM to stdout after saving |

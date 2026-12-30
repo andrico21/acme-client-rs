@@ -833,6 +833,38 @@ mod tests {
         assert!(!json_str.contains("PLAINTEXT-MUST-NOT-LEAK"));
     }
 
+    /// `run` and `show-config` must agree on the default certificate key.
+    #[test]
+    fn default_cert_key_is_p384() {
+        let (_, cli) = parse_cli(&["acme-client-rs", "run", "example.com"]);
+        let crate::cli::Commands::Run(args) = &cli.command else {
+            panic!("not a `run` command");
+        };
+        assert_eq!(args.cert_key_algorithm.to_string(), "ec-p384");
+
+        let cfg = Config {
+            global: GlobalConfig::default(),
+            run: RunConfig::default(),
+            account: AccountConfig::default(),
+        };
+        let (matches, cli) = parse_cli(&["acme-client-rs", "show-config"]);
+        let ir = build_ir(&RenderContext {
+            cli: &cli,
+            loaded_config: Some(&cfg),
+            matches: &matches,
+            verbose: true,
+            show_secrets: false,
+            config_mode: true,
+            config_path: None,
+        });
+        let run = ir.run.expect("run section populated");
+        let entry = run
+            .iter()
+            .find(|e| e.key == "cert_key_algorithm")
+            .expect("cert_key_algorithm in run IR");
+        assert_eq!(entry.text_value, "ec-p384");
+    }
+
     #[test]
     fn show_config_text_renders_unset_optional_as_not_set() {
         // (b) An unset optional renders "(not set)" in text mode.

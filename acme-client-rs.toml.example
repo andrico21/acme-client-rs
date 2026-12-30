@@ -230,8 +230,8 @@
 # Certificate key algorithm for CSR generation.
 # Supported values: "ec-p256" (ECDSA P-256), "ec-p384" (ECDSA P-384), "ed25519".
 # CLI: --cert-key-algorithm
-# Default: "ec-p256"
-# cert_key_algorithm = "ec-p256"
+# Default: "ec-p384"
+# cert_key_algorithm = "ec-p384"
 
 # Reissue the certificate if the requested domains differ from the existing
 # certificate's SANs. Without this, `run` skips reissuance when the cert is
