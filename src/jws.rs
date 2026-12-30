@@ -597,6 +597,10 @@ impl AccountKey {
     reason = "a test fails by panicking"
 )]
 mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     use super::*;
     use hmac::{Hmac, KeyInit as _, Mac as _};
     use secrecy::SecretSlice;

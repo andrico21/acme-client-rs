@@ -330,6 +330,12 @@ pub(crate) fn ensure_secret_perms(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 #[expect(clippy::panic, reason = "a test fails by panicking")]
+#[expect(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::panic_in_result_fn,
+    reason = "a test fails by panicking and has no published docs"
+)]
 mod tests {
     use super::*;
     use core::result;

@@ -830,6 +830,12 @@ impl Debug for RunArgs {
     clippy::expect_used,
     reason = "a test fails by panicking"
 )]
+#[expect(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::panic_in_result_fn,
+    reason = "a test fails by panicking and has no published docs"
+)]
 mod tests {
     use super::*;
     use crate::defaults::global;

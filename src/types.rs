@@ -977,6 +977,12 @@ pub(crate) struct RevokeCertRequest {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        clippy::panic_in_result_fn,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     use super::*;
 
     #[test]
@@ -1717,6 +1723,12 @@ mod proptests {
 
 #[cfg(test)]
 mod new_account_request_tests {
+    #![expect(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        clippy::panic_in_result_fn,
+        reason = "a test fails by panicking and has no published docs"
+    )]
 
     use super::NewAccountRequest;
 

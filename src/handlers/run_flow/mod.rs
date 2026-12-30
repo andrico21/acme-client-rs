@@ -241,6 +241,10 @@ pub(crate) async fn cmd_run(
 
 #[cfg(test)]
 mod poll_delay_tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     use super::next_poll_delay;
     use crate::defaults::polling::{ACME_RESOURCE_POLL, ACME_RESOURCE_POLL_MAX};
     use core::time::Duration;

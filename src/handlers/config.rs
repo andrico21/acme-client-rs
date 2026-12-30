@@ -783,6 +783,10 @@ fn render_text(ctx: &RenderContext<'_>, ir: &Ir) {
 #[cfg(test)]
 mod tests {
     #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test fails by panicking and has no published docs"
+    )]
+    #![expect(
         clippy::expect_used,
         clippy::panic,
         reason = "a test fails by panicking"

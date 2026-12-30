@@ -361,6 +361,12 @@ pub(crate) async fn cmd_download_cert(cli: &Cli, url: &str, output: &Path) -> Re
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        clippy::panic_in_result_fn,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     use super::cmd_list_profiles;
     use crate::cli::Cli;
     use crate::output;

@@ -253,6 +253,12 @@ pub(crate) async fn run_dns_hook_cleanup_silent(
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
+    #![expect(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        clippy::panic_in_result_fn,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     #![expect(clippy::panic, reason = "a test fails by panicking")]
 
     use super::*;

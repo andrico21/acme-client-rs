@@ -100,6 +100,12 @@ pub(crate) fn normalize_identifier(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        clippy::panic_in_result_fn,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     use super::decode_san_ip;
     use anyhow::Context as _;
     use core::net::IpAddr;

@@ -127,6 +127,12 @@ pub(crate) fn encrypt_private_key(key_pem: &str, password: &str) -> Result<Strin
 #[cfg(test)]
 mod tests {
     #![expect(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        clippy::panic_in_result_fn,
+        reason = "a test fails by panicking and has no published docs"
+    )]
+    #![expect(
         clippy::expect_used,
         clippy::unwrap_used,
         reason = "a test fails by panicking"

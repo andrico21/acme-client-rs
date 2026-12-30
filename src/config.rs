@@ -158,6 +158,10 @@ pub(crate) const fn generate_template() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     use super::*;
 
     /// SEC-07 regression: Debug-formatting a populated config must NOT leak
