@@ -81,3 +81,28 @@ pub(crate) async fn resolve_account_key_password(
     }
     Ok(None)
 }
+
+/// Refuses a password file whose first line was blank when no inline password was given.
+///
+/// `password` is the resolved password and `option` names the CLI flag used in
+/// the error message.
+///
+/// # Errors
+///
+/// Fails when `password` is `None` and `password_file` is `Some`, naming the
+/// file.
+pub(crate) fn refuse_blank_password_file(
+    password: Option<&secrecy::SecretString>,
+    password_file: Option<&Path>,
+    option: &str,
+) -> Result<()> {
+    if password.is_none()
+        && let Some(path) = password_file
+    {
+        anyhow::bail!(
+            "{option} {} has no password on its first line",
+            path.display()
+        );
+    }
+    Ok(())
+}

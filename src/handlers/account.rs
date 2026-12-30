@@ -7,7 +7,9 @@ use tokio::task;
 
 use anyhow::{Context as _, Result};
 
-use crate::account_key::{load_account_key_with_password, resolve_account_key_password};
+use crate::account_key::{
+    load_account_key_with_password, refuse_blank_password_file, resolve_account_key_password,
+};
 use crate::cli::{Cli, OutputFormat};
 use crate::csr::encrypt_private_key;
 use crate::jws::{AccountKey, KeyAlgorithm};
@@ -192,8 +194,9 @@ pub(crate) async fn cmd_deactivate(cli: &Cli) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails if reading the new key password file fails, the new key file cannot be
-/// read, parsed, or decrypted, or `build_client` fails (directory URL, current account
+/// Fails if reading the new key password file fails or its first line is blank,
+/// the new key file cannot be read, parsed, or decrypted, or `build_client`
+/// fails (directory URL, current account
 /// key/password, directory fetch, or invalid account URL); if account lookup
 /// fails (including no existing account) or creation fails (transport, CA
 /// rejection, EAB-required CA, or invalid account location/response JSON); or if
@@ -215,6 +218,11 @@ pub(crate) async fn cmd_key_rollover(
         new_key_password_file,
     )
     .await?;
+    refuse_blank_password_file(
+        pw.as_ref(),
+        new_key_password_file,
+        "--new-key-password-file",
+    )?;
     let new_key =
         load_account_key_with_password(new_key_path, pw.as_ref().map(ExposeSecret::expose_secret))
             .await?;

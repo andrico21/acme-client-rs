@@ -29,6 +29,10 @@ are documented only in git history and GitHub releases.
 
 ### Fixed
 
+- **`generate-key` wrote an unencrypted account key when
+  `--account-key-password-file` had a blank first line, and `key-rollover`
+  accepted a blank `--new-key-password-file`.** Both now refuse it before
+  writing the key or contacting the CA.
 - `--cert-key-algorithm` in `--help` now marks `ec-p384` as the default
   instead of `ec-p256`.
 - **`--reuse-key` pointing at the account key was accepted and used as the

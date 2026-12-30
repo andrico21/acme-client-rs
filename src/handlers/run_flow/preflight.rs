@@ -15,7 +15,7 @@ use crate::path_guard;
 use anyhow::{Context as _, Result};
 use tracing::info;
 
-use crate::account_key::resolve_account_key_password;
+use crate::account_key::{refuse_blank_password_file, resolve_account_key_password};
 use crate::cli::{Cli, RunArgs};
 use crate::handlers::account::cmd_generate_key;
 
@@ -34,7 +34,8 @@ use crate::handlers::account::cmd_generate_key;
 /// `/sys`, a `.ssh` component, an empty path, or a symlink loop; Linux only),
 /// if a configured hook cannot be resolved or inspected (Unix only), if hook
 /// violations are found without `--unsafe-hooks`, if auto-generating the
-/// account key fails to generate, encrypt, or write it, or if `--cert-output`
+/// account key is refused for a blank password file or fails to generate,
+/// encrypt, or write it, or if `--cert-output`
 /// does not exist while `--key-output` does and neither `--reuse-key` nor
 /// `--force` is set.
 // NOT cancel-safe: writes account-key file via cmd_generate_key.
@@ -75,14 +76,12 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
         )
         .await
         .context("failed to auto-generate account key")?;
-        if password.is_none()
-            && let Some(path) = cli.account_key_password_file.as_deref()
-        {
-            anyhow::bail!(
-                "failed to auto-generate account key: --account-key-password-file {} has no password on its first line",
-                path.display()
-            );
-        }
+        refuse_blank_password_file(
+            password.as_ref(),
+            cli.account_key_password_file.as_deref(),
+            "--account-key-password-file",
+        )
+        .context("failed to auto-generate account key")?;
         cmd_generate_key(
             &cli.account_key,
             args.account_key_algorithm,
