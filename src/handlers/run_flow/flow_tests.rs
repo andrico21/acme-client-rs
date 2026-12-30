@@ -33,7 +33,7 @@ use crate::cli::{Cli, Commands};
 use crate::run_dispatch::handle_simple_command;
 #[cfg(unix)]
 use crate::test_support::{CapturedLog, write_hook};
-use crate::test_support::{CapturedRequest, Route, collect_captured, spawn_mock};
+use crate::test_support::{CapturedRequest, Route, collect_captured, hook_dir, spawn_mock};
 #[cfg(unix)]
 use tracing::subscriber;
 
@@ -213,7 +213,7 @@ impl Flow {
         }
 
         let flow = Self {
-            tmp: tempfile::tempdir()?,
+            tmp: hook_dir()?,
             base,
             issued,
             requests: spawn_mock(listener, routes),

@@ -273,6 +273,8 @@ mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
     use crate::test_support::CapturedLog;
+    #[cfg(unix)]
+    use crate::test_support::{hook_dir, write_hook};
     use core::panic::AssertUnwindSafe;
     use std::fs;
     use std::fs::File;
@@ -299,19 +301,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_all_sync_invokes_dns_hook_with_cleanup_action() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let tmp = tempfile::tempdir()?;
+        let tmp = hook_dir()?;
         let log = tmp.path().join("hook.log");
         let hook = tmp.path().join("hook.sh");
-        fs::write(
+        write_hook(
             &hook,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$ACME_ACTION:$ACME_DOMAIN:$ACME_TXT_NAME\" >> {}\n",
                 log.display()
             ),
         )?;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
 
         let reg = CleanupRegistry::new();
         let _handle = reg.register(CleanupAction::DnsRecord {
@@ -340,11 +339,13 @@ mod tests {
     fn run_one_refuses_hook_made_world_writable_after_registration() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let tmp = tempfile::tempdir()?;
+        let tmp = hook_dir()?;
         let log = tmp.path().join("hook.log");
         let hook = tmp.path().join("hook.sh");
-        fs::write(&hook, format!("#!/bin/sh\necho ran >> {}\n", log.display()))?;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+        write_hook(
+            &hook,
+            &format!("#!/bin/sh\necho ran >> {}\n", log.display()),
+        )?;
 
         let reg = CleanupRegistry::new();
         let _handle = reg.register(CleanupAction::DnsRecord {
@@ -372,11 +373,13 @@ mod tests {
     fn run_one_runs_world_writable_hook_under_unsafe_hooks() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let tmp = tempfile::tempdir()?;
+        let tmp = hook_dir()?;
         let log = tmp.path().join("hook.log");
         let hook = tmp.path().join("hook.sh");
-        fs::write(&hook, format!("#!/bin/sh\necho ran >> {}\n", log.display()))?;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+        write_hook(
+            &hook,
+            &format!("#!/bin/sh\necho ran >> {}\n", log.display()),
+        )?;
 
         let reg = CleanupRegistry::new();
         let _handle = reg.register(CleanupAction::DnsRecord {

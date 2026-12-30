@@ -438,6 +438,7 @@ mod tests {
     #[test]
     fn symlinked_hook_walks_the_resolved_ancestor_not_the_link_parent() -> Result<()> {
         let tmp = tempdir()?;
+        set_permissions(tmp.path(), Permissions::from_mode(0o755))?;
 
         let real_dir = tmp.path().join("real");
         fs::create_dir_all(&real_dir)?;
