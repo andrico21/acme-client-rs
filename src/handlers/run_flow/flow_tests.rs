@@ -177,6 +177,27 @@ impl Flow {
         Self::build(&[], &["valid"], Some(body)).await
     }
 
+    /// The CA has a directory without `revokeCert`, and answers nothing else.
+    pub(super) async fn without_revocation() -> Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let directory = serde_json::json!({
+            "newNonce": format!("{base}/new-nonce"),
+            "newAccount": format!("{base}/new-account"),
+            "newOrder": format!("{base}/new-order"),
+            "keyChange": format!("{base}/key-change"),
+        });
+        let route = json_route("GET", "/directory", "HTTP/1.1 200 OK", None, &directory);
+        let flow = Self {
+            tmp: hook_dir()?,
+            base,
+            requests: spawn_mock_with(listener, vec![route], None),
+        };
+        let account_key = AccountKey::generate(KeyAlgorithm::Es256)?;
+        fs::write(flow.path("account.key"), account_key.to_pkcs8_pem()?)?;
+        Ok(flow)
+    }
+
     /// `problems` as in [`Self::with_order_errors`]. The authorization and its
     /// dns-01 challenge go through `authz_states`, one per request. `download`
     /// replaces the certificate.
@@ -380,7 +401,7 @@ impl Flow {
     }
 
     /// Save a new pair with [`torn_write`] and return the error text.
-    async fn save_with_torn_write(&self) -> Result<String> {
+    pub(super) async fn save_with_torn_write(&self) -> Result<String> {
         let cli = <Cli as clap::Parser>::try_parse_from([
             "acme-client-rs",
             "run",

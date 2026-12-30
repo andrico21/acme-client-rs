@@ -86,6 +86,8 @@ are documented only in git history and GitHub releases.
 - If the certificate cannot be saved, the old certificate and key are restored.
   On first issuance the new key is kept and the error shows the command that
   downloads the certificate.
+- A `--key-output` file name longer than 228 bytes no longer makes `run` fail
+  after the certificate was issued. Names of up to 255 bytes work.
 - IP addresses and names longer than 64 bytes are no longer put in the CSR
   common name. Let's Encrypt rejects an IP address there.
 - ACME servers whose directory has no `revokeCert` now work.

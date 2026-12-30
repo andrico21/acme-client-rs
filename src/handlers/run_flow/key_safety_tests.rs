@@ -13,7 +13,7 @@ use std::fs;
 use std::io::{PipeReader, Write as _, pipe};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
@@ -61,6 +61,22 @@ async fn key_is_kept_if_the_certificate_file_is_not_a_certificate() -> Result<()
         assert_eq!(flow.read("cert.pem")?, content);
         assert_ca_not_contacted(&flow)?;
     }
+    Ok(())
+}
+
+/// The error message of the first run tells the user to keep this key.
+#[tokio::test]
+async fn key_of_a_failed_first_issue_is_kept_by_the_next_run() -> Result<()> {
+    let flow = Flow::new().await?;
+    drop(flow.save_with_torn_write().await?);
+    let new_key = flow.read("key.pem")?;
+    let requests = flow.requested_paths()?.len();
+    for extra in [vec![], vec!["--days", "30"]] {
+        let err = error_of(flow.run(&extra).await);
+        assert!(err.contains("--force"), "{err}");
+        assert_eq!(flow.read("key.pem")?, new_key);
+    }
+    assert_eq!(flow.requested_paths()?.len(), requests, "no request");
     Ok(())
 }
 
@@ -365,6 +381,43 @@ async fn unencrypted_account_key_warning_recommends_a_new_key() -> Result<()> {
     Ok(())
 }
 
+/// The same advice must not come back in a document, a message or a help text.
+#[test]
+fn nothing_recommends_openssl_to_encrypt_a_key() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    let mut folders = vec![root.join("src")];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|end| end == "md" || end == "example")
+        {
+            files.push(path);
+        }
+    }
+    assert!(files.contains(&root.join("README.md")), "{files:?}");
+    assert!(files.contains(&root.join("src/account_key.rs")));
+    for file in files {
+        let text = fs::read_to_string(&file)?;
+        // Split, so that this file does not match.
+        for advice in [concat!("openssl ", "pkcs8"), concat!("-top", "k8")] {
+            assert!(!text.contains(advice), "{advice} in {}", file.display());
+        }
+    }
+    Ok(())
+}
+
 /// 2.5.4 encrypted new keys with an empty password if it was given one. Such
 /// a key must still load, or its owner could not replace it.
 #[cfg(unix)]
@@ -624,5 +677,80 @@ async fn download_cert_accepts_a_chain_with_text_around_it() -> Result<()> {
     flow.command(&["download-cert", &url, "--output", &output])
         .await?;
     assert_eq!(flow.read("cert.pem")?, chain);
+    Ok(())
+}
+
+// ── Setups that worked in 2.5.4 and must not be refused ─────────────────────
+
+/// The first certificate is written through the link, so only the folder of
+/// its target must be writable.
+#[cfg(unix)]
+#[tokio::test]
+async fn certificate_can_be_a_link_to_a_file_that_does_not_exist_yet() -> Result<()> {
+    use std::fs::Permissions;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    let flow = Flow::new().await?;
+    let links = flow.path("links");
+    fs::create_dir_all(&links)?;
+    fs::create_dir_all(flow.path("data"))?;
+    symlink("../data/cert.pem", links.join("cert.pem"))?;
+    fs::set_permissions(&links, Permissions::from_mode(0o555))?;
+    let result = flow
+        .run_to(&links.join("cert.pem"), &flow.path("key.pem"), &[])
+        .await;
+    fs::set_permissions(&links, Permissions::from_mode(0o755))?;
+    result?;
+    assert!(
+        is_pair(&flow.read("data/cert.pem")?, &flow.read("key.pem")?)?,
+        "the certificate must fit the key"
+    );
+    assert!(links.join("cert.pem").is_symlink(), "the link must stay");
+    Ok(())
+}
+
+/// Most filesystems allow file names of up to 255 bytes.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn output_names_can_be_as_long_as_the_filesystem_allows() -> Result<()> {
+    let flow = Flow::new().await?;
+    let cert = flow.path(&"c".repeat(255));
+    let key = flow.path(&"k".repeat(255));
+    flow.run_to(&cert, &key, &[]).await?;
+    assert!(
+        is_pair(&fs::read_to_string(&cert)?, &fs::read_to_string(&key)?)?,
+        "the certificate must fit the key"
+    );
+
+    let too_long = flow.path(&"x".repeat(256));
+    let orders = flow.orders()?.len();
+    for (cert_path, key_path, option) in [
+        (&too_long, &key, "--cert-output"),
+        (&cert, &too_long, "--key-output"),
+    ] {
+        let err = error_of(flow.run_to(cert_path, key_path, &["--force"]).await);
+        assert!(err.contains(option), "{err}");
+        assert_eq!(flow.orders()?.len(), orders, "no order may be placed");
+    }
+    Ok(())
+}
+
+/// Registering an account accepts the terms of the CA, so it must not happen
+/// for a command that cannot succeed.
+#[tokio::test]
+async fn revoke_cert_registers_no_account_if_the_ca_cannot_revoke() -> Result<()> {
+    let flow = Flow::without_revocation().await?;
+    drop(flow.write_old_pair()?);
+    let cert = flow.path("cert.pem").display().to_string();
+    for extra in [vec!["--agree-tos"], vec![]] {
+        let mut args = vec!["revoke-cert", &cert];
+        args.extend(extra);
+        let err = error_of(flow.command(&args).await);
+        assert!(
+            err.contains("does not offer certificate revocation"),
+            "{err}"
+        );
+    }
+    assert_eq!(flow.requested_paths()?, ["/directory", "/directory"]);
     Ok(())
 }

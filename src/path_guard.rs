@@ -104,7 +104,7 @@ pub(crate) async fn is_same_file(first: &Path, second: &Path) -> Result<bool> {
 /// # Errors
 ///
 /// Fails if `path` is empty or resolving it follows too many symlinks.
-fn real_path(path: &Path) -> Result<PathBuf> {
+pub(crate) fn real_path(path: &Path) -> Result<PathBuf> {
     let absolute =
         path::absolute(path).with_context(|| format!("invalid path {:?}", path.display()))?;
     resolve(&absolute, MAX_SYMLINKS)
