@@ -151,7 +151,7 @@ variant_size_differences = "deny"
 # lint-migration: temporary exceptions, see LINT-MIGRATION.md
 closure_returning_async_block = "deny"
 let_underscore_drop = "deny"
-redundant_imports = "allow" # lint-migration
+redundant_imports = "deny"
 unnameable_types = "allow" # lint-migration
 unused_results = "allow" # lint-migration
 
@@ -248,7 +248,7 @@ wildcard_enum_match_arm = "deny"
 redundant_pub_crate = "allow"
 
 # lint-migration: temporary exceptions, see LINT-MIGRATION.md
-absolute_paths = "allow" # lint-migration
+absolute_paths = "deny"
 allow_attributes = "allow" # lint-migration
 allow_attributes_without_reason = "allow" # lint-migration
 arithmetic_side_effects = "allow" # lint-migration

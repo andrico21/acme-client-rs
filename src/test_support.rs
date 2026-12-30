@@ -7,9 +7,11 @@
 
 use alloc::sync::Arc;
 use anyhow::{Context as _, Result, anyhow, bail};
+use core::str;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::net::TcpStream;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CapturedRequest {
@@ -86,7 +88,7 @@ pub(crate) fn spawn_mock(
 // owns no state beyond the capture log, and an abandoned connection can
 // only make an already-finished test's assertions fail loudly.
 async fn handle_connection(
-    mut socket: tokio::net::TcpStream,
+    mut socket: TcpStream,
     captured: &Mutex<Vec<CapturedRequest>>,
     routes: &[Route],
     nonce_counter: &Mutex<u64>,
@@ -111,7 +113,7 @@ async fn handle_connection(
     let header_slice = buf
         .get(..header_end.saturating_sub(4))
         .ok_or_else(|| anyhow!("header range"))?;
-    let header_text = core::str::from_utf8(header_slice).context("headers not UTF-8")?;
+    let header_text = str::from_utf8(header_slice).context("headers not UTF-8")?;
     let mut lines = header_text.split("\r\n");
     let request_line = lines.next().ok_or_else(|| anyhow!("no request line"))?;
     let mut parts = request_line.split_whitespace();

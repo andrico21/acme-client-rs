@@ -19,9 +19,13 @@
 
 #![allow(clippy::print_stdout)]
 
-#[cfg(test)]
-use core::future::Future;
+use core::fmt::Arguments;
 use core::sync::atomic::{AtomicBool, Ordering};
+use std::io;
+use std::io::ErrorKind;
+
+#[cfg(debug_assertions)]
+use crate::sanitize::is_terminal_safe;
 
 /// Process-global suppression flag for all user-facing stdout.
 ///
@@ -58,44 +62,37 @@ pub(crate) fn stdout_dead() -> bool {
 /// In debug builds this asserts the rendered text is terminal-safe, so a sink
 /// that forgets to scrub CA-supplied bytes fails loudly in tests. Under `cfg(test)`
 /// a thread-local capture buffer, when installed, receives the text instead of
-/// stdout. Release builds outside tests take neither path.
+/// stdout.
 #[doc(hidden)]
-pub(crate) fn __write(args: core::fmt::Arguments<'_>, newline: bool) {
+pub(crate) fn __write(args: Arguments<'_>, newline: bool) {
     if is_silent() || stdout_dead() {
         return;
     }
 
-    #[cfg(not(any(debug_assertions, test)))]
-    write_args(args, newline);
+    // Rendered once and reused: `Display` impls may have side effects, so
+    // formatting twice would not be semantics-preserving.
+    let rendered = args.to_string();
 
-    #[cfg(any(debug_assertions, test))]
-    {
-        // Rendered once and reused: `Display` impls may have side effects, so
-        // formatting twice would not be semantics-preserving.
-        let rendered = args.to_string();
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        is_terminal_safe(&rendered),
+        "terminal-unsafe bytes reached the stdout sink; scrub untrusted \
+         text at its source (see crate::sanitize)"
+    );
 
-        #[cfg(debug_assertions)]
-        debug_assert!(
-            crate::sanitize::is_terminal_safe(&rendered),
-            "terminal-unsafe bytes reached the stdout sink; scrub untrusted \
-             text at its source (see crate::sanitize)"
-        );
-
-        // Early return, never fall through: a captured write must not also
-        // reach the real stdout.
-        #[cfg(test)]
-        if capture::push(&rendered, newline) {
-            return;
-        }
-
-        write_rendered(&rendered, newline);
+    // Early return, never fall through: a captured write must not also
+    // reach the real stdout.
+    #[cfg(test)]
+    if capture::push(&rendered, newline) {
+        return;
     }
+
+    write_rendered(&rendered, newline);
 }
 
-#[cfg(any(debug_assertions, test))]
 fn write_rendered(rendered: &str, newline: bool) {
     use std::io::Write as _;
-    let stdout = std::io::stdout();
+    let stdout = io::stdout();
     let mut h = stdout.lock();
     latch_broken_pipe(if newline {
         writeln!(h, "{rendered}")
@@ -104,21 +101,9 @@ fn write_rendered(rendered: &str, newline: bool) {
     });
 }
 
-#[cfg(not(any(debug_assertions, test)))]
-fn write_args(args: std::fmt::Arguments<'_>, newline: bool) {
-    use std::io::Write as _;
-    let stdout = std::io::stdout();
-    let mut h = stdout.lock();
-    latch_broken_pipe(if newline {
-        writeln!(h, "{args}")
-    } else {
-        write!(h, "{args}")
-    });
-}
-
-fn latch_broken_pipe(res: std::io::Result<()>) {
+fn latch_broken_pipe(res: io::Result<()>) {
     if let Err(e) = res
-        && e.kind() == std::io::ErrorKind::BrokenPipe
+        && e.kind() == ErrorKind::BrokenPipe
     {
         STDOUT_DEAD.store(true, Ordering::Relaxed);
     }

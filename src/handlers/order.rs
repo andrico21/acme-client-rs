@@ -1,7 +1,15 @@
 //! Order and authorization subcommands (order, list-profiles, get-authz,
 //! respond-challenge, finalize, poll-order, download-cert).
 
+use crate::client;
+use crate::client::NetFlags;
+use crate::fs_secure;
+use crate::fs_secure::Overwrite;
+use crate::path_guard;
+use crate::types::Directory;
 use std::path::Path;
+use tokio::fs;
+use tokio::task;
 
 use anyhow::{Context as _, Result};
 
@@ -64,13 +72,13 @@ pub(crate) async fn cmd_order(
 
 // cancel-safe: single HTTP GET to list profiles; pure read.
 pub(crate) async fn cmd_list_profiles(cli: &Cli) -> Result<()> {
-    let (tls, net) = crate::client::policies_from_cli_flags(crate::client::NetFlags {
+    let (tls, net) = client::policies_from_cli_flags(NetFlags {
         insecure: cli.insecure,
         allow_private_network: cli.allow_private_network,
     });
 
-    crate::client::validate_directory_url(&cli.directory, tls, net)?;
-    let http = crate::client::build_http_client(tls, cli.connect_timeout, net)?;
+    client::validate_directory_url(&cli.directory, tls, net)?;
+    let http = client::build_http_client(tls, cli.connect_timeout, net)?;
     let resp = http
         .get(&cli.directory)
         .send()
@@ -80,7 +88,7 @@ pub(crate) async fn cmd_list_profiles(cli: &Cli) -> Result<()> {
         let body = resp.bytes().await.unwrap_or_default();
         anyhow::bail!("ACME directory request failed: {}", untrusted_block(&body));
     }
-    let dir: crate::types::Directory = resp.json().await.context("failed to parse directory")?;
+    let dir: Directory = resp.json().await.context("failed to parse directory")?;
     let profiles = dir.meta.as_ref().and_then(|m| m.profiles.as_ref());
     match profiles {
         Some(profiles) => super::emit_result(
@@ -109,12 +117,12 @@ pub(crate) async fn cmd_list_profiles(cli: &Cli) -> Result<()> {
 // NOT cancel-safe: signed POST-as-GET consumes a nonce; cancellation mid-flight
 // leaks it. Authorization state itself is read-only, so retry is safe.
 pub(crate) async fn cmd_get_authz(cli: &Cli, url: &str) -> Result<()> {
-    let (tls, net) = crate::client::policies_from_cli_flags(crate::client::NetFlags {
+    let (tls, net) = client::policies_from_cli_flags(NetFlags {
         insecure: cli.insecure,
         allow_private_network: cli.allow_private_network,
     });
 
-    crate::client::validate_acme_url(url, tls, net)?;
+    client::validate_acme_url(url, tls, net)?;
     let url: url::Url = url
         .parse()
         .with_context(|| format!("not a valid URL: {url}"))?;
@@ -157,12 +165,12 @@ pub(crate) async fn cmd_get_authz(cli: &Cli, url: &str) -> Result<()> {
 // NOT cancel-safe: signals CA to validate. Drop after POST cannot recall
 // the request — CA may proceed with validation regardless.
 pub(crate) async fn cmd_respond_challenge(cli: &Cli, url: &str) -> Result<()> {
-    let (tls, net) = crate::client::policies_from_cli_flags(crate::client::NetFlags {
+    let (tls, net) = client::policies_from_cli_flags(NetFlags {
         insecure: cli.insecure,
         allow_private_network: cli.allow_private_network,
     });
 
-    crate::client::validate_acme_url(url, tls, net)?;
+    client::validate_acme_url(url, tls, net)?;
     let url: url::Url = url
         .parse()
         .with_context(|| format!("not a valid URL: {url}"))?;
@@ -190,12 +198,12 @@ pub(crate) async fn cmd_finalize(
     key_password_file: Option<&Path>,
     force: bool,
 ) -> Result<()> {
-    let (tls, net) = crate::client::policies_from_cli_flags(crate::client::NetFlags {
+    let (tls, net) = client::policies_from_cli_flags(NetFlags {
         insecure: cli.insecure,
         allow_private_network: cli.allow_private_network,
     });
 
-    crate::client::validate_acme_url(finalize_url, tls, net)?;
+    client::validate_acme_url(finalize_url, tls, net)?;
     let finalize_url: url::Url = finalize_url
         .parse()
         .with_context(|| format!("not a valid URL: {finalize_url}"))?;
@@ -206,16 +214,16 @@ pub(crate) async fn cmd_finalize(
     let mut client = build_client(cli).await?;
     let domains_for_csr = domains.clone();
     let (csr_der, key_pem) =
-        tokio::task::spawn_blocking(move || generate_csr(&domains_for_csr, cert_key_alg))
+        task::spawn_blocking(move || generate_csr(&domains_for_csr, cert_key_alg))
             .await
             .context("CSR generation task panicked")??;
 
     let password: Option<secrecy::SecretString> = if let Some(pw) = key_password {
         Some(pw)
     } else if let Some(path) = key_password_file {
-        crate::fs_secure::warn_if_world_readable_async(path, "password").await;
+        fs_secure::warn_if_world_readable_async(path, "password").await;
         let content = zeroize::Zeroizing::new(
-            tokio::fs::read_to_string(path)
+            fs::read_to_string(path)
                 .await
                 .with_context(|| format!("failed to read password file: {}", path.display()))?,
         );
@@ -232,7 +240,7 @@ pub(crate) async fn cmd_finalize(
     let key_encrypted = password.is_some();
     let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(password) = password {
         let key_pem_owned = key_pem;
-        let encrypted = tokio::task::spawn_blocking(move || {
+        let encrypted = task::spawn_blocking(move || {
             use secrecy::ExposeSecret as _;
             encrypt_private_key(&key_pem_owned, password.expose_secret())
         })
@@ -244,14 +252,14 @@ pub(crate) async fn cmd_finalize(
     };
     let key_output_owned = key_output.to_path_buf();
     let key_display = key_output.display().to_string();
-    tokio::task::spawn_blocking(move || {
-        crate::fs_secure::write_secret_file(
+    task::spawn_blocking(move || {
+        fs_secure::write_secret_file(
             &key_output_owned,
             &key_bytes,
             if force {
-                crate::fs_secure::Overwrite::Allow
+                Overwrite::Allow
             } else {
-                crate::fs_secure::Overwrite::Forbid
+                Overwrite::Forbid
             },
         )
     })
@@ -289,12 +297,12 @@ pub(crate) async fn cmd_finalize(
 // NOT cancel-safe: signed POST-as-GET consumes a nonce; cancellation mid-flight
 // leaks it. Order state itself is read-only, so retry is safe.
 pub(crate) async fn cmd_poll_order(cli: &Cli, url: &str) -> Result<()> {
-    let (tls, net) = crate::client::policies_from_cli_flags(crate::client::NetFlags {
+    let (tls, net) = client::policies_from_cli_flags(NetFlags {
         insecure: cli.insecure,
         allow_private_network: cli.allow_private_network,
     });
 
-    crate::client::validate_acme_url(url, tls, net)?;
+    client::validate_acme_url(url, tls, net)?;
     let url: url::Url = url
         .parse()
         .with_context(|| format!("not a valid URL: {url}"))?;
@@ -323,19 +331,19 @@ pub(crate) async fn cmd_poll_order(cli: &Cli, url: &str) -> Result<()> {
 // download and write loses the issued cert (re-download possible only if
 // the URL is preserved externally).
 pub(crate) async fn cmd_download_cert(cli: &Cli, url: &str, output: &Path) -> Result<()> {
-    crate::path_guard::check(output).await?;
-    let (tls, net) = crate::client::policies_from_cli_flags(crate::client::NetFlags {
+    path_guard::check(output).await?;
+    let (tls, net) = client::policies_from_cli_flags(NetFlags {
         insecure: cli.insecure,
         allow_private_network: cli.allow_private_network,
     });
 
-    crate::client::validate_acme_url(url, tls, net)?;
+    client::validate_acme_url(url, tls, net)?;
     let url: url::Url = url
         .parse()
         .with_context(|| format!("not a valid URL: {url}"))?;
     let mut client = build_client(cli).await?;
     let cert = client.download_certificate(&url).await?;
-    tokio::fs::write(output, &cert)
+    fs::write(output, &cert)
         .await
         .with_context(|| format!("failed to write certificate to {}", output.display()))?;
     super::emit_result(
@@ -350,7 +358,9 @@ pub(crate) async fn cmd_download_cert(cli: &Cli, url: &str, output: &Path) -> Re
 mod tests {
     use super::cmd_list_profiles;
     use crate::cli::Cli;
+    use crate::output;
     use crate::test_support::{Route, spawn_mock};
+    use tokio::net::TcpListener;
 
     /// Directory whose profile description carries the exact payload that
     /// reached a real terminal in the E1 audit repro.
@@ -371,7 +381,7 @@ mod tests {
     // by hand, because `outln!` wrote straight to the process stdout.
     #[tokio::test]
     async fn e1_list_profiles_scrubs_hostile_directory_text() -> anyhow::Result<()> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         spawn_mock(
             listener,
@@ -393,8 +403,7 @@ mod tests {
             "list-profiles",
         ])?;
 
-        let (result, out) =
-            crate::output::capture_async(async || cmd_list_profiles(&cli).await).await;
+        let (result, out) = output::capture_async(async || cmd_list_profiles(&cli).await).await;
         result?;
 
         assert!(

@@ -1,6 +1,13 @@
 //! ACME protocol types per RFC 8555.
 
+use alloc::borrow::Cow;
+use core::fmt;
+use core::fmt::Display;
+use core::fmt::Formatter;
+use core::net::IpAddr;
+use core::result;
 use std::collections::HashMap;
+use time::format_description::well_known::Rfc3339;
 
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -62,8 +69,8 @@ impl From<String> for ChallengeType {
     }
 }
 
-impl core::fmt::Display for ChallengeType {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for ChallengeType {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             // Security: `as_str` stays lossless (equality + ACME_CHALLENGE_TYPE
             // hook value); only the human-facing rendering is scrubbed.
@@ -76,7 +83,7 @@ impl core::fmt::Display for ChallengeType {
 }
 
 impl Serialize for ChallengeType {
-    fn serialize<S>(&self, s: S) -> core::result::Result<S::Ok, S::Error>
+    fn serialize<S>(&self, s: S) -> result::Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
@@ -85,7 +92,7 @@ impl Serialize for ChallengeType {
 }
 
 impl<'de> Deserialize<'de> for ChallengeType {
-    fn deserialize<D>(d: D) -> core::result::Result<Self, D::Error>
+    fn deserialize<D>(d: D) -> result::Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
@@ -176,8 +183,8 @@ impl DnsName {
     }
 }
 
-impl core::fmt::Display for DnsName {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for DnsName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -216,7 +223,7 @@ impl TryFrom<String> for DnsName {
 #[serde(tag = "type", content = "value", rename_all = "lowercase")]
 pub(crate) enum Identifier {
     Dns(DnsName),
-    Ip(core::net::IpAddr),
+    Ip(IpAddr),
 }
 
 impl Identifier {
@@ -228,7 +235,7 @@ impl Identifier {
     /// Construct an IP identifier per RFC 8738. IPv6 is normalized to
     /// RFC 5952 form by the `IpAddr` round-trip.
     pub(crate) fn ip(value: &str) -> Result<Self> {
-        let addr: core::net::IpAddr = value
+        let addr: IpAddr = value
             .parse()
             .with_context(|| format!("not a valid IP address: {value}"))?;
         Ok(Self::Ip(addr))
@@ -249,7 +256,7 @@ impl Identifier {
             // a non-IP payload is an error, not a DNS name.
             Some(inner) => Self::ip(inner),
             None if !value.starts_with('[') && !value.ends_with(']') => {
-                if value.parse::<core::net::IpAddr>().is_ok() {
+                if value.parse::<IpAddr>().is_ok() {
                     Self::ip(value)
                 } else {
                     Self::dns(value)
@@ -277,10 +284,10 @@ impl Identifier {
     /// Canonical wire-format `value` string. Allocates only for IP.
     /// Use [`Identifier::as_dns`] + [`DnsName::as_str`] for zero-alloc
     /// DNS-only access.
-    pub(crate) fn value_str(&self) -> alloc::borrow::Cow<'_, str> {
+    pub(crate) fn value_str(&self) -> Cow<'_, str> {
         match self {
-            Self::Dns(n) => alloc::borrow::Cow::Borrowed(n.as_str()),
-            Self::Ip(a) => alloc::borrow::Cow::Owned(a.to_string()),
+            Self::Dns(n) => Cow::Borrowed(n.as_str()),
+            Self::Ip(a) => Cow::Owned(a.to_string()),
         }
     }
 
@@ -296,8 +303,8 @@ impl Identifier {
     }
 }
 
-impl core::fmt::Display for Identifier {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for Identifier {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Dns(n) => f.write_str(n.as_str()),
             Self::Ip(a) => write!(f, "{a}"),
@@ -456,8 +463,8 @@ pub(crate) enum AccountStatus {
     Revoked,
 }
 
-impl core::fmt::Display for AccountStatus {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for AccountStatus {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Valid => write!(f, "valid"),
             Self::Deactivated => write!(f, "deactivated"),
@@ -518,8 +525,8 @@ pub(crate) enum OrderStatus {
     Invalid,
 }
 
-impl core::fmt::Display for OrderStatus {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for OrderStatus {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pending => write!(f, "pending"),
             Self::Ready => write!(f, "ready"),
@@ -557,8 +564,8 @@ pub(crate) enum AuthorizationStatus {
     Revoked,
 }
 
-impl core::fmt::Display for AuthorizationStatus {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for AuthorizationStatus {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pending => write!(f, "pending"),
             Self::Valid => write!(f, "valid"),
@@ -619,8 +626,8 @@ impl ChallengeToken {
     }
 }
 
-impl core::fmt::Display for ChallengeToken {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for ChallengeToken {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -667,8 +674,8 @@ pub(crate) enum ChallengeStatus {
     Invalid,
 }
 
-impl core::fmt::Display for ChallengeStatus {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for ChallengeStatus {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pending => write!(f, "pending"),
             Self::Processing => write!(f, "processing"),
@@ -751,7 +758,7 @@ impl AcmeErrorType {
     ///
     /// Must NOT route through `Display`: that scrubs `Unknown` and would make
     /// the wire round-trip lossy.
-    fn wire(&self) -> alloc::borrow::Cow<'_, str> {
+    fn wire(&self) -> Cow<'_, str> {
         let kind = match self {
             Self::AccountDoesNotExist => "accountDoesNotExist",
             Self::AlreadyReplaced => "alreadyReplaced",
@@ -778,14 +785,14 @@ impl AcmeErrorType {
             Self::UnsupportedContact => "unsupportedContact",
             Self::UnsupportedIdentifier => "unsupportedIdentifier",
             Self::UserActionRequired => "userActionRequired",
-            Self::Unknown(s) => return alloc::borrow::Cow::Borrowed(s),
+            Self::Unknown(s) => return Cow::Borrowed(s),
         };
-        alloc::borrow::Cow::Owned(format!("{ACME_ERROR_URN_PREFIX}{kind}"))
+        Cow::Owned(format!("{ACME_ERROR_URN_PREFIX}{kind}"))
     }
 }
 
-impl core::fmt::Display for AcmeErrorType {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for AcmeErrorType {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         // Identity on the known URNs (all printable ASCII); scrubs `Unknown`.
         f.write_str(&untrusted_inline(&self.wire()))
     }
@@ -843,8 +850,8 @@ pub(crate) struct AcmeError {
 /// unbounded list would defeat the per-field cap.
 const MAX_RENDERED_SUBPROBLEMS: usize = 10;
 
-impl core::fmt::Display for AcmeError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for AcmeError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if let Some(ref detail) = self.detail {
             write!(f, "{}", untrusted_inline(detail))?;
         }
@@ -914,28 +921,22 @@ impl RenewalInfo {
     /// or `bail!` message — this was previously the one CA-text render in this
     /// class of sink that did not.
     pub(crate) fn validate_window(&self) -> Result<()> {
-        use crate::sanitize::untrusted_inline;
         use anyhow::Context as _;
-        let start = time::OffsetDateTime::parse(
-            &self.suggested_window.start,
-            &time::format_description::well_known::Rfc3339,
-        )
-        .with_context(|| {
-            format!(
-                "ARI suggestedWindow.start is not a valid RFC 3339 timestamp: {}",
-                untrusted_inline(&self.suggested_window.start)
-            )
-        })?;
-        let end = time::OffsetDateTime::parse(
-            &self.suggested_window.end,
-            &time::format_description::well_known::Rfc3339,
-        )
-        .with_context(|| {
-            format!(
-                "ARI suggestedWindow.end is not a valid RFC 3339 timestamp: {}",
-                untrusted_inline(&self.suggested_window.end)
-            )
-        })?;
+        let start = time::OffsetDateTime::parse(&self.suggested_window.start, &Rfc3339)
+            .with_context(|| {
+                format!(
+                    "ARI suggestedWindow.start is not a valid RFC 3339 timestamp: {}",
+                    untrusted_inline(&self.suggested_window.start)
+                )
+            })?;
+        let end = time::OffsetDateTime::parse(&self.suggested_window.end, &Rfc3339).with_context(
+            || {
+                format!(
+                    "ARI suggestedWindow.end is not a valid RFC 3339 timestamp: {}",
+                    untrusted_inline(&self.suggested_window.end)
+                )
+            },
+        )?;
         if end <= start {
             anyhow::bail!(
                 "ARI suggestedWindow violates RFC 9773 §4.2: end ({}) must be strictly after start ({})",
@@ -1663,10 +1664,11 @@ mod proptests {
         AcmeErrorType, ChallengeToken, Identifier, validate_and_normalize_dns,
         validate_and_normalize_record_name,
     };
+    use proptest::collection;
     use proptest::prelude::*;
 
     fn arb_string() -> impl Strategy<Value = String> {
-        proptest::collection::vec(any::<char>(), 0..80).prop_map(|v| v.into_iter().collect())
+        collection::vec(any::<char>(), 0..80).prop_map(|v| v.into_iter().collect())
     }
 
     proptest! {

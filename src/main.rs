@@ -5,6 +5,10 @@
 
 extern crate alloc;
 
+use std::io;
+use std::process;
+use tokio::signal;
+use tokio::task;
 mod account_key;
 mod cert_info;
 mod challenge;
@@ -46,7 +50,7 @@ use crate::handlers::{cmd_run, cmd_show_config};
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
@@ -67,7 +71,7 @@ async fn main() {
             Ok(pair) => pair,
             Err(err) => {
                 error!("{err:#}");
-                std::process::exit(1);
+                process::exit(1);
             }
         }
     };
@@ -75,7 +79,7 @@ async fn main() {
     if let Some(ref config) = loaded_config {
         if let Err(err) = apply_config(&mut cli, &matches, config, config_mode) {
             error!("{err:#}");
-            std::process::exit(1);
+            process::exit(1);
         }
     } else if config_mode {
         // config_mode was requested but the env/cli pointed nowhere — should not happen
@@ -107,7 +111,7 @@ async fn main() {
     let cleanup_registry = cleanup::CleanupRegistry::new();
     let sigint_registry = cleanup_registry.clone();
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
+        if signal::ctrl_c().await.is_ok() {
             let pending = sigint_registry.pending_count();
             if pending > 0 {
                 error!(
@@ -119,7 +123,7 @@ async fn main() {
                 error!("Interrupted \u{2014} nothing to clean up, exiting.");
             }
             sigint_registry.run_all_sync(unsafe_hooks);
-            std::process::exit(130);
+            process::exit(130);
         }
     });
 
@@ -148,17 +152,17 @@ async fn main() {
             // would otherwise stall a runtime worker for the hook timeout.
             let drain = cleanup_registry.clone();
             if let Err(join_err) =
-                tokio::task::spawn_blocking(move || drain.run_all_sync(unsafe_hooks)).await
+                task::spawn_blocking(move || drain.run_all_sync(unsafe_hooks)).await
             {
                 error!("challenge cleanup did not run to completion: {join_err}");
             }
-            std::process::exit(1);
+            process::exit(1);
         }
         // Succeeded, but the caller never received a result it explicitly
         // asked for. Reporting 0 here would be silent data loss in a pipeline.
         Ok(()) if output::stdout_dead() && stdout_carries_result => {
             error!("stdout closed before the result could be written");
-            std::process::exit(1);
+            process::exit(1);
         }
         Ok(()) => {}
     }

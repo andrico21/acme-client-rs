@@ -8,7 +8,23 @@
 //! file path and/or a background server task). All provisioners return
 //! `ProvisionResult` for uniformity.
 
+use crate::challenge;
+use crate::challenge::dns_persist01;
+use crate::challenge::dns01;
+use crate::challenge::http01;
+use crate::challenge::tlsalpn01;
+use crate::cleanup::CleanupAction;
+use crate::cleanup::CleanupHandle;
+use crate::defaults::polling;
+use crate::types::Challenge;
+use crate::types::DnsName;
 use anyhow::{Context as _, Result};
+use core::time::Duration;
+use std::path::PathBuf;
+use std::time::Instant;
+use tokio::task;
+use tokio::task::JoinHandle;
+use tokio::time::sleep;
 use tracing::info;
 
 use crate::client::AcmeClient;
@@ -26,9 +42,9 @@ use super::super::RunContext;
 /// a later Ctrl-C does not re-fire an action for a resource already released.
 #[derive(Default)]
 pub(super) struct ProvisionResult {
-    pub challenge_file: Option<std::path::PathBuf>,
-    pub serve_task: Option<tokio::task::JoinHandle<Result<(), anyhow::Error>>>,
-    pub cleanup_handle: Option<crate::cleanup::CleanupHandle>,
+    pub challenge_file: Option<PathBuf>,
+    pub serve_task: Option<JoinHandle<Result<(), anyhow::Error>>>,
+    pub cleanup_handle: Option<CleanupHandle>,
 }
 
 // NOT cancel-safe: spawns HTTP-01 server task, writes challenge file, and
@@ -58,16 +74,15 @@ pub(super) async fn provision_http01(
         // Cleanup is registered BEFORE the write so a cancellation between
         // the two cannot leak the token file; `cleanup_challenge_file`
         // tolerates a path that does not exist yet.
-        let auth = crate::challenge::http01::response_body(token, client.account_key())?;
-        let file = crate::challenge::http01::challenge_file_path(dir, token);
-        result.cleanup_handle = Some(ctx.cleanup_registry.register(
-            crate::cleanup::CleanupAction::HttpChallengeFile(file.clone()),
-        ));
+        let auth = http01::response_body(token, client.account_key())?;
+        let file = http01::challenge_file_path(dir, token);
+        result.cleanup_handle = Some(
+            ctx.cleanup_registry
+                .register(CleanupAction::HttpChallengeFile(file.clone())),
+        );
         let write_path = file.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::challenge::http01::write_challenge_file_blocking(&write_path, &auth)
-        })
-        .await??;
+        task::spawn_blocking(move || http01::write_challenge_file_blocking(&write_path, &auth))
+            .await??;
         if !ctx.json && !ctx.silent {
             outln!("  Challenge file written to {}", file.display());
         }
@@ -84,24 +99,23 @@ pub(super) async fn provision_http01(
                 ctx.http_port
             );
         }
-        let auth = crate::challenge::http01::response_body(token, client.account_key())?;
-        let path = crate::challenge::http01::challenge_path(token);
+        let auth = http01::response_body(token, client.account_key())?;
+        let path = http01::challenge_path(token);
 
-        let listener = crate::challenge::http01::bind_or_suggest(ctx.http_port).await?;
+        let listener = http01::bind_or_suggest(ctx.http_port).await?;
         info!("HTTP-01 server listening on 0.0.0.0:{}", ctx.http_port);
 
-        let task = tokio::spawn(crate::challenge::http01::run_accept_loop(
-            listener, auth, path,
-        ));
-        result.cleanup_handle = Some(ctx.cleanup_registry.register(
-            crate::cleanup::CleanupAction::ServerTask(task.abort_handle()),
-        ));
+        let task = tokio::spawn(http01::run_accept_loop(listener, auth, path));
+        result.cleanup_handle = Some(
+            ctx.cleanup_registry
+                .register(CleanupAction::ServerTask(task.abort_handle())),
+        );
         result.serve_task = Some(task);
     }
 
     // Yield briefly so the HTTP-01 server task is ready
     // before telling the CA to validate.
-    tokio::task::yield_now().await;
+    task::yield_now().await;
 
     let ch_resp = client.respond_to_challenge(challenge_url).await?;
     if let Some(ref err) = ch_resp.error {
@@ -135,8 +149,8 @@ pub(super) async fn provision_dns01(
             authz.identifier.value_str()
         )
     })?;
-    let txt_name = crate::challenge::dns01::record_name(dns)?;
-    let txt_value = crate::challenge::dns01::txt_record_value(token, client.account_key())?;
+    let txt_name = dns01::record_name(dns)?;
+    let txt_value = dns01::txt_record_value(token, client.account_key())?;
 
     // Dispatcher invariant (see `authorize::authorize`): the sequential path is
     // chosen for DNS challenges only when no --dns-hook is set; the hooked case
@@ -146,7 +160,7 @@ pub(super) async fn provision_dns01(
         "sequential dns-01 path reached with --dns-hook set"
     );
     if !ctx.silent {
-        crate::challenge::dns01::print_instructions(dns, token, client.account_key())?;
+        dns01::print_instructions(dns, token, client.account_key())?;
     }
 
     if let Some(timeout_secs) = ctx.dns_wait {
@@ -158,7 +172,7 @@ pub(super) async fn provision_dns01(
     }
 
     if let Some(script) = ctx.on_challenge_ready {
-        let key_auth = crate::challenge::key_authorization(token, client.account_key())?;
+        let key_auth = challenge::key_authorization(token, client.account_key())?;
         run_hook(
             script,
             &[
@@ -184,7 +198,7 @@ pub(super) async fn provision_dns_persist01(
     ctx: &mut RunContext<'_>,
     client: &mut AcmeClient,
     authz: &Authorization,
-    ch: &crate::types::Challenge,
+    ch: &Challenge,
     challenge_url: &url::Url,
 ) -> Result<ProvisionResult> {
     let dns = authz.identifier.as_dns().ok_or_else(|| {
@@ -207,8 +221,8 @@ pub(super) async fn provision_dns_persist01(
         .account_url()
         .context("account URL not known - cannot construct dns-persist-01 record")?
         .to_owned();
-    let txt_name = crate::challenge::dns_persist01::record_name(dns)?;
-    let txt_value = crate::challenge::dns_persist01::txt_record_value(
+    let txt_name = dns_persist01::record_name(dns)?;
+    let txt_value = dns_persist01::txt_record_value(
         primary_issuer,
         &account_uri,
         ctx.persist_policy,
@@ -221,7 +235,7 @@ pub(super) async fn provision_dns_persist01(
         "sequential dns-persist-01 path reached with --dns-hook set"
     );
     if !ctx.silent {
-        crate::challenge::dns_persist01::print_instructions(
+        dns_persist01::print_instructions(
             dns,
             issuer_names,
             &account_uri,
@@ -265,17 +279,13 @@ pub(super) async fn provision_tlsalpn01(
     challenge_url: &url::Url,
 ) -> Result<ProvisionResult> {
     if !ctx.silent {
-        crate::challenge::tlsalpn01::print_instructions(
-            &authz.identifier.value_str(),
-            token,
-            client.account_key(),
-        )?;
+        tlsalpn01::print_instructions(&authz.identifier.value_str(), token, client.account_key())?;
         outln!("Press Enter once the TLS server is configured...");
         wait_for_enter().await?;
     }
 
     if let Some(script) = ctx.on_challenge_ready {
-        let key_auth = crate::challenge::key_authorization(token, client.account_key())?;
+        let key_auth = challenge::key_authorization(token, client.account_key())?;
         run_hook(
             script,
             &[
@@ -297,20 +307,20 @@ pub(super) async fn provision_tlsalpn01(
 // Dropping aborts the wait with no side effects.
 async fn wait_for_dns_propagation(
     ctx: &RunContext<'_>,
-    txt_name: &crate::types::DnsName,
+    txt_name: &DnsName,
     txt_value: &str,
     timeout_secs: u64,
 ) -> Result<()> {
     info!("Waiting up to {timeout_secs}s for DNS TXT propagation...");
-    let deadline = std::time::Instant::now() + core::time::Duration::from_secs(timeout_secs);
-    while std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    while Instant::now() < deadline {
         if super::super::super::dns_txt_check(ctx.dns_checker().await?, txt_name, txt_value).await?
         {
             info!("DNS TXT record found");
             return Ok(());
         }
         tracing::debug!("DNS TXT not yet visible, retrying in 5s...");
-        tokio::time::sleep(crate::defaults::polling::DNS_PROPAGATION_POLL).await;
+        sleep(polling::DNS_PROPAGATION_POLL).await;
     }
     anyhow::bail!("DNS TXT record for {txt_name} not found within {timeout_secs}s")
 }

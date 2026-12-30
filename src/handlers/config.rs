@@ -1,5 +1,10 @@
 //! Configuration subcommands (generate-config, show-config).
 
+use crate::config;
+use crate::config::AccountConfig;
+use crate::config::Config;
+use crate::config::GlobalConfig;
+use crate::config::RunConfig;
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -13,14 +18,14 @@ use crate::{out, outln};
 
 pub(crate) fn cmd_generate_config(silent: bool) -> Result<()> {
     if !silent {
-        out!("{}", crate::config::generate_template());
+        out!("{}", config::generate_template());
     }
     Ok(())
 }
 
 pub(crate) fn cmd_show_config(
     cli: &Cli,
-    loaded_config: Option<&crate::config::Config>,
+    loaded_config: Option<&Config>,
     matches: &clap::ArgMatches,
     verbose: bool,
     show_secrets: bool,
@@ -50,7 +55,7 @@ pub(crate) fn cmd_show_config(
 
 struct RenderContext<'a> {
     cli: &'a Cli,
-    loaded_config: Option<&'a crate::config::Config>,
+    loaded_config: Option<&'a Config>,
     matches: &'a clap::ArgMatches,
     verbose: bool,
     show_secrets: bool,
@@ -59,13 +64,13 @@ struct RenderContext<'a> {
 }
 
 impl RenderContext<'_> {
-    fn cfg_g(&self) -> Option<&crate::config::GlobalConfig> {
+    fn cfg_g(&self) -> Option<&GlobalConfig> {
         self.loaded_config.map(|c| &c.global)
     }
-    fn cfg_run(&self) -> Option<&crate::config::RunConfig> {
+    fn cfg_run(&self) -> Option<&RunConfig> {
         self.loaded_config.map(|c| &c.run)
     }
-    fn cfg_acct(&self) -> Option<&crate::config::AccountConfig> {
+    fn cfg_acct(&self) -> Option<&AccountConfig> {
         self.loaded_config.map(|c| &c.account)
     }
     const fn has_config(&self) -> bool {
@@ -361,7 +366,7 @@ fn global_push_network(out: &mut Vec<FieldEntry>, ctx: &RenderContext<'_>) {
     );
 }
 
-fn build_run(ctx: &RenderContext<'_>, r: &crate::config::RunConfig) -> Vec<FieldEntry> {
+fn build_run(ctx: &RenderContext<'_>, r: &RunConfig) -> Vec<FieldEntry> {
     let mut out = Vec::with_capacity(24);
     {
         // Per-format source rules:
@@ -399,7 +404,7 @@ fn build_run(ctx: &RenderContext<'_>, r: &crate::config::RunConfig) -> Vec<Field
 type RunPush<'a> = dyn FnMut(&'static str, &'static str, JsonValue, String, bool) + 'a;
 
 /// Certificate subject fields, in render order.
-fn run_push_identifiers(push: &mut RunPush<'_>, r: &crate::config::RunConfig) {
+fn run_push_identifiers(push: &mut RunPush<'_>, r: &RunConfig) {
     // Legacy serde-derive shape: None → `null` for JSON; the text emitter
     // still renders `[]` because it goes through Debug formatting on the
     // dereffed slice. Kept asymmetric on purpose for byte-identity.
@@ -434,7 +439,7 @@ fn run_push_identifiers(push: &mut RunPush<'_>, r: &crate::config::RunConfig) {
 }
 
 /// Challenge transport and timing fields, in render order.
-fn run_push_challenge_settings(push: &mut RunPush<'_>, r: &crate::config::RunConfig) {
+fn run_push_challenge_settings(push: &mut RunPush<'_>, r: &RunConfig) {
     push(
         "http_port",
         "  http_port          = ",
@@ -489,11 +494,7 @@ fn run_push_challenge_settings(push: &mut RunPush<'_>, r: &crate::config::RunCon
 }
 
 /// Output paths, hooks and EAB credentials, in render order.
-fn run_push_io_and_eab(
-    push: &mut RunPush<'_>,
-    ctx: &RenderContext<'_>,
-    r: &crate::config::RunConfig,
-) {
+fn run_push_io_and_eab(push: &mut RunPush<'_>, ctx: &RenderContext<'_>, r: &RunConfig) {
     let cert_output = r.cert_output.as_ref().map_or_else(
         || defaults::run::CERT_OUTPUT_FILE.to_owned(),
         |p| p.display().to_string(),
@@ -562,7 +563,7 @@ fn run_push_io_and_eab(
 }
 
 /// Behaviour flags, persistence and algorithm selection, in render order.
-fn run_push_misc(push: &mut RunPush<'_>, r: &crate::config::RunConfig) {
+fn run_push_misc(push: &mut RunPush<'_>, r: &RunConfig) {
     push(
         "pre_authorize",
         "  pre_authorize      = ",
@@ -645,7 +646,7 @@ fn json_value_has_non_default(value: &JsonValue) -> bool {
         && *value != serde_json::json!(defaults::run::CERT_KEY_ALGORITHM)
 }
 
-fn build_account(ctx: &RenderContext<'_>, a: &crate::config::AccountConfig) -> Vec<FieldEntry> {
+fn build_account(ctx: &RenderContext<'_>, a: &AccountConfig) -> Vec<FieldEntry> {
     let mut out = Vec::with_capacity(3);
     let mut push = |key: &'static str,
                     text_label: &'static str,
@@ -780,6 +781,7 @@ fn render_text(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
 mod tests {
     #![allow(clippy::expect_used, clippy::panic)]
 
+    use crate::cli::Commands;
     use clap::FromArgMatches as _;
     use secrecy::SecretString;
 
@@ -840,7 +842,7 @@ mod tests {
     #[test]
     fn default_cert_key_is_p384() {
         let (_, cli) = parse_cli(&["acme-client-rs", "run", "example.com"]);
-        let crate::cli::Commands::Run(args) = &cli.command else {
+        let Commands::Run(args) = &cli.command else {
             panic!("not a `run` command");
         };
         assert_eq!(args.cert_key_algorithm.to_string(), "ec-p384");

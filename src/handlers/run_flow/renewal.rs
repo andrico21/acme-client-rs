@@ -4,9 +4,15 @@
 //! reissue (after a domain-set change), or skip entirely because the
 //! existing cert is still valid by ARI window or `--days` threshold.
 
+use crate::client::AcmeClient;
+use crate::fs_secure;
+use crate::types::RenewalInfo;
+use alloc::collections::BTreeSet;
 use anyhow::Result;
 use rand_core::Rng as _;
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use tokio::fs;
 
 use crate::cert_info::{cert_days_remaining, cert_san_identifiers, normalize_identifier};
 use crate::client::compute_cert_id;
@@ -29,7 +35,7 @@ pub(super) enum RenewalDecision {
 // cancel-safe: orchestrates renewal pre-check phases only. Phase-local updates
 // touch in-process RunContext state; no filesystem or ACME server mutation.
 pub(super) async fn check(ctx: &mut RunContext<'_>) -> Result<RenewalDecision> {
-    if !crate::fs_secure::path_exists(ctx.cert_output).await {
+    if !fs_secure::path_exists(ctx.cert_output).await {
         return Ok(RenewalDecision::Renew);
     }
 
@@ -49,7 +55,7 @@ pub(super) async fn check(ctx: &mut RunContext<'_>) -> Result<RenewalDecision> {
 // cancel-safe: reads existing certificate SANs only. Cancellation leaves no
 // filesystem, ACME server, or RunContext mutation behind.
 async fn check_domain_mismatch(ctx: &RunContext<'_>) -> Result<Option<RenewalDecision>> {
-    let requested: alloc::collections::BTreeSet<String> = ctx
+    let requested: BTreeSet<String> = ctx
         .domains
         .iter()
         .map(|d| normalize_identifier(d))
@@ -84,8 +90,8 @@ async fn check_domain_mismatch(ctx: &RunContext<'_>) -> Result<Option<RenewalDec
 
 fn decide_domain_mismatch(
     ctx: &RunContext<'_>,
-    cert_sans: &alloc::collections::BTreeSet<String>,
-    requested: &alloc::collections::BTreeSet<String>,
+    cert_sans: &BTreeSet<String>,
+    requested: &BTreeSet<String>,
     added: &[&str],
     removed: &[&str],
 ) -> RenewalDecision {
@@ -190,8 +196,8 @@ async fn check_ari_window(ctx: &mut RunContext<'_>) -> Result<Option<RenewalDeci
 // client. No ACME account/order/challenge state or filesystem mutation occurs.
 async fn load_ari_certificate_and_client(
     ctx: &RunContext<'_>,
-) -> Result<Option<(Vec<u8>, crate::client::AcmeClient)>> {
-    match tokio::fs::read_to_string(ctx.cert_output).await {
+) -> Result<Option<(Vec<u8>, AcmeClient)>> {
+    match fs::read_to_string(ctx.cert_output).await {
         Ok(pem_data) => match pem_to_der(&pem_data) {
             Ok(cert_der) => {
                 // RFC 9773 §4.1+§6: ARI lookup is an unauthenticated GET,
@@ -221,10 +227,7 @@ async fn load_ari_certificate_and_client(
 
 // cancel-safe: performs only unauthenticated ARI GETs. RFC 9773 renewalInfo
 // lookup does not mutate CA state or consume order/challenge state.
-async fn fetch_ari_info(
-    ari_client: &mut crate::client::AcmeClient,
-    cert_der: &[u8],
-) -> Option<crate::types::RenewalInfo> {
+async fn fetch_ari_info(ari_client: &mut AcmeClient, cert_der: &[u8]) -> Option<RenewalInfo> {
     if !ari_client.supports_ari() {
         tracing::warn!("Server does not support ARI - falling back to --days check");
         return None;
@@ -240,7 +243,7 @@ async fn fetch_ari_info(
 
 fn apply_ari_info(
     ctx: &mut RunContext<'_>,
-    info: &crate::types::RenewalInfo,
+    info: &RenewalInfo,
     cert_der: &[u8],
 ) -> Option<RenewalDecision> {
     match parse_ari_window(&info.suggested_window.start, &info.suggested_window.end) {
@@ -352,7 +355,7 @@ fn parse_ari_window(
     start: &str,
     end: &str,
 ) -> Result<(OffsetDateTime, OffsetDateTime), &'static str> {
-    let rfc = &time::format_description::well_known::Rfc3339;
+    let rfc = &Rfc3339;
     let start_dt = OffsetDateTime::parse(start, rfc).map_err(|_| "unparseable start")?;
     let end_dt = OffsetDateTime::parse(end, rfc).map_err(|_| "unparseable end")?;
     if end_dt <= start_dt {
@@ -363,8 +366,8 @@ fn parse_ari_window(
 
 /// Uniform random instant in `[start, end]` per RFC 9773 §4.2 step 2.
 /// `random_u64` is caller-supplied (`SysRng` in production) to keep this pure
-/// and unit-testable. Saturates on duration overflow (only possible for.
-/// >292-year windows — irrelevant for ARI, where windows span days).
+/// and unit-testable. Saturates on duration overflow (only possible for
+/// windows over 292 years, irrelevant for ARI, where windows span days).
 fn select_renewal_instant(
     start: OffsetDateTime,
     end: OffsetDateTime,
@@ -384,8 +387,7 @@ fn select_renewal_instant(
 }
 
 fn format_rfc3339(dt: OffsetDateTime) -> String {
-    dt.format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| dt.to_string())
+    dt.format(&Rfc3339).unwrap_or_else(|_| dt.to_string())
 }
 
 #[cfg(test)]
@@ -393,7 +395,16 @@ mod tests {
     #![allow(clippy::expect_used, clippy::panic)]
 
     use super::*;
+    use crate::cleanup::CleanupRegistry;
+    use crate::jws::AccountKey;
+    use crate::jws::KeyAlgorithm;
+    use crate::output;
+    use crate::types::ChallengeType;
+    use std::fs;
+    use std::path::Path;
+    use std::path::PathBuf;
     use time::macros::datetime;
+    use tokio::net::TcpListener;
 
     #[test]
     fn select_returns_start_when_random_is_zero() {
@@ -498,10 +509,7 @@ mod tests {
         let dt = datetime!(2026-04-01 12:34:56 UTC);
         let rendered = format_rfc3339(dt);
         assert_eq!(rendered, "2026-04-01T12:34:56Z");
-        assert_eq!(
-            OffsetDateTime::parse(&rendered, &time::format_description::well_known::Rfc3339)?,
-            dt
-        );
+        assert_eq!(OffsetDateTime::parse(&rendered, &Rfc3339)?, dt);
         Ok(())
     }
 
@@ -515,7 +523,7 @@ mod tests {
     /// already parsed.
     struct TestCtx {
         cli: Cli,
-        registry: crate::cleanup::CleanupRegistry,
+        registry: CleanupRegistry,
         tmp: tempfile::TempDir,
     }
 
@@ -527,10 +535,9 @@ mod tests {
             // directory, which any path reaching `build_client` would read —
             // passing locally only because an untracked one happens to exist.
             let account_key = tmp.path().join("account.key");
-            std::fs::write(
+            fs::write(
                 &account_key,
-                crate::jws::AccountKey::generate(crate::jws::KeyAlgorithm::Es256)?
-                    .to_pkcs8_pem()?,
+                AccountKey::generate(KeyAlgorithm::Es256)?.to_pkcs8_pem()?,
             )?;
 
             let mut argv: Vec<String> = vec![
@@ -548,12 +555,12 @@ mod tests {
             let cli = <Cli as clap::Parser>::try_parse_from(argv)?;
             Ok(Self {
                 cli,
-                registry: crate::cleanup::CleanupRegistry::new(),
+                registry: CleanupRegistry::new(),
                 tmp,
             })
         }
 
-        fn cert_path(&self) -> std::path::PathBuf {
+        fn cert_path(&self) -> PathBuf {
             self.tmp.path().join("cert.pem")
         }
 
@@ -566,12 +573,12 @@ mod tests {
 
         fn ctx(&self) -> Result<RunContext<'_>> {
             let args = self.run_args()?;
-            let challenge_type = crate::types::ChallengeType::parse_strict(&args.challenge_type)?;
+            let challenge_type = ChallengeType::parse_strict(&args.challenge_type)?;
             RunContext::build(&self.cli, args, challenge_type, &self.registry)
         }
     }
 
-    fn write_cert(path: &std::path::Path, sans: &[&str], days: i64) -> Result<()> {
+    fn write_cert(path: &Path, sans: &[&str], days: i64) -> Result<()> {
         use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut params =
@@ -580,7 +587,7 @@ mod tests {
         // reported whole-day count deterministic.
         params.not_after =
             OffsetDateTime::now_utc() + time::Duration::days(days) + time::Duration::hours(12);
-        std::fs::write(path, params.self_signed(&key)?.pem())?;
+        fs::write(path, params.self_signed(&key)?.pem())?;
         Ok(())
     }
 
@@ -601,7 +608,7 @@ mod tests {
         Ok(leaf_params.signed_by(&leaf_key, &issuer)?.der().to_vec())
     }
 
-    fn window(start: &str, end: &str) -> Result<crate::types::RenewalInfo> {
+    fn window(start: &str, end: &str) -> Result<RenewalInfo> {
         Ok(serde_json::from_str(&format!(
             r#"{{"suggestedWindow":{{"start":"{start}","end":"{end}"}}}}"#
         ))?)
@@ -723,14 +730,14 @@ mod tests {
     // `--silent` and `--output-format json` gate every `outln!` on this path.
     // Asserting the captured text is the only way to pin those guards.
 
-    type Sans = alloc::collections::BTreeSet<String>;
+    type Sans = BTreeSet<String>;
 
     fn mismatch_output(flags: &[&str]) -> Result<(RenewalDecision, String)> {
         let t = TestCtx::new(flags)?;
         let ctx = t.ctx()?;
         let cert_sans: Sans = ["old.example".to_owned()].into();
         let requested: Sans = ["example.com".to_owned()].into();
-        Ok(crate::output::capture(|| {
+        Ok(output::capture(|| {
             decide_domain_mismatch(
                 &ctx,
                 &cert_sans,
@@ -778,8 +785,7 @@ mod tests {
         let t = TestCtx::new(&argv)?;
         write_cert(&t.cert_path(), &["example.com"], remaining)?;
         let ctx = t.ctx()?;
-        let (res, out) =
-            crate::output::capture_async(async || check_days_threshold(&ctx).await).await;
+        let (res, out) = output::capture_async(async || check_days_threshold(&ctx).await).await;
         Ok((res?, out))
     }
 
@@ -827,9 +833,7 @@ mod tests {
         let t = TestCtx::new(&argv)?;
         let mut ctx = t.ctx()?;
         let info = window(window_bounds.0, window_bounds.1)?;
-        Ok(crate::output::capture(|| {
-            apply_ari_info(&mut ctx, &info, der)
-        }))
+        Ok(output::capture(|| apply_ari_info(&mut ctx, &info, der)))
     }
 
     #[test]
@@ -867,7 +871,7 @@ mod tests {
 
     // ── ARI against a live directory ────────────────────────────────────
 
-    fn write_cert_with_aki(path: &std::path::Path, days: i64) -> Result<()> {
+    fn write_cert_with_aki(path: &Path, days: i64) -> Result<()> {
         use rcgen::{
             BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, PKCS_ECDSA_P256_SHA256,
         };
@@ -881,7 +885,7 @@ mod tests {
         leaf_params.use_authority_key_identifier_extension = true;
         leaf_params.not_after =
             OffsetDateTime::now_utc() + time::Duration::days(days) + time::Duration::hours(12);
-        std::fs::write(path, leaf_params.signed_by(&leaf_key, &issuer)?.pem())?;
+        fs::write(path, leaf_params.signed_by(&leaf_key, &issuer)?.pem())?;
         Ok(())
     }
 
@@ -892,7 +896,7 @@ mod tests {
     async fn ari_skip_requires_the_directory_and_renewal_info_round_trip() -> Result<()> {
         use crate::test_support::{Route, collect_captured, spawn_mock};
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let base = format!("http://127.0.0.1:{port}");
         let directory = serde_json::to_vec(&serde_json::json!({

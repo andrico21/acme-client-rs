@@ -14,12 +14,17 @@
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use core::fmt;
+use core::fmt::Display;
+use core::fmt::Formatter;
+use rsa::pkcs1v15;
+use rsa::pkcs1v15::SigningKey;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
-use p256::ecdsa::SigningKey as P256SigningKey;
-use p384::ecdsa::SigningKey as P384SigningKey;
-use p521::ecdsa::SigningKey as P521SigningKey;
+use p256::ecdsa::{Signature as P256Signature, SigningKey as P256SigningKey};
+use p384::ecdsa::{Signature as P384Signature, SigningKey as P384SigningKey};
+use p521::ecdsa::{Signature as P521Signature, SigningKey as P521SigningKey};
 
 /// Supported account key algorithms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -38,8 +43,8 @@ pub(crate) enum KeyAlgorithm {
     Ed25519,
 }
 
-impl core::fmt::Display for KeyAlgorithm {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for KeyAlgorithm {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Es256 => write!(f, "ES256"),
             Self::Es384 => write!(f, "ES384"),
@@ -57,7 +62,7 @@ enum KeyInner {
     Es256(P256SigningKey),
     Es384(P384SigningKey),
     Es512(P521SigningKey),
-    Rs256(Box<rsa::pkcs1v15::SigningKey<Sha256>>),
+    Rs256(Box<SigningKey<Sha256>>),
     Ed25519(ed25519_dalek::SigningKey),
 }
 
@@ -84,7 +89,7 @@ const _: fn() = || {
     assert_zeroize_on_drop::<P384SigningKey>();
     assert_zeroize_on_drop::<P521SigningKey>();
     assert_zeroize_on_drop::<ed25519_dalek::SigningKey>();
-    assert_zeroize_on_drop::<rsa::pkcs1v15::SigningKey<Sha256>>();
+    assert_zeroize_on_drop::<SigningKey<Sha256>>();
 };
 
 // ── JWS serialization helpers ───────────────────────────────────────────────
@@ -155,12 +160,12 @@ impl AccountKey {
             KeyAlgorithm::Rsa2048 => {
                 let key = rsa::PrivateKey::new(&mut rng, 2048)
                     .context("failed to generate RSA-2048 key")?;
-                KeyInner::Rs256(Box::new(rsa::pkcs1v15::SigningKey::<Sha256>::new(key)))
+                KeyInner::Rs256(Box::new(SigningKey::<Sha256>::new(key)))
             }
             KeyAlgorithm::Rsa4096 => {
                 let key = rsa::PrivateKey::new(&mut rng, 4096)
                     .context("failed to generate RSA-4096 key")?;
-                KeyInner::Rs256(Box::new(rsa::pkcs1v15::SigningKey::<Sha256>::new(key)))
+                KeyInner::Rs256(Box::new(SigningKey::<Sha256>::new(key)))
             }
             KeyAlgorithm::Ed25519 => {
                 KeyInner::Ed25519(ed25519_dalek::SigningKey::generate(&mut rng))
@@ -221,7 +226,7 @@ impl AccountKey {
         }
         if let Ok(sk) = rsa::PrivateKey::from_pkcs8_der(der) {
             return Ok(Self {
-                inner: KeyInner::Rs256(Box::new(rsa::pkcs1v15::SigningKey::<Sha256>::new(sk))),
+                inner: KeyInner::Rs256(Box::new(SigningKey::<Sha256>::new(sk))),
             });
         }
         if let Ok(sk) = ed25519_dalek::SigningKey::from_pkcs8_der(der) {
@@ -256,7 +261,7 @@ impl AccountKey {
         }
         if let Ok(sk) = rsa::PrivateKey::from_pkcs8_pem(pem_data) {
             return Ok(Self {
-                inner: KeyInner::Rs256(Box::new(rsa::pkcs1v15::SigningKey::<Sha256>::new(sk))),
+                inner: KeyInner::Rs256(Box::new(SigningKey::<Sha256>::new(sk))),
             });
         }
         if let Ok(sk) = ed25519_dalek::SigningKey::from_pkcs8_pem(pem_data) {
@@ -468,26 +473,22 @@ impl AccountKey {
         match &self.inner {
             KeyInner::Es256(sk) => {
                 use p256::ecdsa::signature::Signer as _;
-                let sig: p256::ecdsa::Signature =
-                    sk.try_sign(data).context("ES256 signing failed")?;
+                let sig: P256Signature = sk.try_sign(data).context("ES256 signing failed")?;
                 Ok(sig.to_bytes().to_vec())
             }
             KeyInner::Es384(sk) => {
                 use p384::ecdsa::signature::Signer as _;
-                let sig: p384::ecdsa::Signature =
-                    sk.try_sign(data).context("ES384 signing failed")?;
+                let sig: P384Signature = sk.try_sign(data).context("ES384 signing failed")?;
                 Ok(sig.to_bytes().to_vec())
             }
             KeyInner::Es512(sk) => {
                 use p521::ecdsa::signature::Signer as _;
-                let sig: p521::ecdsa::Signature =
-                    sk.try_sign(data).context("ES512 signing failed")?;
+                let sig: P521Signature = sk.try_sign(data).context("ES512 signing failed")?;
                 Ok(sig.to_bytes().to_vec())
             }
             KeyInner::Rs256(sk) => {
                 use rsa::signature::Signer as _;
-                let sig: rsa::pkcs1v15::Signature =
-                    sk.try_sign(data).context("RS256 signing failed")?;
+                let sig: pkcs1v15::Signature = sk.try_sign(data).context("RS256 signing failed")?;
                 let bytes: Box<[u8]> = sig.into();
                 Ok(bytes.to_vec())
             }
@@ -592,7 +593,6 @@ impl AccountKey {
 #[allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use super::*;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use hmac::{Hmac, KeyInit as _, Mac as _};
     use secrecy::SecretSlice;
 

@@ -24,6 +24,10 @@
 //! 2. Environment variable
 //! 3. Built-in default
 
+use crate::defaults::global;
+use crate::jws::KeyAlgorithm;
+use crate::types::ChallengeType;
+use clap::parser::ValueSource;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
@@ -64,8 +68,7 @@ pub(crate) fn apply_config(
 
 /// Returns true when the config-file value should replace the current Cli
 /// value: in both modes, config overrides env and default, and CLI always wins.
-const fn should_apply_config(source: Option<clap::parser::ValueSource>) -> bool {
-    use clap::parser::ValueSource;
+const fn should_apply_config(source: Option<ValueSource>) -> bool {
     !matches!(source, Some(ValueSource::CommandLine))
 }
 
@@ -77,12 +80,11 @@ const fn should_apply_config(source: Option<clap::parser::ValueSource>) -> bool 
 /// secure built-in `default` — env must NOT survive config mode. The last rule
 /// is the H1 fail-open fix for the security toggles.
 fn config_or_env_reset<T>(
-    source: Option<clap::parser::ValueSource>,
+    source: Option<ValueSource>,
     config_value: Option<T>,
     config_mode: bool,
     default: T,
 ) -> Option<T> {
-    use clap::parser::ValueSource;
     if matches!(source, Some(ValueSource::CommandLine)) {
         return None;
     }
@@ -112,8 +114,6 @@ fn apply_global(
 
 /// Reports every global env var that a loaded config file causes us to ignore.
 fn apply_global_log_ignored_envs(matches: &clap::ArgMatches) {
-    use clap::parser::ValueSource;
-
     for (id, env_name) in [
         ("directory", "ACME_DIRECTORY_URL"),
         ("account_key", "ACME_ACCOUNT_KEY_FILE"),
@@ -141,14 +141,12 @@ fn apply_global_identity(
     cfg: &config::GlobalConfig,
     config_mode: bool,
 ) -> Result<()> {
-    use clap::parser::ValueSource;
-
     if should_apply_config(matches.value_source("directory")) {
         if let Some(ref v) = cfg.directory {
             cli.directory.clone_from(v);
         } else if config_mode && matches.value_source("directory") == Some(ValueSource::EnvVariable)
         {
-            crate::defaults::global::DIRECTORY_URL.clone_into(&mut cli.directory);
+            global::DIRECTORY_URL.clone_into(&mut cli.directory);
         }
     }
 
@@ -158,7 +156,7 @@ fn apply_global_identity(
         } else if config_mode
             && matches.value_source("account_key") == Some(ValueSource::EnvVariable)
         {
-            cli.account_key = PathBuf::from(crate::defaults::global::ACCOUNT_KEY_FILE);
+            cli.account_key = PathBuf::from(global::ACCOUNT_KEY_FILE);
         }
     }
 
@@ -193,8 +191,6 @@ fn apply_global_safety_and_timeouts(
     cfg: &config::GlobalConfig,
     config_mode: bool,
 ) {
-    use clap::parser::ValueSource;
-
     // Global: insecure — fail-closed in config mode (H1/E2). When a config
     // file is loaded, env `ACME_INSECURE` is dropped so it cannot silently
     // disable TLS verification. Explicit `--insecure` on the CLI always wins,
@@ -215,7 +211,7 @@ fn apply_global_safety_and_timeouts(
         } else if config_mode
             && matches.value_source("connect_timeout") == Some(ValueSource::EnvVariable)
         {
-            cli.connect_timeout = crate::defaults::global::CONNECT_TIMEOUT_SECS;
+            cli.connect_timeout = global::CONNECT_TIMEOUT_SECS;
         }
     }
 
@@ -312,8 +308,6 @@ fn apply_run_subcommand_fields(
     config_mode: bool,
 ) -> Result<()> {
     {
-        use clap::parser::ValueSource;
-
         if config_mode && sub_matches.value_source("profile") == Some(ValueSource::EnvVariable) {
             tracing::debug!(
                 "Config file mode: ignoring ACME_PROFILE env var (use --config values or pass --profile on CLI)",
@@ -323,8 +317,7 @@ fn apply_run_subcommand_fields(
         if should_apply_config(sub_matches.value_source("challenge_type"))
             && let Some(ref v) = cfg_run.challenge_type
         {
-            crate::types::ChallengeType::parse_strict(v)
-                .context("config: invalid challenge_type")?;
+            ChallengeType::parse_strict(v).context("config: invalid challenge_type")?;
             args.challenge_type.clone_from(v);
         }
         if should_apply_config(sub_matches.value_source("http_port"))
@@ -458,11 +451,11 @@ fn apply_run_account_and_persistence(
     // NB: this file imports only `anyhow::{Context, Result}` (:29) and does
     // not import `KeyAlgorithm` or the `ValueEnum` trait — hence the
     // fully-qualified paths.
-    let parsed: Option<crate::jws::KeyAlgorithm> = cfg_run
+    let parsed: Option<KeyAlgorithm> = cfg_run
         .account_key_algorithm
         .as_deref()
         .map(|v| {
-            <crate::jws::KeyAlgorithm as clap::ValueEnum>::from_str(v, true).map_err(|_| {
+            <KeyAlgorithm as clap::ValueEnum>::from_str(v, true).map_err(|_| {
                 anyhow::anyhow!(
                     "config: account_key_algorithm must be one of: es256, es384, es512, rsa2048, rsa4096, ed25519 (got {v:?})"
                 )
@@ -473,7 +466,7 @@ fn apply_run_account_and_persistence(
         sub_matches.value_source("account_key_algorithm"),
         parsed,
         config_mode,
-        crate::jws::KeyAlgorithm::Es256,
+        KeyAlgorithm::Es256,
     ) {
         args.account_key_algorithm = v;
     }
@@ -551,6 +544,10 @@ fn apply_account(cli: &mut Cli, cfg_acct: &config::AccountConfig) {
 mod tests {
     #![allow(clippy::expect_used, clippy::panic)]
 
+    use crate::cli::CertKeyAlgorithm;
+    use crate::config::Config;
+    use crate::defaults::global;
+    use crate::types::ChallengeType;
     use clap::parser::ValueSource;
 
     use super::{config_or_env_reset, should_apply_config};
@@ -576,7 +573,7 @@ challenge_timeout = 111
 pre_authorize = true
 eab_kid = "kid-from-config"
 "#;
-        let config: crate::config::Config = toml::from_str(toml).expect("fixture parses");
+        let config: Config = toml::from_str(toml).expect("fixture parses");
 
         let argv = ["acme-client-rs", "run", "--account-key", "/tmp/k.pem"];
         let matches = Cli::command()
@@ -621,7 +618,7 @@ eab_kid = "kid-from-config"
 [run]
 domains = ["a.example.com"]
 "#;
-        let config: crate::config::Config = toml::from_str(toml).expect("fixture parses");
+        let config: Config = toml::from_str(toml).expect("fixture parses");
         let argv = ["acme-client-rs", "run", "--account-key", "/tmp/k.pem"];
 
         temp_env::with_vars(
@@ -744,12 +741,9 @@ domains = ["a.example.com"]
     // L3: config-mode reset literals must track the defaults module, not drift.
     #[test]
     fn l3_reset_literals_match_defaults_module() {
-        assert_eq!(
-            crate::defaults::global::DIRECTORY_URL,
-            "https://localhost:14000/dir",
-        );
-        assert_eq!(crate::defaults::global::ACCOUNT_KEY_FILE, "account.key");
-        assert_eq!(crate::defaults::global::CONNECT_TIMEOUT_SECS, 15);
+        assert_eq!(global::DIRECTORY_URL, "https://localhost:14000/dir",);
+        assert_eq!(global::ACCOUNT_KEY_FILE, "account.key");
+        assert_eq!(global::CONNECT_TIMEOUT_SECS, 15);
     }
 
     // L2: env-sourced profile must clear to None in config mode; config/CLI win.
@@ -811,19 +805,19 @@ domains = ["a.example.com"]
     #[test]
     fn l5_unknown_challenge_and_key_algorithm_are_errors() {
         assert!(
-            crate::types::ChallengeType::parse_strict("bogus-99").is_err(),
+            ChallengeType::parse_strict("bogus-99").is_err(),
             "must fail"
         );
         assert!(
-            crate::types::ChallengeType::parse_strict("http-01").is_ok(),
+            ChallengeType::parse_strict("http-01").is_ok(),
             "must succeed"
         );
         assert!(
-            <crate::cli::CertKeyAlgorithm as clap::ValueEnum>::from_str("rsa-9000", true).is_err(),
+            <CertKeyAlgorithm as clap::ValueEnum>::from_str("rsa-9000", true).is_err(),
             "must fail"
         );
         assert!(
-            <crate::cli::CertKeyAlgorithm as clap::ValueEnum>::from_str("ec-p256", true).is_ok(),
+            <CertKeyAlgorithm as clap::ValueEnum>::from_str("ec-p256", true).is_ok(),
             "must succeed"
         );
     }

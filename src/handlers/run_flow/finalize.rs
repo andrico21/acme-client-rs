@@ -5,7 +5,19 @@
 //! (optionally encrypted) private key to disk. Fires the `--on-cert-issued`
 //! hook last.
 
+use crate::defaults::polling;
+use crate::fs_secure;
+use crate::fs_secure::Overwrite;
+use crate::sanitize;
 use anyhow::{Context as _, Result};
+use std::fs;
+use std::io;
+use std::path::Path;
+use tokio::fs::canonicalize;
+use tokio::fs::read_to_string;
+use tokio::task;
+use tokio::time::sleep;
+use tokio::time::timeout;
 use tracing::info;
 
 use crate::client::AcmeClient;
@@ -37,7 +49,7 @@ pub(super) async fn finalize(
     let password = resolve_key_password(ctx).await?;
     let (key_bytes, key_encrypted) = encode_key_bytes(key_pem, password).await?;
     let skip_key_write =
-        persist_pair(ctx, key_bytes, &cert, |path, pem| std::fs::write(path, pem)).await?;
+        persist_pair(ctx, key_bytes, &cert, |path, pem| fs::write(path, pem)).await?;
     report_key_saved(ctx, skip_key_write, key_encrypted);
     report_certificate(ctx, &cert.pem, key_encrypted);
     run_cert_issued_hook(ctx, key_encrypted).await?;
@@ -60,8 +72,8 @@ async fn submit_csr(
     // so it MUST run on the blocking pool, not the async runtime.
     let domains_for_csr = ctx.domains.clone();
     let cert_key_alg = ctx.cert_key_alg;
-    let reuse_key_path = ctx.reuse_key.map(std::path::Path::to_path_buf);
-    let (csr_der, key_pem) = tokio::task::spawn_blocking(move || {
+    let reuse_key_path = ctx.reuse_key.map(Path::to_path_buf);
+    let (csr_der, key_pem) = task::spawn_blocking(move || {
         if let Some(path) = reuse_key_path {
             let kp = load_keypair_from_pem_file(&path)?;
             build_csr_with_keypair(&domains_for_csr, &kp)
@@ -90,14 +102,14 @@ async fn poll_until_issued(
         "Step {}: Waiting for certificate issuance",
         if ctx.pre_authorize { 6_i32 } else { 5_i32 }
     );
-    let poll_timeout = crate::defaults::polling::ORDER_POLL_TIMEOUT;
-    let order = tokio::time::timeout(poll_timeout, async {
+    let poll_timeout = polling::ORDER_POLL_TIMEOUT;
+    let order = timeout(poll_timeout, async {
         let mut order = order;
         while order.status != OrderStatus::Valid {
             if order.status == OrderStatus::Invalid {
                 anyhow::bail!("order became invalid");
             }
-            let default_sleep = crate::defaults::polling::ACME_RESOURCE_POLL;
+            let default_sleep = polling::ACME_RESOURCE_POLL;
             let (next_order, retry_after) = client.poll_order_with_retry_after(order_url).await?;
             order = next_order;
             if !ctx.json && !ctx.silent {
@@ -106,10 +118,9 @@ async fn poll_until_issued(
             if order.status == OrderStatus::Valid {
                 break;
             }
-            let sleep_for = retry_after.map_or(default_sleep, |d| {
-                d.min(crate::defaults::polling::ACME_RESOURCE_POLL_MAX)
-            });
-            tokio::time::sleep(sleep_for).await;
+            let sleep_for =
+                retry_after.map_or(default_sleep, |d| d.min(polling::ACME_RESOURCE_POLL_MAX));
+            sleep(sleep_for).await;
         }
         Ok::<_, anyhow::Error>(order)
     })
@@ -185,9 +196,9 @@ async fn resolve_key_password(ctx: &mut RunContext<'_>) -> Result<Option<secrecy
     let Some(path) = ctx.key_password_file else {
         return Ok(None);
     };
-    crate::fs_secure::warn_if_world_readable_async(path, "password").await;
+    fs_secure::warn_if_world_readable_async(path, "password").await;
     let content = zeroize::Zeroizing::new(
-        tokio::fs::read_to_string(path)
+        read_to_string(path)
             .await
             .with_context(|| format!("failed to read password file: {}", path.display()))?,
     );
@@ -208,7 +219,7 @@ async fn encode_key_bytes(
     let key_encrypted = password.is_some();
     let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(password) = password {
         let key_pem_owned = key_pem;
-        let encrypted = tokio::task::spawn_blocking(move || {
+        let encrypted = task::spawn_blocking(move || {
             use secrecy::ExposeSecret as _;
             encrypt_private_key(&key_pem_owned, password.expose_secret()).map(String::into_bytes)
         })
@@ -238,20 +249,18 @@ async fn persist_private_key(
     let key_output_owned = ctx.key_output.to_path_buf();
     let key_display = ctx.key_output.display().to_string();
     if skip_key_write {
-        tokio::task::spawn_blocking(move || {
-            crate::fs_secure::ensure_secret_perms(&key_output_owned)
-        })
-        .await
-        .context("ensure_secret_perms task panicked")?
-        .with_context(|| format!("failed to re-assert 0600 on {key_display}"))?;
+        task::spawn_blocking(move || fs_secure::ensure_secret_perms(&key_output_owned))
+            .await
+            .context("ensure_secret_perms task panicked")?
+            .with_context(|| format!("failed to re-assert 0600 on {key_display}"))?;
     } else {
         let overwrite = if ctx.force || ctx.replacing_existing {
-            crate::fs_secure::Overwrite::Allow
+            Overwrite::Allow
         } else {
-            crate::fs_secure::Overwrite::Forbid
+            Overwrite::Forbid
         };
-        tokio::task::spawn_blocking(move || {
-            crate::fs_secure::write_secret_file(&key_output_owned, &key_bytes, overwrite)
+        task::spawn_blocking(move || {
+            fs_secure::write_secret_file(&key_output_owned, &key_bytes, overwrite)
         })
         .await
         .context("write_secret_file task panicked")?
@@ -279,7 +288,7 @@ fn report_key_saved(ctx: &RunContext<'_>, skip_key_write: bool, key_encrypted: b
 }
 
 /// How the certificate file is written. Tests pass one that fails.
-type CertWriter = fn(&std::path::Path, &[u8]) -> std::io::Result<()>;
+type CertWriter = fn(&Path, &[u8]) -> io::Result<()>;
 
 /// Write the key, then the certificate. Returns whether the key file was kept
 /// as it is (`--reuse-key`).
@@ -324,13 +333,13 @@ struct OldPair {
 async fn read_old_pair(ctx: &RunContext<'_>) -> Result<Option<OldPair>> {
     let cert_path = ctx.cert_output.to_path_buf();
     let key_path = ctx.key_output.to_path_buf();
-    tokio::task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
         if !cert_path.is_file() || !key_path.is_file() {
             return None;
         }
         Some(OldPair {
-            cert: std::fs::read(&cert_path).ok()?,
-            key: zeroize::Zeroizing::new(std::fs::read(&key_path).ok()?),
+            cert: fs::read(&cert_path).ok()?,
+            key: zeroize::Zeroizing::new(fs::read(&key_path).ok()?),
         })
     })
     .await
@@ -347,17 +356,13 @@ async fn restore_old_pair(
 ) -> Result<()> {
     let cert_path = ctx.cert_output.to_path_buf();
     let key_path = ctx.key_output.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        std::fs::write(&cert_path, &old_pair.cert)
+    task::spawn_blocking(move || {
+        fs::write(&cert_path, &old_pair.cert)
             .with_context(|| format!("failed to write {}", cert_path.display()))?;
         if key_unchanged {
             return Ok(());
         }
-        crate::fs_secure::write_secret_file(
-            &key_path,
-            &old_pair.key,
-            crate::fs_secure::Overwrite::Allow,
-        )
+        fs_secure::write_secret_file(&key_path, &old_pair.key, Overwrite::Allow)
     })
     .await
     .context("restore task panicked")?
@@ -373,7 +378,7 @@ async fn persist_certificate(
     let cert_output_owned = ctx.cert_output.to_path_buf();
     let cert_bytes = cert.as_bytes().to_vec();
     let cert_display = ctx.cert_output.display().to_string();
-    tokio::task::spawn_blocking(move || write_cert(&cert_output_owned, &cert_bytes))
+    task::spawn_blocking(move || write_cert(&cert_output_owned, &cert_bytes))
         .await
         .context("certificate write task panicked")?
         .with_context(|| format!("failed to write certificate to {cert_display}"))?;
@@ -397,7 +402,7 @@ fn report_certificate(ctx: &RunContext<'_>, cert: &str, key_encrypted: bool) {
     } else if !ctx.silent {
         outln!("Certificate saved to {}", ctx.cert_output.display());
         if ctx.print_cert {
-            outln!("{}", crate::sanitize::untrusted_certificate(cert));
+            outln!("{}", sanitize::untrusted_certificate(cert));
         }
     }
 }
@@ -443,22 +448,19 @@ pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
     }
     let key = (!keeps_key_file).then(|| ctx.key_output.to_path_buf());
     let cert = ctx.cert_output.to_path_buf();
-    tokio::task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
         if let Some(key) = key {
-            crate::fs_secure::check_secret_target(&key).context("cannot write --key-output")?;
+            fs_secure::check_secret_target(&key).context("cannot write --key-output")?;
         }
-        crate::fs_secure::check_plain_target(&cert).context("cannot write --cert-output")
+        fs_secure::check_plain_target(&cert).context("cannot write --cert-output")
     })
     .await
     .context("output check task panicked")?
 }
 
 // cancel-safe: read-only canonicalize lookups, no side effects.
-async fn paths_resolve_same(a: &std::path::Path, b: &std::path::Path) -> bool {
-    match (
-        tokio::fs::canonicalize(a).await,
-        tokio::fs::canonicalize(b).await,
-    ) {
+async fn paths_resolve_same(a: &Path, b: &Path) -> bool {
+    match (canonicalize(a).await, canonicalize(b).await) {
         (Ok(ca), Ok(cb)) => ca == cb,
         _ => a == b,
     }

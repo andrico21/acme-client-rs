@@ -22,9 +22,18 @@ pub(crate) fn key_authorization(
 
 pub(crate) mod http01 {
     use super::{AccountKey, ChallengeToken, key_authorization};
+    use crate::path_guard;
+    use alloc::sync::Arc;
     use anyhow::{Context as _, Result, bail};
+    use core::net::SocketAddr;
+    use std::fs;
+    use std::io;
+    use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+    use tokio::net::TcpStream;
+    use tokio::sync::Semaphore;
     use tracing::info;
 
     /// The key authorization value to serve as the response body.
@@ -64,8 +73,8 @@ pub(crate) mod http01 {
         let well_known = file_path
             .parent()
             .with_context(|| format!("challenge path {} has no parent", file_path.display()))?;
-        crate::path_guard::check_blocking(file_path)?;
-        std::fs::create_dir_all(well_known).with_context(|| {
+        path_guard::check_blocking(file_path)?;
+        fs::create_dir_all(well_known).with_context(|| {
             format!(
                 "failed to create challenge directory {}",
                 well_known.display()
@@ -98,10 +107,10 @@ pub(crate) mod http01 {
     ///
     /// Stays synchronous: the SIGINT cleanup registry drains outside the runtime.
     pub(crate) fn cleanup_challenge_file(path: &Path) {
-        match std::fs::remove_file(path) {
+        match fs::remove_file(path) {
             Ok(()) => info!("HTTP-01: cleaned up {}", path.display()),
             // Never written, or already removed — cleanup is idempotent by design.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => {
                 tracing::warn!("failed to clean up challenge file {}: {e}", path.display());
             }
@@ -114,10 +123,10 @@ pub(crate) mod http01 {
     /// for a privileged port (<1024), suggests root/`CAP_NET_BIND_SERVICE`/
     /// reverse-proxy alternatives. Other errors propagate with context.
     // cancel-safe: TCP bind only. Drop releases the listener cleanly.
-    pub(crate) async fn bind_or_suggest(port: u16) -> Result<tokio::net::TcpListener> {
-        match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+    pub(crate) async fn bind_or_suggest(port: u16) -> Result<TcpListener> {
+        match TcpListener::bind(("0.0.0.0", port)).await {
             Ok(listener) => Ok(listener),
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            Err(e) if e.kind() == ErrorKind::AddrInUse => {
                 bail!(
                     "port {port} is already in use (reverse proxy or other server?)\n\
                      \n\
@@ -127,7 +136,7 @@ pub(crate) mod http01 {
                      acme-client-rs run example.com --challenge-dir /var/www/html"
                 );
             }
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && port < 1024 => {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && port < 1024 => {
                 bail!(
                     "permission denied binding port {port} (privileged port, requires root or CAP_NET_BIND_SERVICE)\n\
                      \n\
@@ -196,10 +205,7 @@ pub(crate) mod http01 {
     /// Stops at the request line rather than end-of-headers: the request
     /// line is the only thing matched, and waiting for the blank line would
     /// stall on a peer that sends a bare request line and nothing further.
-    async fn read_request_line(
-        stream: &mut tokio::net::TcpStream,
-        buf: &mut [u8],
-    ) -> std::io::Result<usize> {
+    async fn read_request_line(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<usize> {
         let mut filled = 0_usize;
         while filled < buf.len() {
             let Some(dst) = buf.get_mut(filled..) else {
@@ -234,8 +240,8 @@ pub(crate) mod http01 {
     // leaves CA with a partial response; validation will fail. Intended to run
     // inside a spawned task with abort_handle managed by CleanupRegistry.
     pub(crate) async fn serve_one_connection(
-        mut stream: tokio::net::TcpStream,
-        addr: core::net::SocketAddr,
+        mut stream: TcpStream,
+        addr: SocketAddr,
         auth: &str,
         path: &str,
     ) {
@@ -339,22 +345,22 @@ pub(crate) mod http01 {
     // NOT cancel-safe: infinite accept loop. Drop closes listener and aborts
     // any in-flight serve_one_connection. Designed for spawn + abort_handle.
     pub(crate) async fn run_accept_loop(
-        listener: tokio::net::TcpListener,
+        listener: TcpListener,
         auth: String,
         path: String,
     ) -> Result<()> {
-        let auth: alloc::sync::Arc<str> = alloc::sync::Arc::from(auth);
-        let path: alloc::sync::Arc<str> = alloc::sync::Arc::from(path);
+        let auth: Arc<str> = Arc::from(auth);
+        let path: Arc<str> = Arc::from(path);
         // Cap concurrent in-flight connections to bound FD/task usage during
         // the validation window. 256 is far above the 3-5 parallel probes a
         // CA's multi-perspective validation actually performs.
-        let semaphore = alloc::sync::Arc::new(tokio::sync::Semaphore::new(256));
+        let semaphore = Arc::new(Semaphore::new(256));
         loop {
             let (stream, addr) = listener.accept().await?;
             tracing::debug!("HTTP-01: connection from {addr}");
-            let auth = alloc::sync::Arc::clone(&auth);
-            let path = alloc::sync::Arc::clone(&path);
-            let Ok(permit) = alloc::sync::Arc::clone(&semaphore).try_acquire_owned() else {
+            let auth = Arc::clone(&auth);
+            let path = Arc::clone(&path);
+            let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
                 tracing::debug!("HTTP-01: dropping {addr}, connection cap reached");
                 drop(stream);
                 continue;
@@ -391,6 +397,7 @@ pub(crate) mod dns01 {
         key_authorization,
     };
     use crate::outln;
+    use crate::types::DnsName;
 
     /// The value for the `_acme-challenge.<domain>` TXT record:
     ///   `base64url(SHA-256(keyAuthorization))`.
@@ -408,19 +415,17 @@ pub(crate) mod dns01 {
     /// For wildcard identifiers (`*.example.com`), the leading `*.` is
     /// stripped per RFC 8555 §8.4 — the validation record is published
     /// at the base zone, not under a literal `*` label.
-    pub(crate) fn record_name(
-        domain: &crate::types::DnsName,
-    ) -> anyhow::Result<crate::types::DnsName> {
+    pub(crate) fn record_name(domain: &DnsName) -> anyhow::Result<DnsName> {
         let base = domain
             .as_str()
             .strip_prefix("*.")
             .unwrap_or(domain.as_str());
-        crate::types::DnsName::parse_record_name(&format!("_acme-challenge.{base}"))
+        DnsName::parse_record_name(&format!("_acme-challenge.{base}"))
     }
 
     /// Print human-readable instructions for manual DNS record setup.
     pub(crate) fn print_instructions(
-        domain: &crate::types::DnsName,
+        domain: &DnsName,
         token: &ChallengeToken,
         account_key: &AccountKey,
     ) -> anyhow::Result<()> {
@@ -440,7 +445,9 @@ pub(crate) mod dns01 {
 // ── DNS-PERSIST-01 (draft-ietf-acme-dns-persist) ────────────────────────────
 
 pub(crate) mod dns_persist01 {
+    use crate::client;
     use crate::outln;
+    use crate::types::DnsName;
 
     const MAX_ISSUER_DOMAIN_NAMES: usize = 10;
 
@@ -448,14 +455,12 @@ pub(crate) mod dns_persist01 {
     ///
     /// For wildcard identifiers (`*.example.com`), the leading `*.` is
     /// stripped — the persistent validation record lives at the base zone.
-    pub(crate) fn record_name(
-        domain: &crate::types::DnsName,
-    ) -> anyhow::Result<crate::types::DnsName> {
+    pub(crate) fn record_name(domain: &DnsName) -> anyhow::Result<DnsName> {
         let base = domain
             .as_str()
             .strip_prefix("*.")
             .unwrap_or(domain.as_str());
-        crate::types::DnsName::parse_record_name(&format!("_validation-persist.{base}"))
+        DnsName::parse_record_name(&format!("_validation-persist.{base}"))
     }
 
     /// Construct the TXT record value (RFC 8659 issue-value syntax).
@@ -469,11 +474,11 @@ pub(crate) mod dns_persist01 {
     ) -> anyhow::Result<String> {
         use core::fmt::Write as _;
 
-        let issuer = crate::client::validate_issuer_domain_name(issuer_domain_name)?;
-        let uri = crate::client::validate_account_uri(account_uri)?;
+        let issuer = client::validate_issuer_domain_name(issuer_domain_name)?;
+        let uri = client::validate_account_uri(account_uri)?;
         let mut value = format!("{issuer}; accounturi={uri}");
         if let Some(p) = policy {
-            let p = crate::client::validate_caa_parameter_value(p)?;
+            let p = client::validate_caa_parameter_value(p)?;
             write!(&mut value, "; policy={p}")?;
         }
         if let Some(ts) = persist_until {
@@ -483,7 +488,7 @@ pub(crate) mod dns_persist01 {
     }
 
     pub(crate) fn print_instructions(
-        domain: &crate::types::DnsName,
+        domain: &DnsName,
         issuer_domain_names: &[String],
         account_uri: &str,
         policy: Option<&str>,
@@ -499,7 +504,7 @@ pub(crate) mod dns_persist01 {
             );
         }
         for idn in issuer_domain_names {
-            crate::client::validate_issuer_domain_name(idn)?;
+            client::validate_issuer_domain_name(idn)?;
         }
         let issuer = issuer_domain_names
             .first()
@@ -593,15 +598,23 @@ pub(crate) mod tlsalpn01 {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use crate::types::DnsName;
     use core::time::Duration;
+    use std::time::Instant;
+    use tokio::net::TcpListener;
+    use tokio::net::TcpStream;
+    use tokio::time::sleep;
+    use tokio::time::timeout;
 
     #[cfg(target_os = "linux")]
     #[test]
     fn challenge_file_is_refused_in_system_locations() -> anyhow::Result<()> {
+        use crate::types::ChallengeToken;
+        use std::os::unix::fs::symlink;
         // The directory is fine, but `.well-known` leads to a system location.
         let tmp = tempfile::tempdir()?;
-        std::os::unix::fs::symlink("/proc", tmp.path().join(".well-known"))?;
-        let token = crate::types::ChallengeToken::try_from("token".to_owned())?;
+        symlink("/proc", tmp.path().join(".well-known"))?;
+        let token = ChallengeToken::try_from("token".to_owned())?;
         let file = super::http01::challenge_file_path(tmp.path(), &token);
         let err = super::http01::write_challenge_file_blocking(&file, "x")
             .expect_err("the challenge file must be refused");
@@ -614,8 +627,8 @@ mod tests {
 
     #[test]
     fn dns01_record_name_strips_wildcard_prefix() -> anyhow::Result<()> {
-        let wildcard = crate::types::DnsName::parse("*.example.com")?;
-        let bare = crate::types::DnsName::parse("example.com")?;
+        let wildcard = DnsName::parse("*.example.com")?;
+        let bare = DnsName::parse("example.com")?;
         assert_eq!(
             super::dns01::record_name(&wildcard)?.as_str(),
             "_acme-challenge.example.com"
@@ -629,8 +642,8 @@ mod tests {
 
     #[test]
     fn dns_persist01_record_name_strips_wildcard_prefix() -> anyhow::Result<()> {
-        let wildcard = crate::types::DnsName::parse("*.example.com")?;
-        let bare = crate::types::DnsName::parse("example.com")?;
+        let wildcard = DnsName::parse("*.example.com")?;
+        let bare = DnsName::parse("example.com")?;
         assert_eq!(
             super::dns_persist01::record_name(&wildcard)?.as_str(),
             "_validation-persist.example.com"
@@ -708,7 +721,7 @@ mod tests {
 
     #[test]
     fn l7_print_instructions_bounds_and_validates_issuers() {
-        let domain = crate::types::DnsName::parse("example.com").expect("domain");
+        let domain = DnsName::parse("example.com").expect("domain");
         let uri = "https://acme.example/acct/1";
         assert!(super::dns_persist01::print_instructions(&domain, &[], uri, None, None).is_err());
         let too_many: Vec<String> = (0_i32..11_i32)
@@ -746,7 +759,7 @@ mod tests {
 
     async fn http01_roundtrip(request: &str) -> anyhow::Result<String> {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let server = tokio::spawn(async move {
             let (stream, peer) = listener.accept().await.expect("accept");
@@ -758,7 +771,7 @@ mod tests {
             )
             .await;
         });
-        let mut client = tokio::net::TcpStream::connect(addr).await?;
+        let mut client = TcpStream::connect(addr).await?;
         client.write_all(request.as_bytes()).await?;
         let mut resp = String::new();
         client.read_to_string(&mut resp).await?;
@@ -829,7 +842,7 @@ mod tests {
     /// guard, and it surfaces to the client as `BrokenPipe`.
     async fn http01_chunked_roundtrip(chunks: &[&str], gap: Duration) -> anyhow::Result<String> {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let server = tokio::spawn(async move {
             let (stream, peer) = listener.accept().await.expect("accept");
@@ -841,12 +854,12 @@ mod tests {
             )
             .await;
         });
-        let mut client = tokio::net::TcpStream::connect(addr).await?;
+        let mut client = TcpStream::connect(addr).await?;
         for chunk in chunks {
             client.write_all(chunk.as_bytes()).await?;
             client.flush().await?;
             if !gap.is_zero() {
-                tokio::time::sleep(gap).await;
+                sleep(gap).await;
             }
         }
         let mut resp = String::new();
@@ -917,7 +930,7 @@ mod tests {
     // waiting for end-of-headers (CRLFCRLF) would hang here for 5s.
     #[tokio::test]
     async fn w0_serves_bare_request_line_without_trailing_blank_line() -> anyhow::Result<()> {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let resp = http01_chunked_roundtrip(
             &["GET /.well-known/acme-challenge/token HTTP/1.1\r\n"],
             Duration::ZERO,
@@ -954,7 +967,7 @@ mod tests {
     #[tokio::test]
     async fn w0_handles_immediate_eof_without_stalling() -> anyhow::Result<()> {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let server = tokio::spawn(async move {
             let (stream, peer) = listener.accept().await.expect("accept");
@@ -966,9 +979,9 @@ mod tests {
             )
             .await;
         });
-        let mut client = tokio::net::TcpStream::connect(addr).await?;
+        let mut client = TcpStream::connect(addr).await?;
         client.shutdown().await?;
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let mut resp = String::new();
         client.read_to_string(&mut resp).await?;
         let elapsed = started.elapsed();
@@ -996,7 +1009,7 @@ mod tests {
     #[tokio::test]
     async fn w0_slowloris_is_bounded_by_the_read_deadline() -> anyhow::Result<()> {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let server = tokio::spawn(async move {
             let (stream, peer) = listener.accept().await.expect("accept");
@@ -1008,7 +1021,7 @@ mod tests {
             )
             .await;
         });
-        let mut client = tokio::net::TcpStream::connect(addr).await?;
+        let mut client = TcpStream::connect(addr).await?;
         client.write_all(b"GET /.well-kno").await?;
         client.flush().await?;
 
@@ -1017,7 +1030,7 @@ mod tests {
             // Interval deliberately under the 5s deadline so a per-read
             // timeout would keep resetting and never fire.
             for _ in 0..10_u8 {
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                sleep(Duration::from_secs(2)).await;
                 if tx.write_all(b"w").await.is_err() {
                     break;
                 }
@@ -1025,9 +1038,8 @@ mod tests {
         });
 
         let mut resp = String::new();
-        let started = std::time::Instant::now();
-        let read =
-            tokio::time::timeout(Duration::from_secs(20), rx.read_to_string(&mut resp)).await;
+        let started = Instant::now();
+        let read = timeout(Duration::from_secs(20), rx.read_to_string(&mut resp)).await;
         let elapsed = started.elapsed();
         dribbler.abort();
 
@@ -1055,7 +1067,7 @@ mod tests {
     #[tokio::test]
     async fn w0_releases_permits_across_more_connections_than_the_cap() -> anyhow::Result<()> {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let accept_loop = tokio::spawn(super::http01::run_accept_loop(
             listener,
@@ -1065,7 +1077,7 @@ mod tests {
 
         let mut served = 0_u32;
         for _ in 0_i32..300_i32 {
-            let mut client = tokio::net::TcpStream::connect(addr).await?;
+            let mut client = TcpStream::connect(addr).await?;
             client.write_all(VALID_REQUEST.as_bytes()).await?;
             let mut resp = String::new();
             client.read_to_string(&mut resp).await?;

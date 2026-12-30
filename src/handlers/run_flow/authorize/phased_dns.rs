@@ -5,7 +5,23 @@
 //! (semaphore-limited), then responds to challenges serially to preserve
 //! the ACME nonce chain.
 
+use crate::challenge;
+use crate::challenge::dns_persist01;
+use crate::challenge::dns01;
+use crate::cleanup::CleanupAction;
+use crate::defaults::polling;
+use crate::types::Authorization;
+use crate::types::Challenge;
+use crate::types::ChallengeToken;
+use crate::types::DnsName;
+use alloc::sync::Arc;
 use anyhow::{Context as _, Result};
+use core::time::Duration;
+use std::path::Path;
+use std::time::Instant;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tokio::time::sleep;
 use tracing::info;
 
 use crate::client::AcmeClient;
@@ -50,10 +66,10 @@ pub(super) async fn run_phased_dns(
 /// TXT-record material derived from an authorization, owned so the caller can
 /// drop its borrow of the authorization before awaiting the create hook.
 struct DnsRecordMaterial {
-    domain: crate::types::DnsName,
+    domain: DnsName,
     challenge_url: url::Url,
-    token: Option<crate::types::ChallengeToken>,
-    txt_name: crate::types::DnsName,
+    token: Option<ChallengeToken>,
+    txt_name: DnsName,
     txt_value: String,
 }
 
@@ -63,7 +79,7 @@ async fn provision_records(
     ctx: &mut RunContext<'_>,
     client: &mut AcmeClient,
     order: &Order,
-    hook: &std::path::Path,
+    hook: &Path,
 ) -> Result<Vec<DnsPending>> {
     let mut pending: Vec<DnsPending> = Vec::new();
     for authz_url in &order.authorizations {
@@ -82,7 +98,7 @@ async fn provision_record_for_authz(
     ctx: &mut RunContext<'_>,
     client: &mut AcmeClient,
     authz_url: &url::Url,
-    hook: &std::path::Path,
+    hook: &Path,
     pending: &mut [DnsPending],
 ) -> Result<Option<DnsPending>> {
     let authz = client.get_authorization(authz_url).await?;
@@ -133,14 +149,12 @@ async fn provision_record_for_authz(
         cleanup_pending_silent(hook, pending, ctx.cli.unsafe_hooks).await;
         return Err(e);
     }
-    let cleanup_handle = ctx
-        .cleanup_registry
-        .register(crate::cleanup::CleanupAction::DnsRecord {
-            hook: hook.to_path_buf(),
-            domain: material.domain.clone(),
-            txt_name: material.txt_name.clone(),
-            txt_value: material.txt_value.clone(),
-        });
+    let cleanup_handle = ctx.cleanup_registry.register(CleanupAction::DnsRecord {
+        hook: hook.to_path_buf(),
+        domain: material.domain.clone(),
+        txt_name: material.txt_name.clone(),
+        txt_value: material.txt_value.clone(),
+    });
 
     Ok(Some(DnsPending {
         authz_url: authz_url.clone(),
@@ -156,8 +170,8 @@ async fn provision_record_for_authz(
 fn dns_record_material(
     ctx: &RunContext<'_>,
     client: &AcmeClient,
-    authz: &crate::types::Authorization,
-    ch: &crate::types::Challenge,
+    authz: &Authorization,
+    ch: &Challenge,
 ) -> Result<DnsRecordMaterial> {
     let (token, dns_for_pending, txt_name, txt_value) = if ctx.challenge_type
         == ChallengeType::Dns01
@@ -169,8 +183,8 @@ fn dns_record_material(
             )
         })?;
         let t = ch.token.clone().context("challenge has no token")?;
-        let name = crate::challenge::dns01::record_name(dns)?;
-        let value = crate::challenge::dns01::txt_record_value(&t, client.account_key())?;
+        let name = dns01::record_name(dns)?;
+        let value = dns01::txt_record_value(&t, client.account_key())?;
         (Some(t), dns.clone(), name, value)
     } else {
         // dns-persist-01
@@ -194,8 +208,8 @@ fn dns_record_material(
             .account_url()
             .context("account URL not known - cannot construct dns-persist-01 record")?
             .to_owned();
-        let name = crate::challenge::dns_persist01::record_name(dns)?;
-        let value = crate::challenge::dns_persist01::txt_record_value(
+        let name = dns_persist01::record_name(dns)?;
+        let value = dns_persist01::txt_record_value(
             primary_issuer,
             &account_uri,
             ctx.persist_policy,
@@ -214,11 +228,7 @@ fn dns_record_material(
 
 // NOT cancel-safe: dropping during best-effort cleanup can leave DNS records
 // behind and cleanup handles incomplete.
-async fn cleanup_pending_silent(
-    hook: &std::path::Path,
-    pending: &mut [DnsPending],
-    unsafe_hooks: bool,
-) {
+async fn cleanup_pending_silent(hook: &Path, pending: &mut [DnsPending], unsafe_hooks: bool) {
     for q in pending {
         run_dns_hook_cleanup_silent(hook, &q.domain, &q.txt_name, &q.txt_value, unsafe_hooks).await;
         if let Some(handle) = q.cleanup_handle.take() {
@@ -230,11 +240,7 @@ async fn cleanup_pending_silent(
 // NOT cancel-safe: same contract as `cleanup_pending_silent`, but surfaces
 // hook failures to the operator. Used where the run is about to abort for a
 // reason the operator needs to see.
-async fn cleanup_pending_logged(
-    hook: &std::path::Path,
-    pending: &mut [DnsPending],
-    unsafe_hooks: bool,
-) {
+async fn cleanup_pending_logged(hook: &Path, pending: &mut [DnsPending], unsafe_hooks: bool) {
     for q in pending {
         run_dns_hook_cleanup_logged(hook, &q.domain, &q.txt_name, &q.txt_value, unsafe_hooks).await;
         if let Some(handle) = q.cleanup_handle.take() {
@@ -248,7 +254,7 @@ async fn cleanup_pending_logged(
 async fn wait_for_propagation(
     ctx: &RunContext<'_>,
     pending: &mut [DnsPending],
-    hook: &std::path::Path,
+    hook: &Path,
 ) -> Result<()> {
     let domain_count = pending.len();
     if let Some(timeout_secs) = ctx.dns_wait {
@@ -260,25 +266,21 @@ async fn wait_for_propagation(
             info!("Waiting up to {timeout_secs}s for DNS TXT propagation...");
         }
 
-        let semaphore = alloc::sync::Arc::new(tokio::sync::Semaphore::new(
-            ctx.dns_propagation_concurrency.get(),
-        ));
-        let mut set: tokio::task::JoinSet<Result<(crate::types::DnsName, bool)>> =
-            tokio::task::JoinSet::new();
+        let semaphore = Arc::new(Semaphore::new(ctx.dns_propagation_concurrency.get()));
+        let mut set: JoinSet<Result<(DnsName, bool)>> = JoinSet::new();
         for p in pending.iter() {
             let name = p.txt_name.clone();
             let value = p.txt_value.clone();
             let domain = p.domain.clone();
-            let sem = alloc::sync::Arc::clone(&semaphore);
-            let checker = alloc::sync::Arc::clone(ctx.dns_checker().await?);
+            let sem = Arc::clone(&semaphore);
+            let checker = Arc::clone(ctx.dns_checker().await?);
             set.spawn(async move {
                 let _permit = sem
                     .acquire()
                     .await
                     .map_err(|_| anyhow::anyhow!("DNS propagation semaphore closed"))?;
-                let deadline =
-                    std::time::Instant::now() + core::time::Duration::from_secs(timeout_secs);
-                while std::time::Instant::now() < deadline {
+                let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+                while Instant::now() < deadline {
                     match dns_txt_check(&checker, &name, &value).await {
                         Ok(true) => return Ok((domain, true)),
                         #[allow(clippy::match_same_arms)]
@@ -289,13 +291,13 @@ async fn wait_for_propagation(
                         // cleanup and leak the TXT record (TC-40b/d regression).
                         Err(_) => {}
                     }
-                    tokio::time::sleep(crate::defaults::polling::DNS_PROPAGATION_POLL).await;
+                    sleep(polling::DNS_PROPAGATION_POLL).await;
                 }
                 Ok((domain, false))
             });
         }
 
-        let mut failed: Vec<crate::types::DnsName> = Vec::new();
+        let mut failed: Vec<DnsName> = Vec::new();
         while let Some(result) = set.join_next().await {
             let (domain, found) = result.context("DNS propagation task panicked")??;
             if found {
@@ -311,7 +313,7 @@ async fn wait_for_propagation(
                 "DNS TXT records not found within {timeout_secs}s for: {}",
                 failed
                     .iter()
-                    .map(crate::types::DnsName::as_str)
+                    .map(DnsName::as_str)
                     .collect::<Vec<_>>()
                     .join(", ")
             );
@@ -334,7 +336,7 @@ async fn run_hooks_and_respond(
                     .token
                     .as_ref()
                     .context("dns-01 DnsPending must carry a token")?;
-                let key_auth = crate::challenge::key_authorization(token, client.account_key())?;
+                let key_auth = challenge::key_authorization(token, client.account_key())?;
                 run_hook(
                     script,
                     &[
@@ -377,7 +379,7 @@ async fn poll_authorizations_until_valid(
     ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     pending: &mut [DnsPending],
-    hook: &std::path::Path,
+    hook: &Path,
 ) -> Result<()> {
     for idx in 0..pending.len() {
         // The immutable borrow is confined to this block so it ends before the
@@ -401,14 +403,13 @@ async fn poll_one_authorization_until_valid(
     ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     authz_url: &url::Url,
-    domain: &crate::types::DnsName,
+    domain: &DnsName,
 ) -> Result<()> {
-    let poll_deadline =
-        std::time::Instant::now() + core::time::Duration::from_secs(ctx.challenge_timeout);
-    let mut retry_after: Option<core::time::Duration> = None;
+    let poll_deadline = Instant::now() + Duration::from_secs(ctx.challenge_timeout);
+    let mut retry_after: Option<Duration> = None;
     loop {
         let remaining = poll_deadline
-            .checked_duration_since(std::time::Instant::now())
+            .checked_duration_since(Instant::now())
             .filter(|r| !r.is_zero());
         let Some(remaining) = remaining else {
             anyhow::bail!(
@@ -416,7 +417,7 @@ async fn poll_one_authorization_until_valid(
                 ctx.challenge_timeout
             );
         };
-        tokio::time::sleep(super::super::next_poll_delay(retry_after, remaining)).await;
+        sleep(super::super::next_poll_delay(retry_after, remaining)).await;
         let (a, next_retry_after) = client.get_authorization_with_retry_after(authz_url).await?;
         retry_after = next_retry_after;
         if !ctx.json && !ctx.silent {
@@ -464,7 +465,7 @@ async fn poll_one_authorization_until_valid(
 
 // NOT cancel-safe: cancellation during cleanup may leave later records
 // uncleaned; completed cleanup handles are marked only after each hook returns.
-async fn cleanup_records(ctx: &RunContext<'_>, pending: &mut [DnsPending], hook: &std::path::Path) {
+async fn cleanup_records(ctx: &RunContext<'_>, pending: &mut [DnsPending], hook: &Path) {
     for p in pending {
         info!(
             "Calling DNS hook (cleanup): {} for {}",

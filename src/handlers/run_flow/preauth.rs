@@ -5,7 +5,23 @@
 //! slow validation step (DNS propagation, manual challenges) and place the
 //! order only once every identifier is already `valid`.
 
+use crate::challenge;
+use crate::challenge::dns_persist01;
+use crate::challenge::dns01;
+use crate::challenge::http01;
+use crate::challenge::tlsalpn01;
+use crate::cleanup::CleanupAction;
+use crate::cleanup::CleanupHandle;
+use crate::defaults::polling;
+use crate::types::ChallengeToken;
+use crate::types::DnsName;
 use anyhow::{Context as _, Result};
+use core::time::Duration;
+use std::path::PathBuf;
+use std::time::Instant;
+use tokio::task;
+use tokio::task::JoinHandle;
+use tokio::time::sleep;
 use tracing::info;
 
 use crate::client::AcmeClient;
@@ -20,16 +36,16 @@ use super::RunContext;
 
 #[derive(Default)]
 struct ChallengeCleanup {
-    dns_cleanup_handle: Option<crate::cleanup::CleanupHandle>,
-    http_cleanup_handle: Option<crate::cleanup::CleanupHandle>,
+    dns_cleanup_handle: Option<CleanupHandle>,
+    http_cleanup_handle: Option<CleanupHandle>,
     dns_cleanup: Option<DnsChallengeCleanup>,
-    serve_task: Option<tokio::task::JoinHandle<Result<(), anyhow::Error>>>,
-    challenge_file: Option<std::path::PathBuf>,
+    serve_task: Option<JoinHandle<Result<(), anyhow::Error>>>,
+    challenge_file: Option<PathBuf>,
 }
 
 struct DnsChallengeCleanup {
-    domain: crate::types::DnsName,
-    txt_name: crate::types::DnsName,
+    domain: DnsName,
+    txt_name: DnsName,
     txt_value: String,
 }
 
@@ -140,7 +156,7 @@ async fn preauthorize_identifier(
 async fn provision_preauth_http01(
     ctx: &RunContext<'_>,
     client: &mut AcmeClient,
-    token: &crate::types::ChallengeToken,
+    token: &ChallengeToken,
     challenge_url: &url::Url,
 ) -> Result<ChallengeCleanup> {
     let mut cleanup = ChallengeCleanup::default();
@@ -148,16 +164,15 @@ async fn provision_preauth_http01(
         // Cleanup is registered BEFORE the write so a cancellation
         // between the two cannot leak the token file;
         // `cleanup_challenge_file` tolerates a missing path.
-        let auth = crate::challenge::http01::response_body(token, client.account_key())?;
-        let file = crate::challenge::http01::challenge_file_path(dir, token);
-        cleanup.http_cleanup_handle = Some(ctx.cleanup_registry.register(
-            crate::cleanup::CleanupAction::HttpChallengeFile(file.clone()),
-        ));
+        let auth = http01::response_body(token, client.account_key())?;
+        let file = http01::challenge_file_path(dir, token);
+        cleanup.http_cleanup_handle = Some(
+            ctx.cleanup_registry
+                .register(CleanupAction::HttpChallengeFile(file.clone())),
+        );
         let write_path = file.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::challenge::http01::write_challenge_file_blocking(&write_path, &auth)
-        })
-        .await??;
+        task::spawn_blocking(move || http01::write_challenge_file_blocking(&write_path, &auth))
+            .await??;
         if !ctx.json && !ctx.silent {
             outln!("  Challenge file written to {}", file.display());
         }
@@ -169,16 +184,15 @@ async fn provision_preauth_http01(
                 ctx.http_port
             );
         }
-        let auth = crate::challenge::http01::response_body(token, client.account_key())?;
-        let path = crate::challenge::http01::challenge_path(token);
-        let listener = crate::challenge::http01::bind_or_suggest(ctx.http_port).await?;
+        let auth = http01::response_body(token, client.account_key())?;
+        let path = http01::challenge_path(token);
+        let listener = http01::bind_or_suggest(ctx.http_port).await?;
         info!("HTTP-01 server listening on 0.0.0.0:{}", ctx.http_port);
-        let task = tokio::spawn(crate::challenge::http01::run_accept_loop(
-            listener, auth, path,
-        ));
-        cleanup.http_cleanup_handle = Some(ctx.cleanup_registry.register(
-            crate::cleanup::CleanupAction::ServerTask(task.abort_handle()),
-        ));
+        let task = tokio::spawn(http01::run_accept_loop(listener, auth, path));
+        cleanup.http_cleanup_handle = Some(
+            ctx.cleanup_registry
+                .register(CleanupAction::ServerTask(task.abort_handle())),
+        );
         cleanup.serve_task = Some(task);
     }
     client.respond_to_challenge(challenge_url).await?;
@@ -193,36 +207,33 @@ async fn provision_preauth_http01(
 async fn provision_preauth_dns01(
     ctx: &RunContext<'_>,
     client: &mut AcmeClient,
-    token: &crate::types::ChallengeToken,
+    token: &ChallengeToken,
     challenge_url: &url::Url,
     domain_display: &str,
-    dns_for_hook: Option<&crate::types::DnsName>,
+    dns_for_hook: Option<&DnsName>,
 ) -> Result<ChallengeCleanup> {
     let dns = dns_for_hook.ok_or_else(|| {
         anyhow::anyhow!("dns-01 challenges are not supported for IP identifiers ({domain_display})")
     })?;
-    let txt_name = crate::challenge::dns01::record_name(dns)?;
-    let txt_value = crate::challenge::dns01::txt_record_value(token, client.account_key())?;
+    let txt_name = dns01::record_name(dns)?;
+    let txt_value = dns01::txt_record_value(token, client.account_key())?;
     let mut dns_cleanup_handle = if let Some(hook) = ctx.dns_hook {
         run_dns_hook_create(hook, dns, &txt_name, &txt_value, ctx.cli.unsafe_hooks).await?;
-        Some(
-            ctx.cleanup_registry
-                .register(crate::cleanup::CleanupAction::DnsRecord {
-                    hook: hook.to_path_buf(),
-                    domain: dns.clone(),
-                    txt_name: txt_name.clone(),
-                    txt_value: txt_value.clone(),
-                }),
-        )
+        Some(ctx.cleanup_registry.register(CleanupAction::DnsRecord {
+            hook: hook.to_path_buf(),
+            domain: dns.clone(),
+            txt_name: txt_name.clone(),
+            txt_value: txt_value.clone(),
+        }))
     } else {
         if !ctx.silent {
-            crate::challenge::dns01::print_instructions(dns, token, client.account_key())?;
+            dns01::print_instructions(dns, token, client.account_key())?;
         }
         None
     };
     wait_for_dns_txt_propagation(ctx, dns, &txt_name, &txt_value, &mut dns_cleanup_handle).await?;
     if let Some(script) = ctx.on_challenge_ready {
-        let key_auth = crate::challenge::key_authorization(token, client.account_key())?;
+        let key_auth = challenge::key_authorization(token, client.account_key())?;
         run_hook(
             script,
             &[
@@ -261,7 +272,7 @@ async fn provision_preauth_dns_persist01(
     issuer_names: Option<&[String]>,
     challenge_url: &url::Url,
     domain_display: &str,
-    dns_for_hook: Option<&crate::types::DnsName>,
+    dns_for_hook: Option<&DnsName>,
 ) -> Result<ChallengeCleanup> {
     let dns = dns_for_hook.ok_or_else(|| {
         anyhow::anyhow!(
@@ -280,8 +291,8 @@ async fn provision_preauth_dns_persist01(
         .account_url()
         .context("account URL not known - cannot construct dns-persist-01 record")?
         .to_owned();
-    let txt_name = crate::challenge::dns_persist01::record_name(dns)?;
-    let txt_value = crate::challenge::dns_persist01::txt_record_value(
+    let txt_name = dns_persist01::record_name(dns)?;
+    let txt_value = dns_persist01::txt_record_value(
         primary_issuer,
         &account_uri,
         ctx.persist_policy,
@@ -289,18 +300,15 @@ async fn provision_preauth_dns_persist01(
     )?;
     let mut dns_cleanup_handle = if let Some(hook) = ctx.dns_hook {
         run_dns_hook_create(hook, dns, &txt_name, &txt_value, ctx.cli.unsafe_hooks).await?;
-        Some(
-            ctx.cleanup_registry
-                .register(crate::cleanup::CleanupAction::DnsRecord {
-                    hook: hook.to_path_buf(),
-                    domain: dns.clone(),
-                    txt_name: txt_name.clone(),
-                    txt_value: txt_value.clone(),
-                }),
-        )
+        Some(ctx.cleanup_registry.register(CleanupAction::DnsRecord {
+            hook: hook.to_path_buf(),
+            domain: dns.clone(),
+            txt_name: txt_name.clone(),
+            txt_value: txt_value.clone(),
+        }))
     } else {
         if !ctx.silent {
-            crate::challenge::dns_persist01::print_instructions(
+            dns_persist01::print_instructions(
                 dns,
                 issuer_names,
                 &account_uri,
@@ -344,21 +352,17 @@ async fn provision_preauth_dns_persist01(
 async fn provision_preauth_tlsalpn01(
     ctx: &RunContext<'_>,
     client: &mut AcmeClient,
-    token: &crate::types::ChallengeToken,
+    token: &ChallengeToken,
     challenge_url: &url::Url,
     identifier: &Identifier,
 ) -> Result<ChallengeCleanup> {
     if !ctx.silent {
-        crate::challenge::tlsalpn01::print_instructions(
-            &identifier.value_str(),
-            token,
-            client.account_key(),
-        )?;
+        tlsalpn01::print_instructions(&identifier.value_str(), token, client.account_key())?;
         outln!("Press Enter once the TLS server is configured...");
         wait_for_enter().await?;
     }
     if let Some(script) = ctx.on_challenge_ready {
-        let key_auth = crate::challenge::key_authorization(token, client.account_key())?;
+        let key_auth = challenge::key_authorization(token, client.account_key())?;
         run_hook(
             script,
             &[
@@ -388,12 +392,11 @@ async fn poll_preauth_until_valid(
     cleanup: &mut ChallengeCleanup,
 ) -> Result<()> {
     // Poll authorization until valid (max ctx.challenge_timeout)
-    let poll_deadline =
-        std::time::Instant::now() + core::time::Duration::from_secs(ctx.challenge_timeout);
-    let mut retry_after: Option<core::time::Duration> = None;
+    let poll_deadline = Instant::now() + Duration::from_secs(ctx.challenge_timeout);
+    let mut retry_after: Option<Duration> = None;
     loop {
         let remaining = poll_deadline
-            .checked_duration_since(std::time::Instant::now())
+            .checked_duration_since(Instant::now())
             .filter(|r| !r.is_zero());
         let Some(remaining) = remaining else {
             cleanup_preauth_challenge(ctx, cleanup).await;
@@ -402,7 +405,7 @@ async fn poll_preauth_until_valid(
                 ctx.challenge_timeout
             );
         };
-        tokio::time::sleep(super::next_poll_delay(retry_after, remaining)).await;
+        sleep(super::next_poll_delay(retry_after, remaining)).await;
         let (a, next_retry_after) = client.get_authorization_with_retry_after(authz_url).await?;
         retry_after = next_retry_after;
         if !ctx.json && !ctx.silent {
@@ -472,7 +475,7 @@ async fn cleanup_preauth_challenge(ctx: &RunContext<'_>, cleanup: &mut Challenge
         handle.abort();
     }
     if let Some(ref f) = cleanup.challenge_file {
-        crate::challenge::http01::cleanup_challenge_file(f);
+        http01::cleanup_challenge_file(f);
     }
     if let Some(handle) = cleanup.http_cleanup_handle.take() {
         handle.complete();
@@ -483,20 +486,20 @@ async fn cleanup_preauth_challenge(ctx: &RunContext<'_>, cleanup: &mut Challenge
 // hook on timeout, completing the registry handle once the record is released.
 async fn wait_for_dns_txt_propagation(
     ctx: &RunContext<'_>,
-    dns: &crate::types::DnsName,
-    txt_name: &crate::types::DnsName,
+    dns: &DnsName,
+    txt_name: &DnsName,
     txt_value: &str,
-    dns_cleanup_handle: &mut Option<crate::cleanup::CleanupHandle>,
+    dns_cleanup_handle: &mut Option<CleanupHandle>,
 ) -> Result<()> {
     if let Some(timeout_secs) = ctx.dns_wait {
-        let deadline = std::time::Instant::now() + core::time::Duration::from_secs(timeout_secs);
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
         let mut found = false;
-        while std::time::Instant::now() < deadline {
+        while Instant::now() < deadline {
             if dns_txt_check(ctx.dns_checker().await?, txt_name, txt_value).await? {
                 found = true;
                 break;
             }
-            tokio::time::sleep(crate::defaults::polling::DNS_PROPAGATION_POLL).await;
+            sleep(polling::DNS_PROPAGATION_POLL).await;
         }
         if !found {
             if let Some(hook) = ctx.dns_hook {

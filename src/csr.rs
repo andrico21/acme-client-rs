@@ -1,4 +1,8 @@
 use anyhow::{Context as _, Result};
+use core::net::IpAddr;
+use pkcs8::pkcs5::pbes2::Parameters;
+use std::fs;
+use std::path::Path;
 
 use crate::cli::CertKeyAlgorithm;
 
@@ -32,7 +36,7 @@ fn csr_common_name(domains: &[String]) -> Option<&str> {
     domains
         .iter()
         .map(String::as_str)
-        .find(|name| name.len() <= 64 && name.parse::<core::net::IpAddr>().is_err())
+        .find(|name| name.len() <= 64 && name.parse::<IpAddr>().is_err())
 }
 
 /// Build a CSR over `domains` using the supplied `key_pair`.
@@ -71,9 +75,9 @@ pub(crate) fn build_csr_with_keypair(
 /// decrypted on the fly. `rcgen::KeyPair::from_pem` auto-detects the
 /// algorithm from the PKCS#8 OID, so `--cert-key-algorithm` is not
 /// consulted on this path.
-pub(crate) fn load_keypair_from_pem_file(path: &std::path::Path) -> Result<rcgen::KeyPair> {
+pub(crate) fn load_keypair_from_pem_file(path: &Path) -> Result<rcgen::KeyPair> {
     let pem = zeroize::Zeroizing::new(
-        std::fs::read_to_string(path)
+        fs::read_to_string(path)
             .with_context(|| format!("failed to read --reuse-key file: {}", path.display()))?,
     );
     if pem.contains("ENCRYPTED PRIVATE KEY") {
@@ -108,9 +112,8 @@ pub(crate) fn encrypt_private_key(key_pem: &str, password: &str) -> Result<Strin
     rng.fill_bytes(&mut salt);
     let mut iv = [0_u8; 16];
     rng.fill_bytes(&mut iv);
-    let pbes2_params =
-        pkcs8::pkcs5::pbes2::Parameters::generate_scrypt_aes256cbc(scrypt_params, &salt, iv)
-            .map_err(|e| anyhow::anyhow!("failed to build PBES2 parameters: {e}"))?;
+    let pbes2_params = Parameters::generate_scrypt_aes256cbc(scrypt_params, &salt, iv)
+        .map_err(|e| anyhow::anyhow!("failed to build PBES2 parameters: {e}"))?;
 
     let encrypted_doc = pk_info
         .encrypt_with_params(pbes2_params, password.as_bytes())
@@ -137,7 +140,7 @@ mod tests {
     fn reuse_key_round_trip_keeps_same_csr_pubkey() -> Result<()> {
         let tmp = tempfile::NamedTempFile::new()?;
         let kp = rcgen::KeyPair::generate().context("generate keypair")?;
-        std::fs::write(tmp.path(), kp.serialize_pem())?;
+        fs::write(tmp.path(), kp.serialize_pem())?;
 
         let domains = vec!["example.com".to_owned()];
 
@@ -270,7 +273,7 @@ mod tests {
         let fake_encrypted = "-----BEGIN ENCRYPTED PRIVATE KEY-----\n\
             MIIBHzBJBgkqhkiG9w0BBQ0wPDAbBgkqhkiG9w0BBQwwDgQI...\n\
             -----END ENCRYPTED PRIVATE KEY-----\n";
-        std::fs::write(tmp.path(), fake_encrypted)?;
+        fs::write(tmp.path(), fake_encrypted)?;
 
         let err = load_keypair_from_pem_file(tmp.path()).unwrap_err();
         assert!(

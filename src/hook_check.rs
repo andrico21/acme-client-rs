@@ -57,6 +57,12 @@
 #[cfg(unix)]
 use anyhow::Context as _;
 use anyhow::{Result, bail};
+#[cfg(unix)]
+use nix::sys::stat::{mode_t, stat};
+#[cfg(unix)]
+use nix::unistd::{Uid, geteuid};
+#[cfg(unix)]
+use std::fs;
 use std::path::Path;
 
 /// Outcome of validating a hook path. Callers decide how to act (fail vs warn).
@@ -97,9 +103,6 @@ fn windows_advisory_once() {
 
 #[cfg(unix)]
 fn check_hook_path_unix(path: &Path) -> Result<HookCheck> {
-    use nix::sys::stat::stat;
-    use nix::unistd::{Uid, geteuid};
-
     let mut violations: Vec<String> = Vec::new();
 
     if !path.is_absolute() {
@@ -123,7 +126,7 @@ fn check_hook_path_unix(path: &Path) -> Result<HookCheck> {
     // ancestor of `path`, not of `resolved`. Both chains are walked; they
     // coincide (and the second walk is a cheap no-op re-check) whenever
     // `path` involves no symlink at all.
-    let resolved = std::fs::canonicalize(path)
+    let resolved = fs::canonicalize(path)
         .with_context(|| format!("failed to resolve hook path {}", path.display()))?;
 
     let st = stat(&resolved).with_context(|| format!("stat({}) failed", resolved.display()))?;
@@ -169,14 +172,7 @@ fn check_hook_path_unix(path: &Path) -> Result<HookCheck> {
 /// originally configured, which may differ from `from` when this is the
 /// resolved-target chain rather than the lexical one.
 #[cfg(unix)]
-fn walk_ancestors(
-    from: &Path,
-    hook: &Path,
-    euid: nix::unistd::Uid,
-    violations: &mut Vec<String>,
-) -> Result<()> {
-    use nix::sys::stat::stat;
-    use nix::unistd::Uid;
+fn walk_ancestors(from: &Path, hook: &Path, euid: Uid, violations: &mut Vec<String>) -> Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
 
     let mut current = from.parent();
@@ -206,7 +202,7 @@ enum AncestorFault {
     /// unlink+rename the directory's contents regardless of its mode.
     ForeignOwner(u32),
     /// Group- or world-writable and not sticky-exempt.
-    InsecurePermissions(nix::sys::stat::mode_t),
+    InsecurePermissions(mode_t),
 }
 
 #[cfg(unix)]
@@ -233,11 +229,7 @@ impl AncestorFault {
 /// Pure predicate — no syscalls, no root needed to unit-test — for what is
 /// wrong, if anything, with one ancestor directory of a hook path.
 #[cfg(unix)]
-fn ancestor_faults(
-    dir_owner: nix::unistd::Uid,
-    dmode: nix::sys::stat::mode_t,
-    euid: nix::unistd::Uid,
-) -> Vec<AncestorFault> {
+fn ancestor_faults(dir_owner: Uid, dmode: mode_t, euid: Uid) -> Vec<AncestorFault> {
     let mut faults = Vec::new();
     if dir_owner != euid && !dir_owner.is_root() {
         faults.push(AncestorFault::ForeignOwner(dir_owner.as_raw()));
@@ -299,10 +291,9 @@ pub(crate) fn validate_all_hooks(
 #[allow(clippy::panic)]
 mod tests {
     use super::*;
-    use nix::unistd::Uid;
     use std::fs::{File, Permissions, set_permissions};
     use std::io::Write as _;
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
     use tempfile::tempdir;
 
     fn write_hook(path: &Path, mode: u32) -> Result<()> {
@@ -390,15 +381,15 @@ mod tests {
         let tmp = tempdir()?;
 
         let real_dir = tmp.path().join("real");
-        std::fs::create_dir(&real_dir)?;
+        fs::create_dir(&real_dir)?;
         let real_hook = real_dir.join("hook.sh");
         write_hook(&real_hook, 0o755)?;
 
         let link_dir = tmp.path().join("link");
-        std::fs::create_dir(&link_dir)?;
+        fs::create_dir(&link_dir)?;
         set_permissions(&link_dir, Permissions::from_mode(0o755))?;
         let link_hook = link_dir.join("hook.sh");
-        std::os::unix::fs::symlink(&real_hook, &link_hook)?;
+        symlink(&real_hook, &link_hook)?;
 
         // `real/` world-writable and non-sticky: only visible to the walk
         // once the symlink is resolved.
@@ -440,15 +431,15 @@ mod tests {
         let tmp = tempdir()?;
 
         let real_dir = tmp.path().join("real");
-        std::fs::create_dir(&real_dir)?;
+        fs::create_dir(&real_dir)?;
         set_permissions(&real_dir, Permissions::from_mode(0o755))?;
         let real_hook = real_dir.join("hook.sh");
         write_hook(&real_hook, 0o755)?;
 
         let link_dir = tmp.path().join("link");
-        std::fs::create_dir(&link_dir)?;
+        fs::create_dir(&link_dir)?;
         let link_hook = link_dir.join("hook.sh");
-        std::os::unix::fs::symlink(&real_hook, &link_hook)?;
+        symlink(&real_hook, &link_hook)?;
 
         // `link/` world-writable and non-sticky: the resolved target is
         // completely safe, but anyone can still unlink+recreate the symlink
@@ -476,12 +467,12 @@ mod tests {
     // filesystem (no root needed).
     #[test]
     fn ancestor_faults_predicate_covers_each_boundary() {
-        let euid = nix::unistd::geteuid();
+        let euid = geteuid();
         let root = Uid::from_raw(0);
         let foreign = Uid::from_raw(if euid.as_raw() == 65534 { 65533 } else { 65534 });
-        let safe_mode: nix::sys::stat::mode_t = 0o755;
-        let world_writable_non_sticky: nix::sys::stat::mode_t = 0o777;
-        let world_writable_sticky: nix::sys::stat::mode_t = 0o1777;
+        let safe_mode: mode_t = 0o755;
+        let world_writable_non_sticky: mode_t = 0o777;
+        let world_writable_sticky: mode_t = 0o1777;
 
         assert_eq!(
             ancestor_faults(foreign, safe_mode, euid),

@@ -21,9 +21,17 @@
 //! dropped *without* `complete` leaves its action registered, so an early
 //! cancel still cleans up — de-registration is opt-in and failure-safe.
 
+use crate::handlers::hooks;
 use alloc::sync::Arc;
+use core::mem;
+use core::time::Duration;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::thread;
+use std::time::Instant;
+use tokio::task::AbortHandle;
 
 use crate::challenge;
 use crate::defaults;
@@ -38,7 +46,7 @@ pub(crate) enum CleanupAction {
         txt_name: DnsName,
         txt_value: String,
     },
-    ServerTask(tokio::task::AbortHandle),
+    ServerTask(AbortHandle),
 }
 
 #[derive(Default)]
@@ -83,7 +91,7 @@ impl CleanupRegistry {
 
     /// Lock the registry, recovering the guard if a previous holder panicked.
     /// A poisoned mutex must not silently disable all cleanup.
-    fn lock_recover(&self) -> std::sync::MutexGuard<'_, Inner> {
+    fn lock_recover(&self) -> MutexGuard<'_, Inner> {
         match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
@@ -126,7 +134,7 @@ impl CleanupRegistry {
     pub(crate) fn run_all_sync(&self, unsafe_hooks: bool) {
         let actions = {
             let mut guard = self.lock_recover();
-            core::mem::take(&mut guard.actions)
+            mem::take(&mut guard.actions)
         };
         for (_, action) in actions {
             run_one(&action, unsafe_hooks);
@@ -148,7 +156,7 @@ fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
             // W9: every hook spawn is built via a constructor in
             // handlers::hooks that revalidates and scrubs before returning a
             // Command — raw Command::new(hook) cannot be written here.
-            let mut cmd = match crate::handlers::hooks::new_sync_hook_command(hook, unsafe_hooks) {
+            let mut cmd = match hooks::new_sync_hook_command(hook, unsafe_hooks) {
                 Ok(cmd) => cmd,
                 Err(e) => {
                     tracing::warn!(
@@ -179,7 +187,7 @@ fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
 /// happens either outside the runtime after a Ctrl-C or on a runtime thread
 /// from the top-level error path. In the latter case it blocks that thread
 /// for the duration of the hook, which is acceptable at process exit.
-fn run_hook_bounded(cmd: &mut std::process::Command, timeout: core::time::Duration) {
+fn run_hook_bounded(cmd: &mut Command, timeout: Duration) {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -187,18 +195,18 @@ fn run_hook_bounded(cmd: &mut std::process::Command, timeout: core::time::Durati
             return;
         }
     };
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => return,
             Ok(None) => {
-                if std::time::Instant::now() >= deadline {
+                if Instant::now() >= deadline {
                     tracing::warn!("cleanup hook exceeded timeout {timeout:?}; killing child");
                     let _unused = child.kill();
                     let _unused = child.wait();
                     return;
                 }
-                std::thread::sleep(core::time::Duration::from_millis(100));
+                thread::sleep(Duration::from_millis(100));
             }
             Err(e) => {
                 tracing::warn!("cleanup hook wait failed: {e}");
@@ -213,13 +221,17 @@ mod tests {
     #![allow(clippy::expect_used, clippy::panic)]
 
     use super::*;
+    use core::panic::AssertUnwindSafe;
+    use std::fs;
+    use std::fs::File;
     use std::io::Write as _;
+    use std::panic::catch_unwind;
 
     #[test]
     fn run_all_sync_removes_http_challenge_file() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("token");
-        let mut f = std::fs::File::create(&path)?;
+        let mut f = File::create(&path)?;
         f.write_all(b"x")?;
         assert!(path.exists());
 
@@ -238,14 +250,14 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let log = tmp.path().join("hook.log");
         let hook = tmp.path().join("hook.sh");
-        std::fs::write(
+        fs::write(
             &hook,
             format!(
                 "#!/bin/sh\necho \"$ACME_ACTION:$ACME_DOMAIN:$ACME_TXT_NAME\" >> {}\n",
                 log.display()
             ),
         )?;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
 
         let reg = CleanupRegistry::new();
         let _handle = reg.register(CleanupAction::DnsRecord {
@@ -256,7 +268,7 @@ mod tests {
         });
         reg.run_all_sync(false);
 
-        let contents = std::fs::read_to_string(&log)?;
+        let contents = fs::read_to_string(&log)?;
         assert_eq!(
             contents.trim(),
             "cleanup:example.com:_acme-challenge.example.com"
@@ -277,8 +289,8 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let log = tmp.path().join("hook.log");
         let hook = tmp.path().join("hook.sh");
-        std::fs::write(&hook, format!("#!/bin/sh\necho ran >> {}\n", log.display()))?;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+        fs::write(&hook, format!("#!/bin/sh\necho ran >> {}\n", log.display()))?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
 
         let reg = CleanupRegistry::new();
         let _handle = reg.register(CleanupAction::DnsRecord {
@@ -289,7 +301,7 @@ mod tests {
         });
 
         // Registered while safe; attacker swaps permissions before the drain.
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o777))?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o777))?;
         reg.run_all_sync(false);
 
         assert!(
@@ -309,8 +321,8 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let log = tmp.path().join("hook.log");
         let hook = tmp.path().join("hook.sh");
-        std::fs::write(&hook, format!("#!/bin/sh\necho ran >> {}\n", log.display()))?;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+        fs::write(&hook, format!("#!/bin/sh\necho ran >> {}\n", log.display()))?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
 
         let reg = CleanupRegistry::new();
         let _handle = reg.register(CleanupAction::DnsRecord {
@@ -320,7 +332,7 @@ mod tests {
             txt_value: "abc123".into(),
         });
 
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o777))?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o777))?;
         reg.run_all_sync(true);
 
         assert!(log.exists(), "hook must still run under --unsafe-hooks");
@@ -332,7 +344,7 @@ mod tests {
         let reg = CleanupRegistry::new();
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("token");
-        std::fs::write(&path, "x")?;
+        fs::write(&path, "x")?;
         let _handle = reg.register(CleanupAction::HttpChallengeFile(path));
         reg.run_all_sync(false);
         // Second drain should be a no-op even though file no longer exists.
@@ -345,8 +357,8 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let completed = tmp.path().join("completed");
         let pending = tmp.path().join("pending");
-        std::fs::write(&completed, "x")?;
-        std::fs::write(&pending, "x")?;
+        fs::write(&completed, "x")?;
+        fs::write(&pending, "x")?;
 
         let reg = CleanupRegistry::new();
         let completed_handle = reg.register(CleanupAction::HttpChallengeFile(completed.clone()));
@@ -366,11 +378,11 @@ mod tests {
     fn l9_poisoned_lock_still_drains() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("token");
-        std::fs::write(&path, "x")?;
+        fs::write(&path, "x")?;
 
         let reg = CleanupRegistry::new();
         let poisoner = reg.clone();
-        let _unused = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        let _unused = catch_unwind(AssertUnwindSafe(|| {
             let _guard = poisoner.inner.lock().expect("lock");
             panic!("poison the mutex");
         }));
@@ -385,13 +397,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn c3_run_hook_bounded_kills_hung_hook() {
-        let start = std::time::Instant::now();
-        let mut cmd = std::process::Command::new("sleep");
+        let start = Instant::now();
+        let mut cmd = Command::new("sleep");
         cmd.arg("60");
-        run_hook_bounded(&mut cmd, core::time::Duration::from_secs(1));
+        run_hook_bounded(&mut cmd, Duration::from_secs(1));
         let elapsed = start.elapsed();
         assert!(
-            elapsed < core::time::Duration::from_secs(5),
+            elapsed < Duration::from_secs(5),
             "hung hook must be killed at the deadline, took {elapsed:?}"
         );
     }
