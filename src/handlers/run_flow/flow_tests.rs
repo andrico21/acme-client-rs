@@ -499,3 +499,75 @@ async fn other_order_errors_are_not_retried() -> Result<()> {
     assert_eq!(flow.orders()?.len(), 1);
     Ok(())
 }
+
+/// A path that not even root can write to if the check is missing.
+#[cfg(target_os = "linux")]
+const SYSTEM_PATH: &str = "/proc/acme-test";
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn system_locations_refused_before_anything_happens() -> Result<()> {
+    let system = Path::new(SYSTEM_PATH);
+    for (option, cert, key, extra) in [
+        ("--cert-output", Some(system), None, vec![]),
+        ("--key-output", None, Some(system), vec![]),
+        (
+            "--challenge-dir",
+            None,
+            None,
+            vec!["--challenge-dir", SYSTEM_PATH],
+        ),
+    ] {
+        let flow = Flow::new().await?;
+        std::fs::remove_file(flow.path("account.key"))?;
+        let mut args = vec!["--generate-account-key-if-missing"];
+        args.extend(extra);
+        let result = flow
+            .run_to(
+                cert.unwrap_or(&flow.path("cert.pem")),
+                key.unwrap_or(&flow.path("key.pem")),
+                &args,
+            )
+            .await;
+        assert!(
+            !flow.path("account.key").exists(),
+            "{option}: no account key may be created"
+        );
+        assert!(
+            collect_captured(&flow.requests)?.is_empty(),
+            "{option}: the CA may not be contacted"
+        );
+        let err = error_of(result);
+        assert!(err.contains(option), "{err}");
+        assert!(err.contains("refusing to write to"), "{err}");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn download_cert_refuses_system_locations() -> Result<()> {
+    let flow = Flow::new().await?;
+    let directory = format!("{}/directory", flow.base);
+    let account_key = flow.path("account.key").display().to_string();
+    let cli = <Cli as clap::Parser>::try_parse_from([
+        "acme-client-rs",
+        "--insecure",
+        "--silent",
+        "--directory",
+        &directory,
+        "--account-key",
+        &account_key,
+        "list-profiles",
+    ])?;
+    let url = format!("{}/cert/1", flow.base);
+    let result =
+        crate::handlers::order::cmd_download_cert(&cli, &url, Path::new(SYSTEM_PATH)).await;
+    let err = error_of(result);
+    assert!(err.contains("refusing to write to"), "{err}");
+    assert!(
+        collect_captured(&flow.requests)?.is_empty(),
+        "the CA may not be contacted"
+    );
+    Ok(())
+}

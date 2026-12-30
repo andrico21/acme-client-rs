@@ -17,6 +17,19 @@ use crate::handlers::account::cmd_generate_key;
 
 // NOT cancel-safe: writes account-key file via cmd_generate_key.
 pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
+    // First, so that not even an account key is created before a refusal.
+    for (option, path) in [
+        ("--cert-output", Some(&args.cert_output)),
+        ("--key-output", Some(&args.key_output)),
+        ("--challenge-dir", args.challenge_dir.as_ref()),
+    ] {
+        if let Some(path) = path {
+            crate::path_guard::check(path)
+                .await
+                .with_context(|| format!("cannot use {option}"))?;
+        }
+    }
+
     crate::hook_check::validate_all_hooks(
         &[
             ("dns_hook", args.dns_hook.as_deref()),

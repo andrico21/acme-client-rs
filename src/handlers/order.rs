@@ -323,6 +323,7 @@ pub(crate) async fn cmd_poll_order(cli: &Cli, url: &str) -> Result<()> {
 // download and write loses the issued cert (re-download possible only if
 // the URL is preserved externally).
 pub(crate) async fn cmd_download_cert(cli: &Cli, url: &str, output: &Path) -> Result<()> {
+    crate::path_guard::check(output).await?;
     let (tls, net) = crate::client::policies_from_cli_flags(crate::client::NetFlags {
         insecure: cli.insecure,
         allow_private_network: cli.allow_private_network,
