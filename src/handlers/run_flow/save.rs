@@ -266,11 +266,13 @@ impl Save {
                 .with_context(|| format!("failed to write {}", self.cert.display()))?;
         }
         if has_backup {
-            if let Some(new_key) = self.new_key.as_ref().filter(|path| !path.exists()) {
-                fs::rename(&self.key, new_key)
-                    .with_context(|| format!("failed to rename {}", self.key.display()))?;
-            }
-            key_backup::restore(&self.key)?;
+            // The new key gets its temporary name again, if it was installed.
+            let kept = self
+                .new_key
+                .clone()
+                .filter(|path| !path.exists())
+                .unwrap_or_else(|| key_backup::replaced_path(&self.key));
+            key_backup::restore(&self.key, &kept)?;
         }
         Ok(true)
     }

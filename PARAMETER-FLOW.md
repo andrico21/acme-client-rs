@@ -79,7 +79,7 @@ graph TD
     ACCT_KEY_EXISTS -- Yes --> OLD_KEY{"backup of the old key<br/>from an interrupted run?"}
     OLD_KEY -- "No" --> KEY_CONFLICT
     OLD_KEY -- "key fits the cert:<br/>delete the backup" --> KEY_CONFLICT
-    OLD_KEY -- "backup fits the cert:<br/>restore it" --> KEY_CONFLICT
+    OLD_KEY -- "backup fits the cert:<br/>restore it and keep<br/>the replaced key" --> KEY_CONFLICT
     OLD_KEY -- "cert is empty<br/>or cut off" --> CERT_EXISTS
     OLD_KEY -- "unclear + --force:<br/>rename the backup" --> KEY_CONFLICT
     OLD_KEY -- "unclear" --> BAIL_OLD_KEY["ERROR: names the backup<br/>and changes nothing"]

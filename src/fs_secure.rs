@@ -132,6 +132,63 @@ pub(crate) fn install(tmp_path: &Path, path: &Path) -> Result<()> {
     fsync_dir(parent).with_context(|| format!("failed to fsync directory {}", parent.display()))
 }
 
+/// Copy the secret file `from` to the new file `to`, with the same owner and
+/// mode, and flush it to disk.
+///
+/// # Errors
+///
+/// Fails if `from` is not a regular file or cannot be read, if `to` exists, or
+/// if it cannot be written or given the owner and mode of `from`. There is no
+/// incomplete copy then.
+pub(crate) fn copy_secret_file(from: &Path, to: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(from)?;
+    if !meta.is_file() {
+        bail!("{} is not a regular file", from.display());
+    }
+    let content = zeroize::Zeroizing::new(fs::read(from)?);
+    let result = write_temp_file(to, &content).and_then(|()| copy_owner_and_mode(&meta, to));
+    if let Err(error) = &result
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        remove_temp_file(to);
+    }
+    result.with_context(|| format!("failed to copy {} to {}", from.display(), to.display()))
+}
+
+/// Give `path` the owner and mode in `meta`. Changes only what is different,
+/// because some filesystems refuse any change.
+///
+/// # Errors
+///
+/// Fails if one of them cannot be changed.
+#[cfg(unix)]
+fn copy_owner_and_mode(meta: &fs::Metadata, path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt as _, lchown};
+
+    let current = fs::symlink_metadata(path)?;
+    if (current.uid(), current.gid()) != (meta.uid(), meta.gid()) {
+        lchown(path, Some(meta.uid()), Some(meta.gid()))?;
+    }
+    if current.mode() != meta.mode() {
+        fs::set_permissions(path, meta.permissions())?;
+    }
+    Ok(())
+}
+
+/// Does nothing: other systems have no Unix owner and mode.
+///
+/// # Errors
+///
+/// Never fails.
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as the Unix version"
+)]
+const fn copy_owner_and_mode(_meta: &fs::Metadata, _path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Delete a temporary file, unless it is already gone. Only warns if that
 /// fails.
 pub(crate) fn remove_temp_file(tmp_path: &Path) {
@@ -714,6 +771,37 @@ mod tests {
             permissive_mode(&link).is_some(),
             "symlink must be flagged via symlink_metadata (metadata would follow to the 0600 target)"
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_has_the_same_owner_and_mode_and_replaces_nothing() -> Result<()> {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+
+        let dir = tmpdir("copy")?;
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        for mode in [0o400, 0o600, 0o640] {
+            fs::write(&from, "secret")?;
+            fs::set_permissions(&from, Permissions::from_mode(mode))?;
+            copy_secret_file(&from, &to)?;
+            let (old, new) = (fs::metadata(&from)?, fs::metadata(&to)?);
+            assert_eq!(new.mode() & 0o7777, mode);
+            assert_eq!((new.uid(), new.gid()), (old.uid(), old.gid()));
+            assert_eq!(fs::read_to_string(&to)?, "secret");
+            fs::remove_file(&from)?;
+            fs::remove_file(&to)?;
+        }
+
+        fs::write(&from, "secret")?;
+        fs::write(&to, "another key")?;
+        assert!(copy_secret_file(&from, &to).is_err(), "it exists");
+        assert_eq!(fs::read_to_string(&to)?, "another key");
+        fs::remove_file(&to)?;
+        symlink(&from, dir.join("link"))?;
+        assert!(copy_secret_file(&dir.join("link"), &to).is_err(), "a link");
+        assert!(!to.exists(), "no copy");
+        fs::remove_dir_all(&dir)?;
         Ok(())
     }
 

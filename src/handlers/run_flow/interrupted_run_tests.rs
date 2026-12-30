@@ -47,6 +47,8 @@ fn assert_renewed(flow: &Flow, old_cert: &str) -> Result<()> {
 const CHILD_FOLDER: &str = "ACME_TEST_CHILD_FOLDER";
 /// Tells it how much of the certificate to write before it stops.
 const CHILD_BYTES: &str = "ACME_TEST_CHILD_BYTES";
+/// Tells it to restore the backup instead, and to stop before the last step.
+const CHILD_RESTORES: &str = "ACME_TEST_CHILD_RESTORES";
 
 /// Write the first `CHILD_BYTES` bytes of the certificate, or do not touch the
 /// file at all. Then report that and wait to be killed.
@@ -57,17 +59,28 @@ fn write_and_wait(path: &Path, pem: &[u8]) -> io::Result<()> {
     {
         fs::write(path, pem.get(..count).unwrap_or(pem))?;
     }
+    stop_at(path)
+}
+
+/// Report that this process reached the point where it is to be killed, with a
+/// file next to `path`, and wait.
+fn stop_at(path: &Path) -> io::Result<()> {
     fs::write(path.with_file_name("reached"), "")?;
     thread::sleep(Duration::from_secs(60));
     Err(io::Error::other("the test did not kill this process"))
 }
 
-/// Not a test of its own: the process that [`kill_while_saving`] kills.
+/// Not a test of its own: the process that [`start_child`] starts.
 #[tokio::test]
 async fn killed_child() -> Result<()> {
     let Ok(folder) = env::var(CHILD_FOLDER) else {
         return Ok(());
     };
+    if env::var(CHILD_RESTORES).is_ok() {
+        let key = Path::new(&folder).join("key.pem");
+        let kept = key_backup::replaced_path(&key);
+        return key_backup::restore_with(&key, &kept, |_, _| stop_at(&key));
+    }
     let (leaf, key) = new_pair()?;
     let chain = format!("{leaf}{}", new_pair()?.0);
     save_in(Path::new(&folder), &chain, &key, write_and_wait).await
@@ -76,6 +89,12 @@ async fn killed_child() -> Result<()> {
 /// Start a process that saves a new pair in the folder of `flow`. It waits
 /// after it replaced the key and wrote `cert_bytes` bytes of the certificate.
 async fn start_saving(flow: &Flow, cert_bytes: Option<usize>) -> Result<Child> {
+    let bytes = cert_bytes.map(|count| (CHILD_BYTES, count.to_string()));
+    start_child(flow, bytes).await
+}
+
+/// Start [`killed_child`] for the folder of `flow`, and wait until it stops.
+async fn start_child(flow: &Flow, option: Option<(&str, String)>) -> Result<Child> {
     let mut command = Command::new(env::current_exe()?);
     let _: &mut Command = command
         .args([
@@ -85,8 +104,8 @@ async fn start_saving(flow: &Flow, cert_bytes: Option<usize>) -> Result<Child> {
         .env(CHILD_FOLDER, flow.folder())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Some(count) = cert_bytes {
-        let _: &mut Command = command.env(CHILD_BYTES, count.to_string());
+    if let Some((name, value)) = option {
+        let _: &mut Command = command.env(name, value);
     }
     let mut child = command.spawn()?;
     let reached = flow.path("reached");
@@ -96,11 +115,11 @@ async fn start_saving(flow: &Flow, cert_bytes: Option<usize>) -> Result<Child> {
         }
         sleep(Duration::from_millis(50)).await;
     }
-    fs::remove_file(&reached).context("the process reached the certificate")?;
+    fs::remove_file(&reached).context("the process reached the point where it stops")?;
     Ok(child)
 }
 
-/// Kill a process of [`start_saving`].
+/// Kill a process of [`start_child`].
 fn kill(mut child: Child) -> Result<()> {
     let was_running = child.try_wait()?.is_none();
     child.kill()?;
@@ -168,6 +187,110 @@ async fn run_killed_while_it_writes_the_certificate_is_repaired() -> Result<()> 
     Ok(())
 }
 
+// ── Restoring a backup never destroys a key ─────────────────────────────────
+
+/// The content of all keys that were replaced by a backup of `key.pem`.
+fn replaced_keys(flow: &Flow) -> Result<Vec<String>> {
+    flow.file_names()?
+        .iter()
+        .filter(|name| name.starts_with(".acme-replaced."))
+        .map(|name| flow.read(name))
+        .collect()
+}
+
+/// The CA has issued the certificate for the key of `finalize`, but it was not
+/// downloaded yet when `run` repairs the files.
+#[tokio::test]
+async fn key_of_finalize_survives_the_repair_of_an_interrupted_run() -> Result<()> {
+    let flow = Flow::new().await?;
+    let (old_cert, old_key) = flow.write_old_pair()?;
+    kill_while_saving(&flow, None).await?;
+    let key_arg = flow.path("key.pem").display().to_string();
+    let url = flow.url("/finalize/1");
+    let args = [
+        "finalize",
+        "--force",
+        "--finalize-url",
+        &url,
+        "--key-output",
+        &key_arg,
+        "example.com",
+    ];
+    flow.command(&args).await?;
+    let ordered_key = flow.read("key.pem")?;
+    assert_ne!(ordered_key, old_key);
+
+    flow.run(&["--days", "30"]).await?;
+    assert_eq!(flow.read("cert.pem")?, old_cert);
+    assert_eq!(flow.read("key.pem")?, old_key, "restored");
+    assert!(!backup_of(&flow).exists(), "the backup was moved back");
+    assert_eq!(replaced_keys(&flow)?, [ordered_key.as_str()]);
+
+    let cert_arg = flow.path("ordered.pem").display().to_string();
+    let cert_url = flow.url("/cert/1");
+    flow.command(&["download-cert", "--output", &cert_arg, &cert_url])
+        .await?;
+    assert!(is_pair(&flow.read("ordered.pem")?, &ordered_key)?, "a pair");
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_killed_while_it_restores_the_backup_loses_no_key() -> Result<()> {
+    let flow = Flow::new().await?;
+    let (old_cert, old_key) = flow.write_old_pair()?;
+    kill_while_saving(&flow, None).await?;
+    let new_key = flow.read("key.pem")?;
+
+    kill(start_child(&flow, Some((CHILD_RESTORES, "1".to_owned()))).await?)?;
+    assert_eq!(flow.read("key.pem")?, new_key, "the path is never missing");
+    assert_eq!(fs::read_to_string(backup_of(&flow))?, old_key);
+    assert_eq!(replaced_keys(&flow)?, [new_key.as_str()]);
+
+    flow.run(&["--days", "30"]).await?;
+    assert_eq!(flow.read("cert.pem")?, old_cert);
+    assert_eq!(flow.read("key.pem")?, old_key, "restored");
+    assert!(!backup_of(&flow).exists(), "the backup was moved back");
+    // The second attempt keeps the key once more.
+    assert_eq!(replaced_keys(&flow)?, [new_key.as_str(), &new_key]);
+    assert_ca_not_contacted(&flow)
+}
+
+#[tokio::test]
+async fn nothing_is_restored_if_the_current_key_cannot_be_kept() -> Result<()> {
+    let flow = Flow::new().await?;
+    let key = flow.path("key.pem");
+    let taken = flow.path("taken");
+    let names = [&key, &backup_of(&flow), &taken];
+    for path in names {
+        fs::write(path, path.display().to_string())?;
+    }
+    let err = error_of(key_backup::restore(&key, &taken));
+    assert!(err.contains(&taken.display().to_string()), "{err}");
+    for path in names {
+        assert_eq!(fs::read_to_string(path)?, path.display().to_string());
+    }
+    Ok(())
+}
+
+/// Nothing is lost then, so no other copy is needed.
+#[tokio::test]
+async fn key_that_is_the_same_as_the_backup_is_not_kept() -> Result<()> {
+    let flow = Flow::new().await?;
+    let (_, old_key) = flow.write_old_pair()?;
+    let key = flow.path("key.pem");
+    for is_same_file in [true, false] {
+        if is_same_file {
+            fs::hard_link(&key, backup_of(&flow))?;
+        } else {
+            fs::write(backup_of(&flow), &old_key)?;
+        }
+        key_backup::restore(&key, &key_backup::replaced_path(&key))?;
+        assert_eq!(flow.read("key.pem")?, old_key);
+        assert_eq!(flow.file_names()?, ["account.key", "cert.pem", "key.pem"]);
+    }
+    Ok(())
+}
+
 // ── What a backup means at the start of a run ───────────────────────────────
 
 #[tokio::test]
@@ -200,6 +323,7 @@ async fn backup_that_fits_the_certificate_is_restored() -> Result<()> {
             fs::write(flow.path("key.pem"), new_pair()?.1)?;
         }
         flow.run(&["--days", "30"]).await?;
+        assert_eq!(replaced_keys(&flow)?.len(), usize::from(has_new_key));
         assert_eq!(flow.read("key.pem")?, key);
         assert_eq!(flow.read("cert.pem")?, cert);
         assert!(!backup_of(&flow).exists(), "the backup was moved back");
