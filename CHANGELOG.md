@@ -20,6 +20,11 @@ are documented only in git history and GitHub releases.
 - `run` checks that both output files can be written before it orders a
   certificate, and refuses `--key-output` paths that are a symlink or the
   account key.
+- On Linux, no command writes to system locations any more: kernel filesystems
+  such as `/proc` and `/sys`, `/dev` except `/dev/shm`, `/boot`, the system
+  `bin` and `sbin` directories, `/etc/passwd`, `/etc/group`, `/etc/shadow` and
+  `.ssh` directories. There is no override. `--cert-output /dev/stdout` is
+  refused too; use `--print-cert`.
 
 ### Fixed
 

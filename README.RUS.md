@@ -1355,6 +1355,15 @@ PEBBLE_VA_ALWAYS_VALID=1 pebble -config ./test/config/pebble-config.json
 | `--generate-account-key-if-missing` | `false` | Создать ключ аккаунта по пути `--account-key`, если такого файла нет, и продолжить выпуск. Позволяет свернуть шаг `generate-key` в одну команду для контейнеров и CI. Существующий ключ используется без изменений. |
 | `--account-key-algorithm <ALG>` | `es256` | Алгоритм ключа, создаваемого через `--generate-account-key-if-missing`: `es256`, `es384`, `es512`, `rsa2048`, `rsa4096`, `ed25519`. Игнорируется, если ключ уже существует. |
 
+**Запрещённые места для записи (Linux).** Ни одна команда не пишет в эти места, и опции, которая это отключает, нет. Это относится и к `--challenge-dir`. Символические ссылки сначала раскрываются; чтение не ограничено.
+
+- системные файловые системы, где бы они ни были смонтированы: `proc`, `sysfs`, `cgroup`, `devpts`, `debugfs`, `tracefs`, `securityfs`, `bpf`, `selinuxfs`
+- `/dev` (кроме `/dev/shm`), `/boot`, `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`
+- `/etc/passwd`, `/etc/group`, `/etc/shadow`
+- любой каталог с именем `.ssh`
+
+Это защита от ошибок, а не песочница. Чтобы вывести сертификат, используйте `--print-cert` вместо `--cert-output /dev/stdout`.
+
 <details>
 <summary><strong>Ротация ключей (RFC 8555 Section 7.3.5)</strong></summary>
 

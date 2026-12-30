@@ -1384,6 +1384,15 @@ Global options can be placed before or after the subcommand.
 | `--generate-account-key-if-missing` | `false` | Generate the account key at `--account-key` if that file does not exist, then proceed with issuance. Folds the `generate-key` bootstrap into a single command for containers and CI. An existing key is reused unchanged. |
 | `--account-key-algorithm <ALG>` | `es256` | Algorithm for the key created by `--generate-account-key-if-missing`: `es256`, `es384`, `es512`, `rsa2048`, `rsa4096`, `ed25519`. Ignored if the key already exists. |
 
+**Refused output locations (Linux).** No command writes to these places, and there is no option to change that. This includes `--challenge-dir`. Symlinks are followed first; reading is not restricted.
+
+- system filesystems wherever they are mounted: `proc`, `sysfs`, `cgroup`, `devpts`, `debugfs`, `tracefs`, `securityfs`, `bpf`, `selinuxfs`
+- `/dev` (except `/dev/shm`), `/boot`, `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`
+- `/etc/passwd`, `/etc/group`, `/etc/shadow`
+- any directory named `.ssh`
+
+This catches mistakes; it is not a sandbox. To print the certificate, use `--print-cert` instead of `--cert-output /dev/stdout`.
+
 <details>
 <summary><strong>Key Rollover (RFC 8555 Section 7.3.5)</strong></summary>
 

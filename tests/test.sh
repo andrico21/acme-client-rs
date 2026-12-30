@@ -2405,6 +2405,29 @@ else
   echo "  Output: ${OUTPUT}"
 fi
 
+# ── TC-103: system locations are refused as output ───────────────────────────
+
+log_test "103" "System locations are refused as output"
+GUARD_OK=true
+for ARGS in \
+  "/usr/bin/tc103.key generate-key" \
+  "${ACCT_KEY} run --cert-output /usr/bin/tc103.pem ${SINGLE_DOMAIN}" \
+  "${ACCT_KEY} run --key-output /dev/tc103.key ${SINGLE_DOMAIN}" \
+  "${ACCT_KEY} run --challenge-dir /sys ${SINGLE_DOMAIN}" \
+  "${ACCT_KEY} download-cert https://localhost:14000/certZ/x --output /proc/tc103.pem"; do
+  # shellcheck disable=SC2086 # the words are separate arguments
+  GUARD_ERR=$(acme --account-key ${ARGS} 2>&1 || true)
+  if [[ "${GUARD_ERR}" != *"refusing to write to"* ]]; then
+    GUARD_OK=false
+    echo "  Not refused: ${ARGS}"
+  fi
+done
+if ${GUARD_OK}; then
+  pass "System locations refused"
+else
+  fail "103" "A system location was accepted as output"
+fi
+
 # ═════════════════════════════════════════════════════════════════════════════
 # Summary
 # ═════════════════════════════════════════════════════════════════════════════
