@@ -945,6 +945,12 @@ impl AcmeErrorType {
         matches!(self, Self::BadNonce)
     }
 
+    /// `true` if the CA says why it refuses a request, so it did not carry it
+    /// out. After `serverInternal` or an unknown error, nobody can tell.
+    pub(crate) const fn is_clear_refusal(&self) -> bool {
+        !matches!(self, Self::ServerInternal | Self::Unknown(_))
+    }
+
     /// Verbatim wire URN — lossless, and what serialization emits.
     ///
     /// Must NOT route through `Display`: that scrubs `Unknown` and would make

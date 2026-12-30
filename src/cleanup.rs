@@ -56,9 +56,10 @@ pub(crate) enum CleanupAction {
     },
     /// A local HTTP-01 server task to abort.
     ServerTask(AbortHandle),
-    /// The new private key under its temporary name, before a certificate for
-    /// it is saved.
+    /// The new private key under its temporary name, before its CSR is sent.
     TempFile(PathBuf),
+    /// Nothing to clean up, but the user must be told this before the exit.
+    Notice(String),
 }
 
 /// Mutex-protected registry state shared by all clones of a [`CleanupRegistry`].
@@ -99,6 +100,17 @@ impl CleanupHandle {
     pub(crate) fn complete(self) {
         let mut guard = self.registry.lock_recover();
         guard.actions.retain(|(id, _)| *id != self.id);
+    }
+
+    /// Replace the registered action. Returns `false` if there is nothing to
+    /// replace, because the cleanup has already started.
+    #[must_use = "the old action may have been executed"]
+    pub(crate) fn replace(&self, action: CleanupAction) -> bool {
+        let mut guard = self.registry.lock_recover();
+        let registered = guard.actions.iter_mut().find(|(id, _)| *id == self.id);
+        let replaced = registered.map(|entry| entry.1 = action).is_some();
+        drop(guard);
+        replaced
     }
 }
 
@@ -144,10 +156,15 @@ impl CleanupRegistry {
         }
     }
 
-    /// Number of actions still awaiting cleanup.
+    /// Number of actions still awaiting cleanup. A [`CleanupAction::Notice`]
+    /// is none.
     #[must_use]
     pub(crate) fn pending_count(&self) -> usize {
-        self.lock_recover().actions.len()
+        self.lock_recover()
+            .actions
+            .iter()
+            .filter(|(_, action)| !matches!(action, CleanupAction::Notice(_)))
+            .count()
     }
 
     /// Synchronously execute every registered action. Failures are logged and
@@ -225,6 +242,7 @@ fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
             handle.abort();
         }
         CleanupAction::TempFile(path) => fs_secure::remove_temp_file(path),
+        CleanupAction::Notice(text) => tracing::warn!("{text}"),
     }
 }
 
@@ -300,6 +318,29 @@ mod tests {
         let _handle = reg.register(CleanupAction::HttpChallengeFile(path.clone()));
         reg.run_all_sync(false);
         assert!(!path.exists(), "challenge file should be cleaned");
+        Ok(())
+    }
+
+    /// A key whose CSR is going to be sent must not be deleted any more, and the
+    /// CSR of a deleted key must not be sent.
+    #[test]
+    fn replaced_action_is_not_executed_unless_the_cleanup_was_faster() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("key");
+        let reg = CleanupRegistry::new();
+        for faster in [false, true] {
+            fs::write(&path, "key")?;
+            let handle = reg.register(CleanupAction::TempFile(path.clone()));
+            assert_eq!(reg.pending_count(), 1);
+            if faster {
+                reg.run_all_sync(false);
+            }
+            let replaced = handle.replace(CleanupAction::Notice("kept".to_owned()));
+            assert_eq!(replaced, !faster);
+            assert_eq!(reg.pending_count(), 0, "a notice is no cleanup");
+            reg.run_all_sync(false);
+            assert_eq!(path.exists(), !faster);
+        }
         Ok(())
     }
 
