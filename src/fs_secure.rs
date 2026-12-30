@@ -39,21 +39,38 @@ pub(crate) enum Overwrite {
 ///
 /// # Errors
 ///
-/// Fails if `path_guard::check_blocking` refuses `path` (on Linux, an invalid
-/// path, too many symlinks, a system filesystem or system location, or an SSH
-/// directory); if [`Overwrite::Forbid`] is used and `path` already exists,
-/// including as a symlink, or cannot be statted for a reason other than
-/// absence; if [`Overwrite::Allow`] is used and `path` is a symlink; if
-/// [`ensure_parent_dir`] cannot create the parent directory or `path` has no
-/// file name; if [`write_unique_temp_file`] cannot create, write, or sync a
-/// temporary file; if the rename onto `path` fails; or if [`fsync_dir`] cannot
-/// open or sync the parent directory.
+/// Fails if [`stage_secret_file`] or [`install`] fails.
 ///
 /// # Panics
 ///
 /// Panics if the OS random number generator fails while generating the
 /// temporary file name.
 pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwrite) -> Result<()> {
+    let tmp_path = stage_secret_file(path, contents, overwrite)?;
+    install(&tmp_path, path).inspect_err(|_| remove_temp_file(&tmp_path))
+}
+
+/// Do everything that [`write_secret_file`] does before it replaces `path`.
+/// Returns the temporary file, which is complete and flushed to disk.
+///
+/// # Errors
+///
+/// Fails if `path_guard::check_blocking` refuses `path` (on Linux, an invalid
+/// path, too many symlinks, a system filesystem or system location, or an SSH
+/// directory); if [`Overwrite::Forbid`] is used and `path` already exists,
+/// including as a symlink, or cannot be statted for a reason other than
+/// absence; if [`Overwrite::Allow`] is used and `path` is a symlink; or if
+/// [`write_temp_file_for`] fails.
+///
+/// # Panics
+///
+/// Panics if the OS random number generator fails while generating the
+/// temporary file name.
+pub(crate) fn stage_secret_file(
+    path: &Path,
+    contents: &[u8],
+    overwrite: Overwrite,
+) -> Result<PathBuf> {
     path_guard::check_blocking(path)?;
     if overwrite == Overwrite::Forbid {
         match fs::symlink_metadata(path) {
@@ -76,31 +93,53 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
     } else {
         // Nothing is there, or it may be replaced.
     }
+    write_temp_file_for(path, contents)
+}
 
+/// Rename the temporary file `tmp_path` to `path` and flush the directory.
+///
+/// # Errors
+///
+/// Fails if the rename fails; nothing is changed then. Also fails if
+/// [`fsync_dir`] cannot open or sync the directory of `path`; it holds the new
+/// file then.
+pub(crate) fn install(tmp_path: &Path, path: &Path) -> Result<()> {
+    fs::rename(tmp_path, path)
+        .with_context(|| format!("failed to atomically rename into {}", path.display()))?;
     let parent = ensure_parent_dir(path)?;
+    fsync_dir(parent).with_context(|| format!("failed to fsync directory {}", parent.display()))
+}
 
+/// Delete a temporary file, unless it is already gone. Only warns if that
+/// fails.
+pub(crate) fn remove_temp_file(tmp_path: &Path) {
+    if let Err(error) = fs::remove_file(tmp_path)
+        && error.kind() != ErrorKind::NotFound
+    {
+        tracing::warn!("failed to remove temp file {}: {error}", tmp_path.display());
+    }
+}
+
+/// Write `contents` to a new temporary file in the directory of `path`, which
+/// is created if it is missing. Returns the temporary file.
+///
+/// # Errors
+///
+/// Fails if [`ensure_parent_dir`] cannot create the parent directory or `path`
+/// has no file name, or if [`write_unique_temp_file`] cannot create, write, or
+/// sync a temporary file.
+///
+/// # Panics
+///
+/// Panics if the OS random number generator fails while generating the
+/// temporary file name.
+pub(crate) fn write_temp_file_for(path: &Path, contents: &[u8]) -> Result<PathBuf> {
     // Create the temp file under an unpredictable, randomly-suffixed name with
     // `O_EXCL` (`create_new`) and never `remove_file` an existing temp first:
     // a deterministic name plus pre-removal lets an attacker in a shared parent
     // dir pre-plant or race the temp path (symlink attack / DoS). We retry on
     // the rare `AlreadyExists` collision rather than clobbering.
-    let tmp_path = write_unique_temp_file(parent, contents)?;
-
-    if let Err(error) = fs::rename(&tmp_path, path) {
-        if let Err(rm_err) = fs::remove_file(&tmp_path) {
-            tracing::warn!(
-                "failed to remove leftover temp file {} after failed rename: {}",
-                tmp_path.display(),
-                rm_err
-            );
-        }
-        return Err(error)
-            .with_context(|| format!("failed to atomically rename into {}", path.display()));
-    }
-
-    fsync_dir(parent).with_context(|| format!("failed to fsync directory {}", parent.display()))?;
-
-    Ok(())
+    write_unique_temp_file(ensure_parent_dir(path)?, contents)
 }
 
 /// Create the parent directory of `path` if it is missing, and return it.
@@ -133,17 +172,15 @@ fn ensure_parent_dir(path: &Path) -> Result<&Path> {
 ///
 /// # Errors
 ///
-/// Fails if [`ensure_parent_dir`] fails, if [`write_unique_temp_file`] cannot
-/// create, write, or sync the empty temporary file, or if removing that file
-/// fails.
+/// Fails if [`write_temp_file_for`] fails, or if removing the empty temporary
+/// file fails.
 ///
 /// # Panics
 ///
 /// Panics if the OS random number generator fails while generating the
 /// temporary file name.
 fn check_can_create(path: &Path) -> Result<()> {
-    let parent = ensure_parent_dir(path)?;
-    let tmp_path = write_unique_temp_file(parent, b"")?;
+    let tmp_path = write_temp_file_for(path, b"")?;
     fs::remove_file(&tmp_path)
         .with_context(|| format!("failed to remove temp file {}", tmp_path.display()))
 }
@@ -288,6 +325,8 @@ fn write_unique_temp_file(parent: &Path, contents: &[u8]) -> Result<PathBuf> {
                 last_err = Some(error);
             }
             Err(error) => {
+                // It can hold a part of a private key.
+                remove_temp_file(&tmp_path);
                 return Err(error)
                     .with_context(|| format!("failed to write temp file in {}", parent.display()));
             }
@@ -310,7 +349,7 @@ fn write_unique_temp_file(parent: &Path, contents: &[u8]) -> Result<PathBuf> {
 /// # Panics
 ///
 /// Panics if the OS random number generator fails.
-fn random_suffix() -> String {
+pub(crate) fn random_suffix() -> String {
     use rand_core::Rng as _;
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
     let mut bytes = [0_u8; 8];
@@ -323,14 +362,35 @@ fn random_suffix() -> String {
     suffix
 }
 
+/// Flush a file or a directory to disk. Does nothing on a filesystem that does
+/// not support it.
+///
+/// # Errors
+///
+/// Fails if the data could not be written, for example because the disk is
+/// full.
+pub(crate) fn sync(file: &fs::File) -> io::Result<()> {
+    match file.sync_all() {
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::InvalidInput | ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
 /// Creates a new file at `tmp_path` requesting mode `0o600`, without
 /// following symlinks (`O_NOFOLLOW`), writes `contents`, and flushes it with
-/// `sync_all`.
+/// [`sync`].
 ///
 /// # Errors
 ///
 /// Fails if `tmp_path` already exists or is a symlink, if the file cannot be
-/// created or opened, or if writing `contents` or `sync_all` fails.
+/// created or opened, or if writing `contents` or [`sync`] fails.
 #[cfg(unix)]
 fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
@@ -343,8 +403,7 @@ fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(tmp_path)?;
     file.write_all(contents)?;
-    file.sync_all()?;
-    Ok(())
+    sync(&file)
 }
 
 /// Write a new file and flush it to disk; other systems have no Unix file mode.
@@ -360,8 +419,7 @@ fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
         .create_new(true)
         .open(tmp_path)?;
     file.write_all(contents)?;
-    file.sync_all()?;
-    Ok(())
+    sync(&file)
 }
 
 /// Warn (via `tracing::warn!`) if `path` is group- or world-readable on Unix.
@@ -427,16 +485,16 @@ fn permissive_mode(path: &Path) -> Option<u32> {
     (mode & 0o077 != 0).then_some(mode)
 }
 
-/// Opens `dir` and flushes it to disk with `sync_all`, making a rename in it
+/// Opens `dir` and flushes it to disk with [`sync`], making a rename in it
 /// durable.
 ///
 /// # Errors
 ///
-/// Fails if `dir` cannot be opened or `sync_all` fails.
+/// Fails if `dir` cannot be opened or [`sync`] fails.
 #[cfg(unix)]
 fn fsync_dir(dir: &Path) -> io::Result<()> {
     let handle = fs::File::open(dir)?;
-    handle.sync_all()
+    sync(&handle)
 }
 
 /// Does nothing: only Unix can flush a directory.

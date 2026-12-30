@@ -2463,6 +2463,96 @@ else
   fail "104" "A blank password was accepted"
 fi
 
+# ── TC-105/106: a mounted certificate file, and a full disk ─────────────────
+
+# Runs a bash script as root of its own user and mount namespace. The network
+# stays the same, so the CA can still reach the challenge server.
+if podman unshare unshare -m true 2>/dev/null; then
+  NAMESPACE=(podman unshare unshare -m)
+elif unshare -Urm true 2>/dev/null; then
+  NAMESPACE=(unshare -Urm)
+else
+  NAMESPACE=()
+fi
+export -f acme
+export ACME_BIN ACME_SERVER INSECURE_FLAG
+pair_matches() { # <certificate> <key>
+  [[ "$(openssl x509 -in "$1" -noout -pubkey)" == "$(openssl pkey -in "$2" -pubout)" ]]
+}
+
+log_test "105" "Certificate file mounted on its own is renewed, also after a killed run"
+MOUNT_CERT="${WORK_DIR}/tc105-cert.pem"
+MOUNT_KEY="${WORK_DIR}/tc105-key.pem"
+MOUNT_BACKUP="${WORK_DIR}/.acme-old.$(printf '%s' tc105-key.pem | sha256sum | cut -c1-16)"
+MOUNT_ARGS=(--account-key "${ACCT_KEY}" run --challenge-type http-01 --http-port 5002
+  --cert-output "${MOUNT_CERT}" --key-output "${MOUNT_KEY}" --days 9999 "${SINGLE_DOMAIN}")
+# shellcheck disable=SC2016 # expanded by the inner shell
+MOUNT_SCRIPT='cert=$1; shift
+mount --bind "$cert" "$cert" || exit 90
+touch "$cert.new"
+if mv "$cert.new" "$cert" 2>/dev/null; then exit 91; fi
+rm -f "$cert.new"
+acme "$@"'
+if [[ ${#NAMESPACE[@]} -eq 0 ]]; then
+  skip "No permission to mount a file"
+elif ! acme "${MOUNT_ARGS[@]}" >/dev/null 2>&1; then
+  fail "105" "First issuance failed"
+else
+  MOUNT_OK=true
+  INODE=$(stat -c %i "${MOUNT_CERT}")
+  for STATE in "complete" "killed"; do
+    if [[ ${STATE} == "killed" ]]; then
+      cp "${MOUNT_KEY}" "${MOUNT_BACKUP}"
+      openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "${MOUNT_KEY}" 2>/dev/null
+      truncate -s 300 "${MOUNT_CERT}"
+    fi
+    BEFORE=$(sha256sum < "${MOUNT_CERT}")
+    if ! OUTPUT=$("${NAMESPACE[@]}" bash -c "${MOUNT_SCRIPT}" _ "${MOUNT_CERT}" "${MOUNT_ARGS[@]}" 2>&1) \
+      || [[ "$(sha256sum < "${MOUNT_CERT}")" == "${BEFORE}" ]] \
+      || [[ "$(stat -c %i "${MOUNT_CERT}")" != "${INODE}" ]] \
+      || [[ -e "${MOUNT_BACKUP}" ]] \
+      || ! pair_matches "${MOUNT_CERT}" "${MOUNT_KEY}"; then
+      MOUNT_OK=false
+      echo "  State before the run: ${STATE}. Output: ${OUTPUT}"
+    fi
+  done
+  if ${MOUNT_OK}; then
+    pass "Mounted certificate renewed in place, and the key matches it"
+  else
+    fail "105" "Mounted certificate not renewed correctly"
+  fi
+fi
+
+log_test "106" "A full disk leaves the old certificate and key alone"
+FULL_CERT="${WORK_DIR}/tc106-cert.pem"
+FULL_KEY="${WORK_DIR}/tc106-key.pem"
+FULL_DIR="${WORK_DIR}/tc106-disk"
+mkdir -p "${FULL_DIR}"
+# shellcheck disable=SC2016 # expanded by the inner shell
+FULL_SCRIPT='cert=$1 key=$2 dir=$3; shift 3
+mount -t tmpfs -o size=64k none "$dir" || exit 90
+cp "$cert" "$dir/cert.pem" && cp "$key" "$dir/key.pem" || exit 91
+cat /dev/zero > "$dir/filler" 2>/dev/null
+acme "$@" && exit 92
+cmp "$cert" "$dir/cert.pem" && cmp "$key" "$dir/key.pem" || exit 93
+rm "$dir/filler"
+ls -A "$dir"'
+if [[ ${#NAMESPACE[@]} -eq 0 ]]; then
+  skip "No permission to mount a filesystem"
+elif ! acme --account-key "${ACCT_KEY}" run --challenge-type http-01 --http-port 5002 \
+  --cert-output "${FULL_CERT}" --key-output "${FULL_KEY}" "${SINGLE_DOMAIN}" >/dev/null 2>&1; then
+  fail "106" "First issuance failed"
+elif OUTPUT=$("${NAMESPACE[@]}" bash -c "${FULL_SCRIPT}" _ "${FULL_CERT}" "${FULL_KEY}" "${FULL_DIR}" \
+  --account-key "${ACCT_KEY}" run --challenge-type http-01 --http-port 5002 --days 9999 \
+  --cert-output "${FULL_DIR}/cert.pem" --key-output "${FULL_DIR}/key.pem" "${SINGLE_DOMAIN}" 2>&1) \
+  && [[ "${OUTPUT}" == *"no file was changed"* ]] \
+  && [[ "$(tail -n 2 <<< "${OUTPUT}")" == $'cert.pem\nkey.pem' ]]; then
+  pass "Old pair unchanged, and no temporary file is left"
+else
+  fail "106" "Old pair changed, or the run did not fail as expected"
+  echo "  Output: ${OUTPUT}"
+fi
+
 # ═════════════════════════════════════════════════════════════════════════════
 # Summary
 # ═════════════════════════════════════════════════════════════════════════════

@@ -75,8 +75,15 @@ graph TD
     ACCT_KEY_EXISTS -- No --> GEN_AK{"--generate-account-key-<br/>if-missing?"}
     GEN_AK -- Yes --> BOOTSTRAP_AK["Bootstrap account key<br/>(--account-key-algorithm)"]
     GEN_AK -- No --> BAIL_AK["ERROR: account key<br/>file not found"]
-    BOOTSTRAP_AK --> KEY_CONFLICT
-    ACCT_KEY_EXISTS -- Yes --> KEY_CONFLICT{"--key-output exists<br/>+ not the --reuse-key file<br/>+ no --force<br/>+ not the key of the<br/>cert at --cert-output?"}
+    BOOTSTRAP_AK --> OLD_KEY
+    ACCT_KEY_EXISTS -- Yes --> OLD_KEY{"backup of the old key<br/>from an interrupted run?"}
+    OLD_KEY -- "No" --> KEY_CONFLICT
+    OLD_KEY -- "key fits the cert:<br/>delete the backup" --> KEY_CONFLICT
+    OLD_KEY -- "backup fits the cert:<br/>restore it" --> KEY_CONFLICT
+    OLD_KEY -- "cert is empty<br/>or cut off" --> CERT_EXISTS
+    OLD_KEY -- "unclear + --force:<br/>rename the backup" --> KEY_CONFLICT
+    OLD_KEY -- "unclear" --> BAIL_OLD_KEY["ERROR: names the backup<br/>and changes nothing"]
+    KEY_CONFLICT{"--key-output exists<br/>+ not the --reuse-key file<br/>+ no --force<br/>+ not the key of the<br/>cert at --cert-output?"}
     KEY_CONFLICT -- Yes --> BAIL_KEY_CONFLICT["ERROR: would replace<br/>a private key that may be in use<br/>(use --force or --reuse-key)"]
     KEY_CONFLICT -- No --> CERT_EXISTS{"cert file<br/>exists?"}
 
@@ -242,7 +249,8 @@ graph TD
     FINALIZE["finalize_order()<br/>Submit CSR"] --> POLL_FIN["Poll order until<br/>certificate URL ready"]
     POLL_FIN --> DOWNLOAD["Download certificate"]
 
-    %% Save key first, then cert (matches code order)
+    %% Save key first, then cert (matches code order). Both are written in full to
+    %% temporary files before, and the old key is kept as a backup until the end.
     DOWNLOAD --> CHECK_CERT{"valid certificate<br/>for the CSR key?"}
     CHECK_CERT -- "No" --> BAIL_CERT["ERROR: no file<br/>is changed"]
     CHECK_CERT -- "Yes" --> SAME_PATH{"--reuse-key path<br/>== --key-output?"}
@@ -272,10 +280,10 @@ graph TD
     classDef success fill:#4caf50,color:white,stroke:#2e7d32
     classDef decision fill:#42a5f5,color:white,stroke:#1565c0
 
-    class BAIL_DOMAIN,BAIL_AK,BAIL_KEY_CONFLICT,BAIL_IP,BAIL_IP2,BAIL_IDN,BAIL_PRE_DNSP,PRE_CLEANUP_FAIL,PRE_CLEANUP_TO,FAIL_AUTH error
+    class BAIL_DOMAIN,BAIL_AK,BAIL_OLD_KEY,BAIL_KEY_CONFLICT,BAIL_IP,BAIL_IP2,BAIL_IDN,BAIL_PRE_DNSP,PRE_CLEANUP_FAIL,PRE_CLEANUP_TO,FAIL_AUTH error
     class SKIP_ARI,SKIP_DAYS,SKIP_MISMATCH,SEQ_SKIP,PRE_LOOP_NEXT skip
     class DONE success
-    class VALIDATE_DOMAINS,ACCT_KEY_EXISTS,GEN_AK,KEY_CONFLICT,CERT_EXISTS,SAN_CHECK,REISSUE_FLAG,ARI_CHECK,ARI_RESULT,ARI_COMPUTE,DAYS_CHECK,DAYS_LEFT,PROF_VAL,PREAUTH_CHECK,PRE_VALID_CHECK,PRE_CH_TYPE,PRE_DNSP_VAL,PRE_HOOK,PRE_POLL_RES,PRE_LOOP_DONE,NEW_ORDER,AUTHZ_MODE,CH_TYPE,SEQ_VALID,HTTP_MODE,DNS_IP,DNS_WAIT_SEQ,DNSP_IP,DNSP_VALID,DNSP_WAIT_SEQ,ON_CH_READY,ON_CH_READY_TLS,TERM_CHECK,KEY_ENC,CERT_HOOK,REUSE_KEY,CSR_ALG,SAME_PATH,P2_CHECK,PRINT_CERT decision
+    class VALIDATE_DOMAINS,ACCT_KEY_EXISTS,GEN_AK,OLD_KEY,KEY_CONFLICT,CERT_EXISTS,SAN_CHECK,REISSUE_FLAG,ARI_CHECK,ARI_RESULT,ARI_COMPUTE,DAYS_CHECK,DAYS_LEFT,PROF_VAL,PREAUTH_CHECK,PRE_VALID_CHECK,PRE_CH_TYPE,PRE_DNSP_VAL,PRE_HOOK,PRE_POLL_RES,PRE_LOOP_DONE,NEW_ORDER,AUTHZ_MODE,CH_TYPE,SEQ_VALID,HTTP_MODE,DNS_IP,DNS_WAIT_SEQ,DNSP_IP,DNSP_VALID,DNSP_WAIT_SEQ,ON_CH_READY,ON_CH_READY_TLS,TERM_CHECK,KEY_ENC,CERT_HOOK,REUSE_KEY,CSR_ALG,SAME_PATH,P2_CHECK,PRINT_CERT decision
 ```
 
 ### Configuration Commands

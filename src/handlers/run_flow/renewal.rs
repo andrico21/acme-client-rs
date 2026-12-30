@@ -17,6 +17,7 @@ use tokio::fs;
 use crate::cert_info::{cert_days_remaining, cert_san_identifiers, normalize_identifier};
 use crate::client::compute_cert_id;
 use crate::csr::pem_to_der;
+use crate::public_key::is_cut_off;
 use crate::{build_client, outln};
 
 use super::RunContext;
@@ -39,8 +40,8 @@ pub(super) enum RenewalDecision {
 /// Decides whether the existing certificate needs renewal, reissuance, or can be skipped.
 ///
 /// Returns `Renew` when `ctx.cert_output` does not exist (or its existence check
-/// fails) or every check returns `None`. Checks run in order: domain mismatch,
-/// ARI window, then `--days`.
+/// fails), when it is empty or cut off, or when every check returns `None`.
+/// Checks run in order: domain mismatch, ARI window, then `--days`.
 ///
 /// # Errors
 ///
@@ -58,6 +59,17 @@ pub(super) enum RenewalDecision {
 // touch in-process RunContext state; no filesystem or ACME server mutation.
 pub(super) async fn check(ctx: &mut RunContext<'_>) -> Result<RenewalDecision> {
     if !fs_secure::path_exists(ctx.cert_output).await {
+        return Ok(RenewalDecision::Renew);
+    }
+    // Its first certificate can be complete, so the checks below could skip it.
+    if fs::read(ctx.cert_output)
+        .await
+        .is_ok_and(|content| is_cut_off(&content))
+    {
+        tracing::warn!(
+            "Certificate {} is empty or cut off - proceeding with renewal",
+            ctx.cert_output.display()
+        );
         return Ok(RenewalDecision::Renew);
     }
 

@@ -26,8 +26,9 @@ use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-use super::finalize::{Issued, persist_pair, recovery_command};
+use super::finalize::{Issued, recovery_command};
 use super::key_file::KeyFile;
+use super::save::persist_pair;
 use super::{RunContext, cmd_run};
 use crate::cli::{Cli, Commands};
 use crate::csr::pem_to_der;
@@ -400,35 +401,24 @@ impl Flow {
         handle_simple_command(&cli, &cli.command).await
     }
 
+    pub(super) fn folder(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    /// The names of all files, sorted.
+    pub(super) fn file_names(&self) -> Result<Vec<String>> {
+        let mut names: Vec<String> = fs::read_dir(self.folder())?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<_>>()?;
+        names.sort();
+        Ok(names)
+    }
+
     /// Save a new pair with [`torn_write`] and return the error text.
     pub(super) async fn save_with_torn_write(&self) -> Result<String> {
-        let cli = <Cli as clap::Parser>::try_parse_from([
-            "acme-client-rs",
-            "run",
-            "--cert-output",
-            &self.path("cert.pem").display().to_string(),
-            "--key-output",
-            &self.path("key.pem").display().to_string(),
-            "example.com",
-        ])?;
-        let Commands::Run(args) = &cli.command else {
-            anyhow::bail!("not a `run` command");
-        };
-        let registry = CleanupRegistry::new();
-        let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
-        let key_file = if self.path("cert.pem").exists() {
-            KeyFile::Replace
-        } else {
-            KeyFile::Create
-        };
-        let ctx = RunContext::build(&cli, args, challenge, key_file, &registry)?;
-        let issued = Issued {
-            pem: new_pair()?.0,
-            recovery: "RECOVERY COMMAND".to_owned(),
-        };
-        let key = zeroize::Zeroizing::new(NEW_KEY.as_bytes().to_vec());
+        let cert = new_pair()?.0;
         Ok(error_of(
-            persist_pair(&ctx, key, &issued, torn_write).await.map(drop),
+            save_in(self.folder(), &cert, NEW_KEY, torn_write).await,
         ))
     }
 
@@ -440,6 +430,44 @@ impl Flow {
             .map(jws_payload)
             .collect()
     }
+}
+
+/// Save `cert` and `key` as `cert.pem` and `key.pem` in `folder`, as `run` does
+/// after the download. `writer` writes the certificate.
+pub(super) async fn save_in(
+    folder: &Path,
+    cert: &str,
+    key: &str,
+    writer: fn(&Path, &[u8]) -> io::Result<()>,
+) -> Result<()> {
+    let cli = <Cli as clap::Parser>::try_parse_from([
+        "acme-client-rs",
+        "run",
+        "--cert-output",
+        &folder.join("cert.pem").display().to_string(),
+        "--key-output",
+        &folder.join("key.pem").display().to_string(),
+        "example.com",
+    ])?;
+    let Commands::Run(args) = &cli.command else {
+        anyhow::bail!("not a `run` command");
+    };
+    let registry = CleanupRegistry::new();
+    let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
+    let key_file = if folder.join("cert.pem").exists() {
+        KeyFile::Replace
+    } else {
+        KeyFile::Create
+    };
+    let ctx = RunContext::build(&cli, args, challenge, key_file, &registry)?;
+    let issued = Issued {
+        pem: cert.to_owned(),
+        recovery: "RECOVERY COMMAND".to_owned(),
+    };
+    let key_bytes = zeroize::Zeroizing::new(key.as_bytes().to_vec());
+    persist_pair(&ctx, key_bytes, &issued, writer)
+        .await
+        .map(drop)
 }
 
 /// The error text of a run that must fail.
@@ -707,11 +735,11 @@ async fn reuse_key_equal_to_key_output_still_succeeds() -> Result<()> {
 async fn output_checks_leave_no_files_behind() -> Result<()> {
     let flow = Flow::new().await?;
     flow.run(&[]).await?;
-    let mut names: Vec<String> = fs::read_dir(flow.tmp.path())?
-        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
-        .collect::<Result<_>>()?;
-    names.sort();
-    assert_eq!(names, ["account.key", "cert.pem", "key.pem"]);
+    let expected = ["account.key", "cert.pem", "key.pem"];
+    assert_eq!(flow.file_names()?, expected);
+    // A renewal makes a backup of the key and deletes it again.
+    flow.run(&[]).await?;
+    assert_eq!(flow.file_names()?, expected);
     Ok(())
 }
 

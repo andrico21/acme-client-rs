@@ -83,9 +83,19 @@ are documented only in git history and GitHub releases.
   is configured". They are now built with the new `tls-ring` Cargo feature.
 - With `--ari`, a renewal no longer keeps failing with `alreadyReplaced` after
   an earlier run lost its certificate; it orders once more without `replaces`.
-- If the certificate cannot be saved, the old certificate and key are restored.
-  On first issuance the new key is kept and the error shows the command that
-  downloads the certificate.
+- **A renewal with `--force` that failed or was killed while it saved its files
+  could lose the old private key** and leave a new key next to the old
+  certificate. `run` now writes both new files in full before it replaces
+  anything. Until the certificate is saved, it keeps the old key next to the new
+  one as `.acme-old.` and 16 hex digits.
+  - If saving fails, the old certificate and key are restored. If that is not
+    possible either, nothing is deleted, and the error lists all files and the
+    commands that put the new ones in place.
+  - If `run` was killed, the next run repairs the files and renews without
+    `--force`.
+  - A first issuance has no old pair. If saving fails, the new key is kept and
+    the error shows how to get the certificate. If it was killed, the next run
+    can need `--force`.
 - A `--key-output` file name longer than 228 bytes no longer makes `run` fail
   after the certificate was issued. Names of up to 255 bytes work.
 - IP addresses and names longer than 64 bytes are no longer put in the CSR
@@ -98,7 +108,9 @@ are documented only in git history and GitHub releases.
 - Without `--force`, `run` replaces an existing key only if it belongs to the
   certificate at `--cert-output`. It compares an encrypted key with the help of
   the key password. If the two do not belong together or cannot be compared, it
-  stops before it contacts the CA, even if no renewal is due yet.
+  stops before it contacts the CA, even if no renewal is due yet. It also stops
+  if there is an `.acme-old.` file and it is not clear which key belongs to the
+  certificate. `--force` then renames that file and keeps it.
 - `run` checks that both output files can be written before it orders a
   certificate. A symlink as `--key-output` was refused before too, but only
   after the certificate was issued. A key file that is itself a bind mount is

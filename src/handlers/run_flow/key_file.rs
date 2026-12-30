@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail};
 use tokio::task;
 
+use super::key_backup::{self, LastRun};
 use crate::cli::{Cli, RunArgs};
 use crate::fs_secure::path_exists;
 use crate::password::{Password, is_blank};
@@ -27,24 +28,29 @@ pub(super) enum KeyFile {
 /// Decide what to do with the key file, before the CA is contacted.
 ///
 /// Only `--force` replaces a key without a proof that it belongs to the
-/// certificate at `--cert-output`: it could be in use for something else.
+/// certificate at `--cert-output`: it could be in use for something else. The
+/// exception is a run that was killed while it wrote the certificate, which
+/// the backup of the old key shows.
 ///
 /// # Errors
 ///
-/// Fails if a key exists and there is no certificate, if the two do not belong
-/// together, or if they cannot be compared: the certificate is not readable,
-/// or the key has an unsupported type, or it is encrypted and
-/// `--key-password` or `--key-password-file` is missing, wrong or unreadable.
-// NOT cancel-safe: reads the key password, see `PasswordFiles::resolve`.
+/// Fails if [`settle_last_run`] fails, if a key exists and there is no
+/// certificate, if the two do not belong together, or if they cannot be
+/// compared: the certificate is not readable, or the key has an unsupported
+/// type, or it is encrypted and `--key-password` or `--key-password-file` is
+/// missing, wrong or unreadable.
+// NOT cancel-safe: reads the key password, see `PasswordFiles::resolve`, and
+// can move or delete a key backup.
 pub(super) async fn check(cli: &Cli, args: &RunArgs) -> Result<KeyFile> {
     let key = &args.key_output;
     let cert = &args.cert_output;
+    let last_run = settle_last_run(cli, args).await?;
     if let Some(reused) = &args.reuse_key
         && path_guard::is_same_file(reused, key).await?
     {
         return Ok(KeyFile::Keep);
     }
-    if args.force {
+    if args.force || last_run == LastRun::CutOff {
         return Ok(KeyFile::Replace);
     }
     if !path_exists(key).await {
@@ -65,14 +71,7 @@ pub(super) async fn check(cli: &Cli, args: &RunArgs) -> Result<KeyFile> {
             cert.display(),
         );
     }
-    let password = cli
-        .password_files
-        .resolve(
-            "--key-password",
-            args.key_password.as_ref(),
-            args.key_password_file.as_deref(),
-        )
-        .await?;
+    let password = key_password(cli, args).await?;
     let belongs = is_key_of(key, cert, password.as_ref())
         .await
         .with_context(|| {
@@ -100,6 +99,43 @@ pub(super) async fn check(cli: &Cli, args: &RunArgs) -> Result<KeyFile> {
     Ok(KeyFile::Replace)
 }
 
+/// The password for the key file, if one was given.
+///
+/// # Errors
+///
+/// Fails if the `--key-password-file` cannot be read.
+// NOT cancel-safe: see `PasswordFiles::resolve`.
+async fn key_password(cli: &Cli, args: &RunArgs) -> Result<Option<Password>> {
+    cli.password_files
+        .resolve(
+            "--key-password",
+            args.key_password.as_ref(),
+            args.key_password_file.as_deref(),
+        )
+        .await
+}
+
+/// Repair what an interrupted run left, if there is a backup of the key.
+///
+/// # Errors
+///
+/// Fails if the key password cannot be read or [`key_backup::settle`] fails.
+// NOT cancel-safe: can move or delete the backup.
+async fn settle_last_run(cli: &Cli, args: &RunArgs) -> Result<LastRun> {
+    let key = args.key_output.clone();
+    let cert = args.cert_output.clone();
+    let force = args.force;
+    if !key_backup::exists(&key) {
+        return Ok(LastRun::Settled);
+    }
+    let password = key_password(cli, args).await?;
+    task::spawn_blocking(move || {
+        key_backup::settle(&key, &cert, password.as_ref().map(Password::expose), force)
+    })
+    .await
+    .context("key backup task panicked")?
+}
+
 /// Whether the private key belongs to the certificate.
 ///
 /// # Errors
@@ -117,16 +153,11 @@ async fn is_key_of(key: &Path, cert: &Path, password: Option<&Password>) -> Resu
             .with_context(|| format!("failed to read {}", cert_path.display()))?;
         let cert_key = public_key::of_certificate(&cert_pem)
             .with_context(|| format!("{} is not a certificate", cert_path.display()))?;
-        let key_pem = zeroize::Zeroizing::new(
-            fs::read_to_string(&key_path)
-                .with_context(|| format!("failed to read {}", key_path.display()))?,
-        );
-        let private_key = public_key::of_private_key(
-            &key_pem,
+        key_backup::is_key_for(
+            &cert_key,
+            &key_path,
             secret.as_ref().map(secrecy::SecretString::expose_secret),
         )
-        .with_context(|| format!("cannot use the key {}", key_path.display()))?;
-        Ok(cert_key == private_key)
     })
     .await
     .context("key comparison task panicked")?

@@ -26,7 +26,7 @@ use crate::test_support::{CapturedLog, write_hook};
 use tracing::subscriber;
 
 /// The CA was not contacted at all, not even for its directory.
-fn assert_ca_not_contacted(flow: &Flow) -> Result<()> {
+pub(super) fn assert_ca_not_contacted(flow: &Flow) -> Result<()> {
     let paths = flow.requested_paths()?;
     assert!(paths.is_empty(), "the CA was contacted: {paths:?}");
     Ok(())
