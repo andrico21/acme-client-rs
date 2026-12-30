@@ -611,7 +611,7 @@ Examples:
 /// inline-variant form — clap derive behaviour is unchanged.
 #[derive(Args)]
 pub(crate) struct RunArgs {
-    /// Domain names (can also be set in config file under [run].domains)
+    /// Domain names (can also be set in the config file as `run.domains`)
     pub(crate) domains: Vec<String>,
     /// Contact email
     #[arg(long)]

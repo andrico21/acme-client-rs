@@ -22,7 +22,18 @@ allow = [
 # permissive and compatible with our Apache-2.0 distribution.
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "deny"
+# Required by our dependencies. Keep in step with `allowed-duplicate-crates` in clippy.toml.
+skip = [
+    { crate = "getrandom@0.2", reason = "ring" },
+    { crate = "syn@2", reason = "derive macros that have not moved to syn 3" },
+    { crate = "synstructure@0.13", reason = "follows syn" },
+    { crate = "untrusted@0.7", reason = "aws-lc-rs" },
+    { crate = "windows-link@0.2", reason = "follows windows-sys" },
+    { crate = "windows-link@0.100", reason = "follows windows-sys" },
+    { crate = "windows-sys@0.52", reason = "ring" },
+    { crate = "windows-sys@0.61", reason = "tokio and others" },
+]
 wildcards = "deny"
 
 [sources]

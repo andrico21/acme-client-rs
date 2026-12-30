@@ -1,16 +1,24 @@
-# Clippy configuration, per RUST_GUIDELINES.md §9.
-#
-# Lint *levels* live in `[lints.clippy]` in Cargo.toml; lint *configuration*
-# has to live here, because Cargo's lint table has no way to express it.
-#
-# These values match Clippy's current defaults. They are pinned explicitly so a
-# future upstream default change cannot silently loosen the thresholds this
-# crate is held to.
-#
-# `msrv` is deliberately omitted: Clippy falls back to `package.rust-version`
-# in Cargo.toml, which is the single source of truth for the MSRV.
-
-cognitive-complexity-threshold = 25
-too-many-lines-threshold = 100
-max-fn-params-bools = 3
-enum-variant-size-threshold = 200
+avoid-breaking-exported-api = false   # report even when the fix changes public API
+check-private-items = true            # missing_*_doc lints cover private items too
+allow-unwrap-in-tests = false         # tests follow the same panic rules
+allow-expect-in-tests = false
+allow-panic-in-tests = false
+allow-dbg-in-tests = false
+allow-print-in-tests = false
+allow-indexing-slicing-in-tests = false
+warn-on-all-wildcard-imports = true
+allow-mixed-uninlined-format-args = false
+cognitive-complexity-threshold = 25   # drives `cognitive_complexity`
+too-many-lines-threshold = 100        # drives `too_many_lines`
+max-fn-params-bools = 3               # drives `fn_params_excessive_bools`
+enum-variant-size-threshold = 200     # drives `large_enum_variant`
+# Two versions each, required by our dependencies. Remove an entry when `cargo tree -d` no longer shows it.
+allowed-duplicate-crates = [
+  "getrandom",    # ring needs 0.2, the RustCrypto crates need 0.4
+  "syn",          # derive macros that have not moved to syn 3
+  "synstructure", # follows syn
+  "untrusted",    # ring needs 0.9, aws-lc-rs needs 0.7
+  "windows-link", # follows windows-sys
+  "windows-sys",  # different versions in ring, tokio and others
+]
+doc-valid-idents = [".."]             # ".." keeps Clippy's defaults; append proper nouns

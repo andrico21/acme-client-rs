@@ -9,7 +9,7 @@
 //!   - [`challenge`] challenge-helper subcommands (serve, show, pre-authorize)
 //!   - [`config`]    config-file generation and inspection
 //!   - [`order`]     order placement, authorization, and finalization
-//!   - [`run`]       the full end-to-end issuance/renewal flow
+//!   - [`run_flow`]  the full end-to-end issuance/renewal flow
 //!
 //! Helpers used by more than one submodule (DNS TXT propagation check, EAB
 //! parsing, hook invocation, the DNS-01 cleanup hook entry-point, wildcard

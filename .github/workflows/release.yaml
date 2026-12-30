@@ -21,7 +21,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
-          toolchain: stable
+          toolchain: 1.101.0
 
       - name: Install OpenSSL dev headers
         run: sudo apt update && sudo apt install -y pkg-config libssl-dev
@@ -146,8 +146,8 @@ jobs:
             docker.io/messense/rust-musl-cross@sha256:dd494898259cf6981f9832bfd4437ddfc8393605164b3c242e4efe8a6bc30dfb sh -ec '
             echo "container script: started"
             export RUSTUP_HOME=/tmp/rustup
-            rustup toolchain install stable --profile minimal
-            rustup default stable
+            rustup toolchain install 1.101.0 --profile minimal
+            rustup default 1.101.0
             rustup target add armv7-unknown-linux-musleabihf
             cargo build --release --target armv7-unknown-linux-musleabihf
             file target/armv7-unknown-linux-musleabihf/release/acme-client-rs
@@ -181,7 +181,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
-          toolchain: stable
+          toolchain: 1.101.0
           targets: x86_64-apple-darwin
 
       - name: Build
@@ -207,7 +207,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
-          toolchain: stable
+          toolchain: 1.101.0
 
       - name: Build
         run: cargo rustc --release -- -C link-args=-Wl,-headerpad_max_install_names
@@ -232,7 +232,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
-          toolchain: stable
+          toolchain: 1.101.0
 
       - name: Build
         env:

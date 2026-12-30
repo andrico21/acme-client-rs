@@ -160,7 +160,7 @@ impl Transport {
     ///
     /// Signing mode is auto-selected from `account_url`: KID if set,
     /// JWK otherwise. For newAccount, callers MUST use
-    /// [`signed_request_force_jwk`] instead — RFC 8555 §6.2 forbids `kid`
+    /// [`Self::signed_request_force_jwk`] instead — RFC 8555 §6.2 forbids `kid`
     /// on `newAccount` regardless of any cached account URL on the same
     /// client instance.
     // NOT cancel-safe: consumes a nonce and may mutate server state (account,

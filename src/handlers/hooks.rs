@@ -105,7 +105,7 @@ fn new_async_hook_command(script: &Path, unsafe_hooks: bool) -> Result<tokio::pr
 }
 
 /// Build a validated, scrubbed `std::process::Command` for the synchronous
-/// SIGINT/error-recovery cleanup-drain spawn ([`crate::cleanup::run_one`]),
+/// SIGINT/error-recovery cleanup-drain spawn (`cleanup::run_one`),
 /// which cannot use `tokio::process` because it runs outside the tokio
 /// runtime after Ctrl-C. Fails before any process is created if `script`
 /// does not pass [`revalidate_hook`].
