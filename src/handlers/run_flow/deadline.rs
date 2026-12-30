@@ -34,6 +34,10 @@ impl Deadline {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     use super::Deadline;
 
     #[test]

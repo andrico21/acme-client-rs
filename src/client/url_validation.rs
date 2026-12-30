@@ -204,6 +204,12 @@ pub(crate) fn validate_caa_parameter_value(s: &str) -> Result<&str> {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        clippy::panic_in_result_fn,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     use super::*;
 
     #[test]

@@ -556,6 +556,10 @@ fn apply_account(cli: &mut Cli, cfg_acct: &config::AccountConfig) {
 #[cfg(test)]
 mod tests {
     #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test fails by panicking and has no published docs"
+    )]
+    #![expect(
         clippy::expect_used,
         clippy::panic,
         reason = "a test fails by panicking"

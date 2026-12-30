@@ -3,7 +3,12 @@
 //! The mock's authorization is already valid, so no challenge is served. It
 //! cannot sign the client's random key either, so `cert.pem` gets a fixed
 //! certificate that does not match `key.pem`; the Pebble suite checks the match.
-
+#![expect(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::panic_in_result_fn,
+    reason = "a test fails by panicking and has no published docs"
+)]
 #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
 use crate::cleanup::CleanupRegistry;

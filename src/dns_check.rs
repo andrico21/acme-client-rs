@@ -230,6 +230,12 @@ where
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        clippy::panic_in_result_fn,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     #![expect(clippy::expect_used, reason = "a test fails by panicking")]
     use super::*;
     use core::slice;

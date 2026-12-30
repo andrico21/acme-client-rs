@@ -190,6 +190,10 @@ macro_rules! out {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     use super::{STDOUT_DEAD, is_silent, set_silent, stdout_dead};
     use core::sync::atomic::Ordering;
 

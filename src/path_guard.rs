@@ -163,6 +163,12 @@ fn system_filesystem(real: &Path) -> Option<&'static str> {
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod tests {
+    #![expect(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        clippy::panic_in_result_fn,
+        reason = "a test fails by panicking and has no published docs"
+    )]
     #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
     use super::*;

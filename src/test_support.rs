@@ -4,6 +4,10 @@
 //! to point an [`crate::client::AcmeClient`] at. Extracted here so the ACME
 //! protocol tests and the renewal-decision tests drive the same implementation
 //! instead of maintaining two.
+#![expect(
+    clippy::missing_errors_doc,
+    reason = "a test fails by panicking and has no published docs"
+)]
 
 use alloc::sync::Arc;
 use anyhow::{Context as _, Result, anyhow, bail};
