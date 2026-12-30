@@ -209,17 +209,13 @@ async fn persist_private_key(
         .context("ensure_secret_perms task panicked")?
         .with_context(|| format!("failed to re-assert 0600 on {key_display}"))?;
     } else {
-        let force = ctx.force;
+        let overwrite = if ctx.force || ctx.replacing_existing {
+            crate::fs_secure::Overwrite::Allow
+        } else {
+            crate::fs_secure::Overwrite::Forbid
+        };
         tokio::task::spawn_blocking(move || {
-            crate::fs_secure::write_secret_file(
-                &key_output_owned,
-                &key_bytes,
-                if force {
-                    crate::fs_secure::Overwrite::Allow
-                } else {
-                    crate::fs_secure::Overwrite::Forbid
-                },
-            )
+            crate::fs_secure::write_secret_file(&key_output_owned, &key_bytes, overwrite)
         })
         .await
         .context("write_secret_file task panicked")?

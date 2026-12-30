@@ -51,8 +51,8 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
     // nor --force is set. Catches the footgun where the CA issues a cert
     // and then fs_secure rejects the key write, orphaning the cert.
     // Renewal paths (cert_output exists) bypass this: renewal::check may
-    // decide Skip (no write), and Renew/Reissue inherently overwrite the
-    // existing keypair by user intent.
+    // decide Skip (no write), and Renew/Reissue replace the existing key
+    // without --force (`RunContext::replacing_existing`).
     if !args.force
         && args.reuse_key.is_none()
         && !crate::fs_secure::path_exists(&args.cert_output).await
