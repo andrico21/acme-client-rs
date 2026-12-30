@@ -46,15 +46,15 @@ const ACME_SECRET_ENV_VARS: &[&str] = &[
 // process running until it self-exits or is reaped by init.
 fn scrub_async(cmd: &mut Command) {
     for var in ACME_SECRET_ENV_VARS {
-        cmd.env_remove(var);
+        let _: &mut Command = cmd.env_remove(var);
     }
-    cmd.kill_on_drop(true);
+    let _: &mut Command = cmd.kill_on_drop(true);
 }
 
 /// Strip ACME secret env vars from `cmd` in place.
 fn scrub_secret_env(cmd: &mut process::Command) {
     for var in ACME_SECRET_ENV_VARS {
-        cmd.env_remove(var);
+        let _: &mut process::Command = cmd.env_remove(var);
     }
 }
 
@@ -130,7 +130,7 @@ async fn run_with_timeout(
 ) -> Result<ExitStatus> {
     let mut cmd = new_async_hook_command(script, unsafe_hooks)?;
     for &(key, val) in env_vars {
-        cmd.env(key, val);
+        let _: &mut Command = cmd.env(key, val);
     }
     timeout(HOOK_TIMEOUT, cmd.status())
         .await
@@ -212,7 +212,8 @@ pub(crate) async fn run_dns_hook_cleanup_logged(
             return;
         }
     };
-    cmd.env("ACME_DOMAIN", domain.as_str())
+    let _: &mut Command = cmd
+        .env("ACME_DOMAIN", domain.as_str())
         .env("ACME_TXT_NAME", txt_name.as_str())
         .env("ACME_TXT_VALUE", txt_value)
         .env("ACME_ACTION", "cleanup");
@@ -241,7 +242,8 @@ pub(crate) async fn run_dns_hook_cleanup_silent(
     let Ok(mut cmd) = new_async_hook_command(hook, unsafe_hooks) else {
         return;
     };
-    cmd.env("ACME_DOMAIN", domain.as_str())
+    let _: &mut Command = cmd
+        .env("ACME_DOMAIN", domain.as_str())
         .env("ACME_TXT_NAME", txt_name.as_str())
         .env("ACME_TXT_VALUE", txt_value)
         .env("ACME_ACTION", "cleanup");
@@ -276,7 +278,8 @@ mod tests {
         fs::set_permissions(&script, Permissions::from_mode(0o755))?;
 
         let mut cmd = Command::new(&script);
-        cmd.env_clear()
+        let _: &mut Command = cmd
+            .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("ACME_EAB_KID", "leaked-kid")
             .env("ACME_ACCOUNT_KEY_PASSWORD", "leaked-pw")
@@ -301,7 +304,7 @@ mod tests {
         fs::set_permissions(&script, Permissions::from_mode(0o755))?;
 
         let mut cmd = Command::new(&script);
-        cmd.kill_on_drop(true);
+        let _: &mut Command = cmd.kill_on_drop(true);
         scrub_async(&mut cmd);
 
         let mut child = cmd.spawn()?;

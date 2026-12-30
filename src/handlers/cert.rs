@@ -25,9 +25,9 @@ pub(crate) async fn cmd_revoke(
     // If no --account-url was provided, look up the existing account first.
     if client.account_url().is_none() {
         if agree_tos {
-            client.create_account(None, true, None).await?;
+            drop(client.create_account(None, true, None).await?);
         } else {
-            client.lookup_account().await?;
+            drop(client.lookup_account().await?);
         }
     }
 

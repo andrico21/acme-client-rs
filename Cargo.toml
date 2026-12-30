@@ -153,7 +153,7 @@ closure_returning_async_block = "deny"
 let_underscore_drop = "deny"
 redundant_imports = "deny"
 unnameable_types = "allow" # lint-migration
-unused_results = "allow" # lint-migration
+unused_results = "deny"
 
 [lints.rustdoc]
 all = { level = "deny", priority = -1 }

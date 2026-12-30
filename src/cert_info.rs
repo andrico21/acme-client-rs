@@ -54,11 +54,11 @@ pub(crate) async fn cert_san_identifiers(path: &Path) -> Result<BTreeSet<String>
     for name in &san.general_names {
         match name {
             GeneralName::DNSName(dns) => {
-                ids.insert(dns.to_lowercase());
+                let _: bool = ids.insert(dns.to_lowercase());
             }
             GeneralName::IPAddress(bytes) => {
                 if let Some(addr) = decode_san_ip(bytes) {
-                    ids.insert(addr.to_string());
+                    let _: bool = ids.insert(addr.to_string());
                 }
             }
             GeneralName::OtherName(..)

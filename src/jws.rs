@@ -642,9 +642,11 @@ mod tests {
         for len in [16_usize, 32, 64, 128] {
             let raw = vec![0xA5_u8; len];
             let key = SecretSlice::from(raw);
-            account_key
-                .sign_eab("kid-len", &key, url)
-                .unwrap_or_else(|err| panic!("sign_eab failed for key length {len}: {err:#}"));
+            drop(
+                account_key
+                    .sign_eab("kid-len", &key, url)
+                    .unwrap_or_else(|err| panic!("sign_eab failed for key length {len}: {err:#}")),
+            );
         }
     }
 

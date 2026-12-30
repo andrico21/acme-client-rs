@@ -709,22 +709,22 @@ fn render_json(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
         let mut sec = serde_json::Map::with_capacity(entries.len());
         for e in entries {
             let mut field = serde_json::Map::with_capacity(2);
-            field.insert("value".to_owned(), e.json_value.clone());
+            drop(field.insert("value".to_owned(), e.json_value.clone()));
             if let Some(src) = e.json_source {
-                field.insert("source".to_owned(), jstr(src));
+                drop(field.insert("source".to_owned(), jstr(src)));
             }
-            sec.insert(e.key.to_owned(), JsonValue::Object(field));
+            drop(sec.insert(e.key.to_owned(), JsonValue::Object(field)));
         }
         JsonValue::Object(sec)
     };
 
     if let Some(map) = obj.as_object_mut() {
-        map.insert("global".to_owned(), section(&ir.global));
+        drop(map.insert("global".to_owned(), section(&ir.global)));
         if let Some(run) = &ir.run {
-            map.insert("run".to_owned(), section(run));
+            drop(map.insert("run".to_owned(), section(run)));
         }
         if let Some(account) = &ir.account {
-            map.insert("account".to_owned(), section(account));
+            drop(map.insert("account".to_owned(), section(account)));
         }
     }
     outln!("{}", serde_json::to_string_pretty(&obj)?);

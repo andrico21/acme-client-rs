@@ -807,7 +807,7 @@ impl AcmeClient {
 
         let cert_id = compute_cert_id(cert_der)?;
         let mut joined = base_url.clone();
-        joined
+        let _: &mut url::PathSegmentsMut<'_> = joined
             .path_segments_mut()
             .map_err(|()| anyhow::anyhow!("renewalInfo URL is a cannot-be-a-base URL"))?
             .push(&cert_id);
@@ -994,10 +994,12 @@ mod regression_tests {
         let mut routes = account_routes(port, false);
         let mut directory: serde_json::Value =
             serde_json::from_slice(&directory_json(port, false))?;
-        directory
-            .as_object_mut()
-            .ok_or_else(|| anyhow!("directory is an object"))?
-            .remove("revokeCert");
+        drop(
+            directory
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("directory is an object"))?
+                .remove("revokeCert"),
+        );
         routes
             .first_mut()
             .ok_or_else(|| anyhow!("directory route"))?
@@ -1005,7 +1007,7 @@ mod regression_tests {
         let captured = spawn_mock(listener, routes);
 
         let mut client = build_client(port).await?;
-        client.create_account(None, true, None).await?;
+        drop(client.create_account(None, true, None).await?);
         let requests_before = collect_captured(&captured)?.len();
         let err = client
             .revoke_certificate(b"any", None)
@@ -1032,7 +1034,7 @@ mod regression_tests {
         let captured = spawn_mock(listener, account_routes(port, false));
 
         let mut client = build_client(port).await?;
-        client.create_account(None, true, None).await?;
+        drop(client.create_account(None, true, None).await?);
 
         let posts: Vec<_> = collect_captured(&captured)?
             .into_iter()
@@ -1061,13 +1063,13 @@ mod regression_tests {
 
         let mut client = build_client(port).await?;
 
-        client.create_account(None, true, None).await?;
+        drop(client.create_account(None, true, None).await?);
         assert!(
             client.account_url().is_some(),
             "account_url should be set after first create_account"
         );
 
-        client.create_account(None, true, None).await?;
+        drop(client.create_account(None, true, None).await?);
 
         let posts: Vec<_> = collect_captured(&captured)?
             .into_iter()
@@ -1259,7 +1261,7 @@ mod retry_after_tests {
     fn headers_with(value: &str) -> HeaderMap {
         let mut h = HeaderMap::new();
         if let Ok(v) = HeaderValue::from_str(value) {
-            h.insert(RETRY_AFTER, v);
+            drop(h.insert(RETRY_AFTER, v));
         }
         h
     }

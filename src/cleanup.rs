@@ -169,7 +169,8 @@ fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
                     return;
                 }
             };
-            cmd.env("ACME_DOMAIN", domain.as_str())
+            let _: &mut Command = cmd
+                .env("ACME_DOMAIN", domain.as_str())
                 .env("ACME_TXT_NAME", txt_name.as_str())
                 .env("ACME_TXT_VALUE", txt_value)
                 .env("ACME_ACTION", "cleanup");
@@ -399,7 +400,7 @@ mod tests {
     fn c3_run_hook_bounded_kills_hung_hook() {
         let start = Instant::now();
         let mut cmd = Command::new("sleep");
-        cmd.arg("60");
+        let _: &mut Command = cmd.arg("60");
         run_hook_bounded(&mut cmd, Duration::from_secs(1));
         let elapsed = start.elapsed();
         assert!(

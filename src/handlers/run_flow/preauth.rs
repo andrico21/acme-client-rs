@@ -195,7 +195,7 @@ async fn provision_preauth_http01(
         );
         cleanup.serve_task = Some(task);
     }
-    client.respond_to_challenge(challenge_url).await?;
+    drop(client.respond_to_challenge(challenge_url).await?);
     if !ctx.json && !ctx.silent {
         outln!("  Challenge response sent - waiting for validation...");
     }
@@ -253,7 +253,7 @@ async fn provision_preauth_dns01(
         txt_name,
         txt_value,
     });
-    client.respond_to_challenge(challenge_url).await?;
+    drop(client.respond_to_challenge(challenge_url).await?);
     Ok(ChallengeCleanup {
         dns_cleanup_handle,
         http_cleanup_handle: None,
@@ -337,7 +337,7 @@ async fn provision_preauth_dns_persist01(
         txt_name,
         txt_value,
     });
-    client.respond_to_challenge(challenge_url).await?;
+    drop(client.respond_to_challenge(challenge_url).await?);
     Ok(ChallengeCleanup {
         dns_cleanup_handle,
         http_cleanup_handle: None,
@@ -375,7 +375,7 @@ async fn provision_preauth_tlsalpn01(
         )
         .await?;
     }
-    client.respond_to_challenge(challenge_url).await?;
+    drop(client.respond_to_challenge(challenge_url).await?);
     Ok(ChallengeCleanup::default())
 }
 
