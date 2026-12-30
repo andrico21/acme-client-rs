@@ -693,19 +693,27 @@ async fn locks_of_other_programs_do_not_stop_a_run() -> Result<()> {
     Ok(())
 }
 
+/// Whether the error `err` names the file `path`. On Windows, and if the folder
+/// for temporary files is a link, it can name the resolved path instead.
+fn names_file(err: &str, path: &Path) -> Result<bool> {
+    let resolved = fs::canonicalize(path)?;
+    let mut names = [path, &resolved].into_iter();
+    Ok(names.any(|name| err.contains(&name.display().to_string())))
+}
+
 /// The only file with a temporary name, which must hold `content` and be
 /// named in the error `err`.
 fn assert_kept(flow: &Flow, content: &str, err: &str) -> Result<()> {
     let mut found = Vec::new();
     for name in flow.file_names()? {
         if name.starts_with(".acme-tmp.") && flow.read(&name)? == content {
-            found.push(flow.path(&name).display().to_string());
+            found.push(flow.path(&name));
         }
     }
     let [path] = found.as_slice() else {
         anyhow::bail!("one file expected: {found:?}");
     };
-    assert!(err.contains(path), "{err}");
+    assert!(names_file(err, path)?, "{err}");
     Ok(())
 }
 
@@ -800,7 +808,7 @@ async fn nothing_is_deleted_if_the_old_pair_cannot_be_restored() -> Result<()> {
         .context("the new certificate is kept")?;
     let temp = flow.path(temp_name);
     assert_eq!(fs::read_to_string(&temp)?, new_cert);
-    assert!(err.contains(&temp.display().to_string()), "{err}");
+    assert!(names_file(&err, &temp)?, "{err}");
 
     // Do what the message says. The next run then deletes the backup.
     fs::remove_dir(flow.path("cert.pem"))?;
