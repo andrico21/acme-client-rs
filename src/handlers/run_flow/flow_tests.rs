@@ -449,6 +449,59 @@ async fn account_key_as_key_output_refused() -> Result<()> {
 }
 
 #[tokio::test]
+async fn reuse_account_key_as_key_output_refused() -> Result<()> {
+    let flow = Flow::new().await?;
+    let account_key = flow.read("account.key")?;
+    let account_key_path = flow.path("account.key").display().to_string();
+    let err = error_of(
+        flow.run_to(
+            &flow.path("cert.pem"),
+            &flow.path("account.key"),
+            &["--reuse-key", &account_key_path],
+        )
+        .await,
+    );
+    assert!(err.contains("--reuse-key"), "{err}");
+    assert!(err.contains(&account_key_path), "{err}");
+    assert_eq!(flow.read("account.key")?, account_key);
+    assert!(flow.orders()?.is_empty(), "no order may be placed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn reuse_account_key_with_other_key_output_refused() -> Result<()> {
+    let flow = Flow::new().await?;
+    let account_key = flow.read("account.key")?;
+    let account_key_path = flow.path("account.key").display().to_string();
+    let err = error_of(
+        flow.run_to(
+            &flow.path("cert.pem"),
+            &flow.path("key.pem"),
+            &["--reuse-key", &account_key_path],
+        )
+        .await,
+    );
+    assert!(err.contains("--reuse-key"), "{err}");
+    assert!(err.contains(&account_key_path), "{err}");
+    assert_eq!(flow.read("account.key")?, account_key);
+    assert!(flow.orders()?.is_empty(), "no order may be placed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn reuse_key_equal_to_key_output_still_succeeds() -> Result<()> {
+    let flow = Flow::new().await?;
+    let key = AccountKey::generate(KeyAlgorithm::Es256)?.to_pkcs8_pem()?;
+    fs::write(flow.path("key.pem"), &key)?;
+    let key_path = flow.path("key.pem").display().to_string();
+    flow.run(&["--reuse-key", &key_path]).await?;
+    assert_eq!(flow.read("cert.pem")?, flow.issued);
+    assert_eq!(flow.read("key.pem")?, key);
+    assert_eq!(flow.orders()?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn output_checks_leave_no_files_behind() -> Result<()> {
     let flow = Flow::new().await?;
     flow.run(&[]).await?;
