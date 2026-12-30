@@ -264,12 +264,17 @@ graph TD
     STAGE_KEY --> FINALIZE
 
     FINALIZE["finalize_order()<br/>Submit CSR"] --> POLL_FIN["Poll order until<br/>certificate URL ready"]
+    FINALIZE -- "CSR refused" --> BAIL_CSR["ERROR: new key<br/>is deleted"]
+    FINALIZE -- "no clear answer" --> BAIL_UNCLEAR["ERROR: no old file is changed,<br/>new key is kept, names it and the<br/>order URL (also after Ctrl-C)"]
+    POLL_FIN -- "order invalid" --> BAIL_CSR
+    POLL_FIN -- "error or timeout" --> BAIL_UNCLEAR
     POLL_FIN --> DOWNLOAD["Download certificate"]
+    DOWNLOAD -- "error" --> BAIL_UNCLEAR
 
     %% Save key first, then cert (matches code order). The old key is kept as a
     %% backup until the end.
     DOWNLOAD --> CHECK_CERT{"valid certificate<br/>for the CSR key?"}
-    CHECK_CERT -- "No" --> BAIL_CERT["ERROR: no file<br/>is changed"]
+    CHECK_CERT -- "No" --> BAIL_UNCLEAR
     CHECK_CERT -- "Yes" --> STAGE_CERT{"room for the cert in<br/>a temporary file?"}
     STAGE_CERT -- "No" --> BAIL_SAVE["ERROR: old pair unchanged,<br/>names the new key and<br/>the certificate URL"]
     STAGE_CERT -- "Yes" --> SAVE_KEY["Move key to --key-output<br/>(skipped if it is the<br/>--reuse-key file)"]
@@ -294,7 +299,7 @@ graph TD
     classDef success fill:#4caf50,color:white,stroke:#2e7d32
     classDef decision fill:#42a5f5,color:white,stroke:#1565c0
 
-    class BAIL_DOMAIN,BAIL_AK,BAIL_OLD_KEY,BAIL_KEY_CONFLICT,BAIL_LOCK,BAIL_OUT,BAIL_CERT,BAIL_SAVE,BAIL_IP,BAIL_IP2,BAIL_IDN,BAIL_PRE_DNSP,PRE_CLEANUP_FAIL,PRE_CLEANUP_TO,FAIL_AUTH error
+    class BAIL_DOMAIN,BAIL_AK,BAIL_OLD_KEY,BAIL_KEY_CONFLICT,BAIL_LOCK,BAIL_OUT,BAIL_CSR,BAIL_UNCLEAR,BAIL_SAVE,BAIL_IP,BAIL_IP2,BAIL_IDN,BAIL_PRE_DNSP,PRE_CLEANUP_FAIL,PRE_CLEANUP_TO,FAIL_AUTH error
     class SKIP_ARI,SKIP_DAYS,SKIP_MISMATCH,SEQ_SKIP,PRE_LOOP_NEXT skip
     class DONE success
     class VALIDATE_DOMAINS,ACCT_KEY_EXISTS,GEN_AK,LOCK,CHECK_OUT,CHECK_CERT,STAGE_CERT,OLD_KEY,KEY_CONFLICT,CERT_EXISTS,SAN_CHECK,REISSUE_FLAG,ARI_CHECK,ARI_RESULT,ARI_COMPUTE,DAYS_CHECK,DAYS_LEFT,PROF_VAL,PREAUTH_CHECK,PRE_VALID_CHECK,PRE_CH_TYPE,PRE_DNSP_VAL,PRE_HOOK,PRE_POLL_RES,PRE_LOOP_DONE,NEW_ORDER,AUTHZ_MODE,CH_TYPE,SEQ_VALID,HTTP_MODE,DNS_IP,DNS_WAIT_SEQ,DNSP_IP,DNSP_VALID,DNSP_WAIT_SEQ,ON_CH_READY,ON_CH_READY_TLS,TERM_CHECK,KEY_ENC,CERT_HOOK,REUSE_KEY,CSR_ALG,SAME_PATH,P2_CHECK,PRINT_CERT decision
@@ -658,8 +663,8 @@ graph TD
 5. **Challenge terminal logic**: Only `status == Invalid` is terminal; `Pending` with an error field keeps polling (allows step-ca retry).
 6. **on-challenge-ready hook**: Called for dns-01, dns-persist-01, and tls-alpn-01 only. **NOT called for http-01** in any code path.
 7. **"Press Enter" prompt**: Only shown when there is no `--dns-hook` AND no `--dns-wait` (interactive manual setup).
-8. **Save order**: The private key (encrypted or not) is written to a temporary file before the CSR is sent, so the CA never issues a certificate whose key cannot be saved. After the download, the key is put in place first, then the certificate file.
-9. **Lock**: `run` first looks at the files without a lock, so a run that finds no renewal due never needs it. It takes the lock before it contacts the CA for an account or an order, and looks again if another run has changed the files. It releases the lock after both files are saved, before `--on-cert-issued`.
+8. **Save order**: The private key (encrypted or not) is written to a temporary file before the CSR is sent, so the CA never issues a certificate whose key cannot be saved. Once the CSR is sent, the file is deleted only if the CA clearly refuses the CSR or the order becomes invalid. After the download, the key is put in place first, then the certificate file.
+9. **Lock**: one lock per `--key-output` path. `run` first looks at the files without a lock, so a run that finds no renewal due never needs it. It takes the lock before it contacts the CA for an account or an order, and looks again if another run has changed the files. It releases the lock after both files are saved, before `--on-cert-issued`.
 
 ## Secrets Allowed from Env in Config Mode
 

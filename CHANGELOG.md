@@ -30,8 +30,10 @@ are documented only in git history and GitHub releases.
   a new key. The certificate was not revoked either, so revoke it again. The
   command now sends only the first certificate in the file. If there is none, it
   stops before it contacts the CA. No other command could send a key.
-  `renewal-info` now also accepts a file that holds a private key before the
-  certificate.
+- `renewal-info`, and `run` when it checks the renewal window, the expiry date
+  and the domains, now also accept a file that holds a private key before the
+  certificate. Before, `run` could not read such a file and tried to renew it
+  every time.
 - **Some account keys were stored without encryption although a password was
   given.** Upgrading does not change a key that is already on disk. Affected
   are account keys created with:
@@ -93,6 +95,15 @@ are documented only in git history and GitHub releases.
   is configured". They are now built with the new `tls-ring` Cargo feature.
 - With `--ari`, a renewal no longer keeps failing with `alreadyReplaced` after
   an earlier run lost its certificate; it orders once more without `replaces`.
+- **An error after the CSR was sent could cost the private key of an issued
+  certificate.** If the connection broke, the CA needed more than 10 minutes,
+  the download failed or you pressed Ctrl-C, the CA could still issue the
+  certificate, but the key was gone. `run` now deletes the new key only if the
+  CA clearly refuses the CSR or the order becomes invalid. Otherwise it keeps
+  the key, names its file and the order URL, and shows the commands that finish
+  the order by hand. If the program is stopped with SIGTERM, for example by
+  `docker stop`, or killed, the key stays too, but there is no message. With a
+  key password, the file is encrypted from the start.
 - **A renewal with `--force` that failed or was killed while it saved its files
   could lose the old private key** and leave a new key next to the old
   certificate. `run` now writes both new files in full before it replaces
@@ -104,7 +115,8 @@ are documented only in git history and GitHub releases.
     error names it and the URL of the certificate, and shows the commands that
     put the new files in place.
   - If `run` was killed, the next run repairs the files and renews without
-    `--force`. If it puts the old key back, it keeps the key that it replaces as
+    `--force`. If it puts the old key back, or if it renews because the
+    certificate is empty or cut off, it keeps the key that it replaces as
     `.acme-replaced.` and hex digits, and logs both paths. After a first
     issuance that was killed, the next run can need `--force`.
 - **A full disk cost a certificate and its key.** `run` now writes 64 KB next to
@@ -112,10 +124,10 @@ are documented only in git history and GitHub releases.
   found while nothing is lost. It also writes the new key to disk before the CA
   issues the certificate.
 - **Two runs for the same files at the same time could leave a certificate and a
-  key that do not belong together**, and both reported success. `run` now locks
-  the files from before it orders a certificate until both are saved, and
-  `finalize` locks its key file. A second one stops at once, before the CA issues
-  anything.
+  key that do not belong together**, and both reported success. `run` now holds a
+  lock for its `--key-output` from before it orders a certificate until both
+  files are saved, and `finalize` holds one while it uses its key file. A second
+  run with the same `--key-output` stops at once, before the CA issues anything.
   - A run that finds no renewal due does not need the lock.
   - Runs that share a key file with `--reuse-key` do not stop each other, unless
     they write the same certificate file.
@@ -123,8 +135,13 @@ are documented only in git history and GitHub releases.
     digits, which stays there. With `--reuse-key` there is one next to the
     certificate too. It does not block later runs, also not after a run was
     killed.
-  - Where file locks are not supported, such as on Windows and some network
-    filesystems, runs continue without this protection.
+  - There are gaps. Runs continue without this protection, and without a
+    warning, if they name the same key file with different paths, such as a link
+    and the file itself; if they write the same certificate but different key
+    files; if the lock file cannot be opened, for example because it belongs to
+    another user after a run with `sudo`; and where file locks are not
+    supported, such as on Windows and some network filesystems.
+    `download-cert` does not use the lock.
 - A `--key-output` file name longer than 228 bytes no longer makes `run` fail
   after the certificate was issued. Names of up to 255 bytes work.
 - IP addresses and names longer than 64 bytes are no longer put in the CSR
