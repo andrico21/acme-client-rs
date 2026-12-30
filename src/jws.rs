@@ -58,16 +58,23 @@ impl Display for KeyAlgorithm {
 
 // ── Internal key storage ────────────────────────────────────────────────────
 
+/// Underlying signing key for one supported account-key algorithm.
 enum KeyInner {
+    /// P-256 ECDSA signing key (`ES256`).
     Es256(P256SigningKey),
+    /// P-384 ECDSA signing key (`ES384`).
     Es384(P384SigningKey),
+    /// P-521 ECDSA signing key (`ES512`).
     Es512(P521SigningKey),
+    /// RSA PKCS#1 v1.5 SHA-256 signing key (`RS256`), boxed to keep the enum small.
     Rs256(Box<SigningKey<Sha256>>),
+    /// Ed25519 signing key (`EdDSA`).
     Ed25519(ed25519_dalek::SigningKey),
 }
 
 /// ACME account key pair - supports ES256, ES384, ES512, RS256, Ed25519.
 pub(crate) struct AccountKey {
+    /// Key material; its variant selects the JWS algorithm and public JWK form.
     inner: KeyInner,
 }
 
@@ -102,15 +109,21 @@ const _: fn() = || {
 /// `kid` (all requests after account creation) must be present; the enum
 /// makes the both-set / neither-set states unrepresentable.
 enum HeaderAuth<'req> {
+    /// Embedded public JWK for pre-account requests.
     Jwk(serde_json::Value),
+    /// Account URL (`kid`) for requests after account creation.
     Kid(&'req str),
 }
 
 /// JWS Protected Header (RFC 8555 §6.2).
 struct ProtectedHeader<'req> {
+    /// JWS algorithm identifier such as `ES256` or `EdDSA`.
     alg: &'req str,
+    /// Either the embedded JWK or the account URL.
     auth: HeaderAuth<'req>,
+    /// Replay nonce supplied by the ACME server.
     nonce: &'req str,
+    /// URL of the ACME endpoint being requested.
     url: &'req str,
 }
 
@@ -143,8 +156,11 @@ impl Serialize for ProtectedHeader<'_> {
 /// JWS Flattened JSON Serialization (RFC 7515 §7.2.2).
 #[derive(Serialize)]
 struct FlattenedJws {
+    /// Base64url-encoded protected header JSON.
     protected: String,
+    /// Base64url-encoded payload; empty for an empty payload.
     payload: String,
+    /// Base64url-encoded signature over `protected.payload`.
     signature: String,
 }
 
@@ -152,6 +168,15 @@ struct FlattenedJws {
 
 impl AccountKey {
     /// Generate a new random key pair for the given algorithm.
+    ///
+    /// # Errors
+    ///
+    /// Fails if RSA key generation fails for `Rsa2048` or `Rsa4096`; never
+    /// fails for the other algorithms.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the OS random number generator fails.
     pub(crate) fn generate(alg: KeyAlgorithm) -> Result<Self> {
         use p521::elliptic_curve::Generate as _;
         let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
@@ -183,6 +208,12 @@ impl AccountKey {
     /// SEC-08: account-key-at-rest encryption. Opt-in via password; absence
     /// of password against an encrypted key returns a directive error
     /// pointing at the relevant CLI flag.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the PEM cannot be parsed, an encrypted key is supplied without
+    /// a password, its PKCS#8 envelope cannot be parsed or decrypted, or the
+    /// resulting key is not a supported PKCS#8 key type.
     pub(crate) fn from_pkcs8_pem_with_password(
         pem_data: &str,
         password: Option<&str>,
@@ -208,6 +239,12 @@ impl AccountKey {
         Self::from_pkcs8_pem_unencrypted(pem_data)
     }
 
+    /// Decode an unencrypted PKCS#8 DER private key, trying each supported algorithm.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the bytes are not valid PKCS#8 DER for ES256, ES384, ES512,
+    /// RS256 or Ed25519.
     fn from_pkcs8_der_unencrypted(der: &[u8]) -> Result<Self> {
         use p256::pkcs8::DecodePrivateKey as _;
 
@@ -243,6 +280,12 @@ impl AccountKey {
         )
     }
 
+    /// Decode an unencrypted PKCS#8 PEM private key, trying each supported algorithm.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the PEM is not valid PKCS#8 for ES256, ES384, ES512, RS256 or
+    /// Ed25519.
     fn from_pkcs8_pem_unencrypted(pem_data: &str) -> Result<Self> {
         use p256::pkcs8::DecodePrivateKey as _;
 
@@ -278,7 +321,12 @@ impl AccountKey {
         )
     }
 
-    /// Export the account key as a PKCS#8 PEM string.
+    /// Export the account key as an unencrypted PKCS#8 PEM string with LF line endings.
+    ///
+    /// # Errors
+    ///
+    /// Fails if an EC secret key cannot be reconstructed from its bytes or the
+    /// key cannot be encoded as PKCS#8 PEM.
     pub(crate) fn to_pkcs8_pem(&self) -> Result<String> {
         use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 
@@ -333,7 +381,11 @@ impl AccountKey {
         }
     }
 
-    /// Build the JWK (public-key only) as a JSON value (RFC 7517).
+    /// Build the public-key-only JWK as a JSON value (RFC 7517).
+    ///
+    /// # Errors
+    ///
+    /// Fails if an EC verifying key point has no affine x or y coordinate.
     pub(crate) fn jwk(&self) -> Result<serde_json::Value> {
         Ok(match &self.inner {
             KeyInner::Es256(sk) => {
@@ -392,6 +444,10 @@ impl AccountKey {
     ///
     /// Used in key authorizations: `token || '.' || thumbprint`.
     /// Required members in lexicographic order per key type.
+    ///
+    /// # Errors
+    ///
+    /// Fails if an EC verifying key point has no affine x or y coordinate.
     pub(crate) fn thumbprint(&self) -> Result<String> {
         let input = match &self.inner {
             KeyInner::Es256(sk) => {
@@ -438,6 +494,11 @@ impl AccountKey {
     ///
     /// Per RFC 8555 §6.2 this is used for `newAccount` and for `revokeCert`
     /// when signing with the certificate key.
+    ///
+    /// # Errors
+    ///
+    /// Fails if [`Self::jwk`] fails, or if protected-header/JWS serialization
+    /// or raw signing fails.
     // cancel-safe: synchronous pure-CPU signing, no I/O, no awaits — safe to call from cancellable contexts.
     pub(crate) fn sign_with_jwk(&self, payload: &str, nonce: &str, url: &str) -> Result<String> {
         let header = ProtectedHeader {
@@ -453,6 +514,10 @@ impl AccountKey {
     ///
     /// Per RFC 8555 §6.2 this is used for all requests *after* account
     /// creation.
+    ///
+    /// # Errors
+    ///
+    /// Fails if protected-header/JWS serialization or raw signing fails.
     // cancel-safe: synchronous pure-CPU signing, no I/O, no awaits — safe to call from cancellable contexts.
     pub(crate) fn sign_with_kid(
         &self,
@@ -471,6 +536,13 @@ impl AccountKey {
     }
 
     /// Raw signature bytes over the given data.
+    ///
+    /// # Errors
+    ///
+    /// Fails if ECDSA signing yields an error (e.g. a zero signature
+    /// component) or RSA signing fails (e.g. key too small for the
+    /// PKCS#1 v1.5 SHA-256 padding, or blinding RNG failure); Ed25519 signing
+    /// cannot fail.
     fn sign_raw(&self, data: &[u8]) -> Result<Vec<u8>> {
         match &self.inner {
             KeyInner::Es256(sk) => {
@@ -506,6 +578,11 @@ impl AccountKey {
     ///
     /// The inner JWS uses a protected header with `alg`, `jwk` (the NEW
     /// key's public JWK), and `url` (the key-change URL).  No `nonce` or `kid`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if [`Self::jwk`] fails, signing fails, or JSON serialization of
+    /// the header or JWS fails.
     // cancel-safe: synchronous pure-CPU signing, no I/O, no awaits — safe to call from cancellable contexts.
     pub(crate) fn sign_key_change_inner(&self, payload: &str, url: &str) -> Result<String> {
         let header = serde_json::json!({
@@ -534,6 +611,11 @@ impl AccountKey {
     /// [`secrecy::SecretSlice`] so the raw key bytes are only exposed inside
     /// this function (right before being fed to `HmacSha256::new_from_slice`)
     /// and are zeroized on drop.
+    ///
+    /// # Errors
+    ///
+    /// Fails if [`Self::jwk`] fails or JSON serialization of the header or JWK
+    /// payload fails; HMAC key construction cannot fail for any key length.
     // cancel-safe: synchronous pure-CPU signing, no I/O, no awaits — safe to call from cancellable contexts.
     pub(crate) fn sign_eab(
         &self,
@@ -568,6 +650,13 @@ impl AccountKey {
     }
 
     /// Produce a JWS Flattened JSON Serialization.
+    ///
+    /// An empty `payload` is encoded as the empty string.
+    ///
+    /// # Errors
+    ///
+    /// Fails if JSON serialization of the protected header or JWS fails, or if
+    /// raw signing fails.
     fn sign_jws(&self, header: &ProtectedHeader<'_>, payload: &str) -> Result<String> {
         let protected = URL_SAFE_NO_PAD.encode(serde_json::to_string(header)?.as_bytes());
 
