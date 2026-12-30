@@ -2553,6 +2553,33 @@ else
   echo "  Output: ${OUTPUT}"
 fi
 
+# ── TC-108: revoke-cert never sends a private key ───────────────────────────
+
+log_test "108" "revoke-cert sends only the certificate of a file with a private key"
+COMBINED_CERT="${WORK_DIR}/tc108-cert.pem"
+COMBINED_KEY="${WORK_DIR}/tc108-key.pem"
+COMBINED="${WORK_DIR}/tc108-combined.pem"
+if ! acme --account-key "${ACCT_KEY}" run --challenge-type http-01 --http-port 5002 \
+  --cert-output "${COMBINED_CERT}" --key-output "${COMBINED_KEY}" "${SINGLE_DOMAIN}" >/dev/null 2>&1; then
+  fail "108" "Issuance failed"
+else
+  cat "${COMBINED_KEY}" "${COMBINED_CERT}" > "${COMBINED}"
+  if OUTPUT=$(acme --account-key "${ACCT_KEY}" revoke-cert "${COMBINED_KEY}" 2>&1) \
+    || [[ "${OUTPUT}" != *"no certificate found in"* ]]; then
+    fail "108" "A private key was accepted as a certificate"
+    echo "  Output: ${OUTPUT}"
+  else
+    pass "Private key refused"
+  fi
+  if OUTPUT=$(acme --account-key "${ACCT_KEY}" revoke-cert "${COMBINED}" 2>&1) \
+    && [[ "${OUTPUT}" == *"Certificate revoked"* ]]; then
+    pass "Certificate after a private key revoked"
+  else
+    fail "108" "Certificate after a private key not revoked"
+    echo "  Output: ${OUTPUT}"
+  fi
+fi
+
 # ═════════════════════════════════════════════════════════════════════════════
 # Summary
 # ═════════════════════════════════════════════════════════════════════════════

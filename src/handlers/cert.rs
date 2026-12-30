@@ -3,13 +3,12 @@
 use crate::sanitize;
 use std::path::Path;
 use time::format_description::well_known::Rfc3339;
-use tokio::fs;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 
 use crate::cli::Cli;
 use crate::client::compute_cert_id;
-use crate::csr::pem_to_der;
+use crate::public_key;
 use crate::{build_client, outln};
 
 /// Revokes the certificate at `cert_path` with the ACME server and reports the
@@ -21,14 +20,15 @@ use crate::{build_client, outln};
 ///
 /// # Errors
 ///
-/// Fails if `build_client` fails (directory URL, account key/password, HTTP
-/// client setup, directory fetch/parse or advertised URLs, or invalid
-/// `--account-url`), if the server lacks `revokeCert`, if `lookup_account` fails (no account for the key,
+/// Fails if the certificate file cannot be read or has no valid certificate,
+/// before the CA is contacted. Also fails if `build_client` fails (directory
+/// URL, account key/password, HTTP client setup, directory fetch/parse or
+/// advertised URLs, or invalid `--account-url`), if the server lacks
+/// `revokeCert`, if `lookup_account` fails (no account for the key,
 /// transport, CA rejection, invalid location, or invalid response JSON), if
 /// `create_account` fails (EAB required, transport, CA rejection, invalid
-/// location, or invalid response JSON), if the certificate file cannot be read
-/// or is not valid PEM, or if `revoke_certificate` fails (transport or CA
-/// rejection).
+/// location, or invalid response JSON), or if `revoke_certificate` fails
+/// (transport or CA rejection).
 // NOT cancel-safe: revokes certificate on CA — irreversible side effect.
 pub(crate) async fn cmd_revoke(
     cli: &Cli,
@@ -36,6 +36,8 @@ pub(crate) async fn cmd_revoke(
     reason: Option<u8>,
     agree_tos: bool,
 ) -> Result<()> {
+    // The file can also hold the private key, which must not leave this host.
+    let cert_der = public_key::read_first_certificate(cert_path).await?;
     let mut client = build_client(cli).await?;
     // First, because the next step may register an account.
     let _: &url::Url = client.revoke_url()?;
@@ -50,10 +52,6 @@ pub(crate) async fn cmd_revoke(
         }
     }
 
-    let pem_data = fs::read_to_string(cert_path)
-        .await
-        .with_context(|| format!("failed to read certificate from {}", cert_path.display()))?;
-    let cert_der = pem_to_der(&pem_data)?;
     client.revoke_certificate(&cert_der, reason).await?;
     super::emit_result(
         cli,
@@ -83,23 +81,20 @@ pub(crate) async fn cmd_revoke(
 ///
 /// # Errors
 ///
-/// Fails if `build_client` fails (directory URL, account key/password, HTTP
+/// Fails if the certificate file cannot be read or has no valid certificate, or
+/// if `compute_cert_id` fails (missing or malformed Authority Key Identifier
+/// extension, or missing `keyIdentifier`), before the CA is contacted. Also
+/// fails if `build_client` fails (directory URL, account key/password, HTTP
 /// client setup, directory fetch/parse or advertised URLs, or invalid
-/// `--account-url`), if the certificate file cannot be read or is not valid
-/// PEM, if `compute_cert_id` fails (invalid X.509, missing or malformed
-/// Authority Key Identifier extension, or missing `keyIdentifier`), or if
+/// `--account-url`), or if
 /// `get_renewal_info` fails (server lacks `renewalInfo`, invalid ARI URL,
 /// transport, CA rejection, invalid response JSON, or an invalid suggested
 /// window: non-RFC 3339 timestamp or `end` not after `start`).
 // cancel-safe: queries ARI endpoint; pure read.
 pub(crate) async fn cmd_renewal_info(cli: &Cli, cert_path: &Path) -> Result<()> {
-    let client = build_client(cli).await?;
-
-    let pem_data = fs::read_to_string(cert_path)
-        .await
-        .with_context(|| format!("failed to read certificate from {}", cert_path.display()))?;
-    let cert_der = pem_to_der(&pem_data)?;
+    let cert_der = public_key::read_first_certificate(cert_path).await?;
     let cert_id = compute_cert_id(&cert_der)?;
+    let client = build_client(cli).await?;
     let (info, retry_after) = client.get_renewal_info(&cert_der).await?;
 
     super::emit_result(

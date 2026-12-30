@@ -286,6 +286,7 @@ impl Flow {
                 &dns_challenge(&base, "processing"),
             ),
             json_route("POST", "/finalize/1", OK, None, &order),
+            json_route("POST", "/revoke-cert", OK, None, &serde_json::json!("")),
             Route {
                 method: "POST",
                 path_prefix: "/cert/1",
@@ -424,9 +425,14 @@ impl Flow {
 
     /// The payload of every `newOrder` request, oldest first.
     pub(super) fn orders(&self) -> Result<Vec<serde_json::Value>> {
+        self.payloads("/new-order")
+    }
+
+    /// The payload of every signed request to `path`, oldest first.
+    pub(super) fn payloads(&self, path: &str) -> Result<Vec<serde_json::Value>> {
         collect_captured(&self.requests)?
             .iter()
-            .filter(|request| request.path == "/new-order")
+            .filter(|request| request.path == path)
             .map(jws_payload)
             .collect()
     }

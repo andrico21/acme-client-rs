@@ -22,6 +22,16 @@ are documented only in git history and GitHub releases.
   keys, even with `--cert-key-algorithm ec-p256`, but its documentation said
   P-256. Some old devices support only P-256: pass `ec-p256` for them. To keep
   the key, use `--reuse-key`.
+- **`revoke-cert` could send a private key to the CA.** It sent the first PEM
+  block of the file, whatever that was, and could even report success. This
+  happened if the file was a private key, or if it held a private key before the
+  certificate. Affected: all versions up to 2.5.4. If you ran `revoke-cert` on
+  such a file, treat that key as exposed and replace it: get a certificate with
+  a new key. The certificate was not revoked either, so revoke it again. The
+  command now sends only the first certificate in the file. If there is none, it
+  stops before it contacts the CA. No other command could send a key.
+  `renewal-info` now also accepts a file that holds a private key before the
+  certificate.
 - **Some account keys were stored without encryption although a password was
   given.** Upgrading does not change a key that is already on disk. Affected
   are account keys created with:
