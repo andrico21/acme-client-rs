@@ -181,8 +181,10 @@ async fn run_killed_while_it_writes_the_certificate_is_repaired() -> Result<()> 
         kill_while_saving(&flow, Some(cert_bytes)).await?;
         assert_eq!(flow.read("cert.pem")?.len(), cert_bytes);
         assert_eq!(fs::read_to_string(backup_of(&flow))?, old_key);
+        let current_key = flow.read("key.pem")?;
         flow.run(&["--days", "30"]).await?;
         assert_renewed(&flow, &old_cert)?;
+        assert_eq!(replaced_keys(&flow)?, [current_key]);
     }
     Ok(())
 }
@@ -231,6 +233,28 @@ async fn key_of_finalize_survives_the_repair_of_an_interrupted_run() -> Result<(
     flow.command(&["download-cert", "--output", &cert_arg, &cert_url])
         .await?;
     assert!(is_pair(&flow.read("ordered.pem")?, &ordered_key)?, "a pair");
+    Ok(())
+}
+
+/// The same, but the run was killed while it wrote the certificate, so there is
+/// nothing to restore, and the next run renews.
+#[tokio::test]
+async fn key_of_finalize_survives_the_renewal_of_a_cut_off_certificate() -> Result<()> {
+    for cert_bytes in [0, 300] {
+        let flow = Flow::new().await?;
+        let (old_cert, _) = flow.write_old_pair()?;
+        kill_while_saving(&flow, Some(cert_bytes)).await?;
+        let key_arg = flow.path("key.pem").display().to_string();
+        let url = flow.url("/finalize/1");
+        let options = ["--force", "--finalize-url", &url, "--key-output", &key_arg];
+        flow.command(&[&["finalize"], options.as_slice(), &["example.com"]].concat())
+            .await?;
+        let ordered_key = flow.read("key.pem")?;
+        flow.run(&["--days", "30"]).await?;
+        assert_renewed(&flow, &old_cert)?;
+        assert_ne!(flow.read("key.pem")?, ordered_key);
+        assert_eq!(replaced_keys(&flow)?, [ordered_key]);
+    }
     Ok(())
 }
 
@@ -349,11 +373,13 @@ async fn cut_off_certificate_with_a_backup_is_renewed_without_force() -> Result<
         cut(leaf.len().saturating_add(300)),
     ] {
         let flow = Flow::new().await?;
+        let current_key = new_pair()?.1;
         fs::write(flow.path("cert.pem"), &content)?;
-        fs::write(flow.path("key.pem"), new_pair()?.1)?;
+        fs::write(flow.path("key.pem"), &current_key)?;
         fs::write(backup_of(&flow), new_pair()?.1)?;
         flow.run(&["--days", "30"]).await?;
         assert_renewed(&flow, &content)?;
+        assert_eq!(replaced_keys(&flow)?, [current_key]);
     }
     Ok(())
 }
