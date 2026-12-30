@@ -7,7 +7,7 @@
 use core::fmt::Write as _;
 use core::str;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -53,6 +53,17 @@ pub(super) fn hidden_path(key: &Path, purpose: &str) -> PathBuf {
     key.with_file_name(name)
 }
 
+/// A new name for the private key at `key` when the backup replaces it.
+///
+/// # Panics
+///
+/// Panics if the OS random number generator fails.
+pub(super) fn replaced_path(key: &Path) -> PathBuf {
+    let mut name = hidden_path(key, "replaced").into_os_string();
+    name.push(format!(".{}", fs_secure::random_suffix()));
+    PathBuf::from(name)
+}
+
 /// Whether there is a backup of the private key at `key`.
 pub(super) fn exists(key: &Path) -> bool {
     fs::symlink_metadata(path_for(key)).is_ok()
@@ -88,12 +99,33 @@ pub(super) fn create(key: &Path) -> Result<bool> {
 
 /// Put the backup back at `key`.
 ///
+/// If another key is there, that one is first kept as `kept`, so restoring never
+/// destroys a key. The path is not missing in between, even if the process is
+/// killed.
+///
 /// # Errors
 ///
-/// Fails if the backup cannot be renamed.
-pub(super) fn restore(key: &Path) -> Result<()> {
+/// Fails if the current key cannot be kept or the backup cannot be renamed.
+/// `key` and the backup are unchanged then. Also fails if the backup is another
+/// name of `key` and cannot be deleted.
+pub(super) fn restore(key: &Path, kept: &Path) -> Result<()> {
+    restore_with(key, kept, |from, to| fs::rename(from, to))
+}
+
+/// [`restore`] with a replaceable rename function, so that a test can stop
+/// before it.
+///
+/// # Errors
+///
+/// See [`restore`].
+pub(super) fn restore_with(
+    key: &Path,
+    kept: &Path,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<()> {
     let backup = path_for(key);
-    fs::rename(&backup, key).with_context(|| {
+    keep_current(key, &backup, kept)?;
+    rename(&backup, key).with_context(|| {
         format!(
             "failed to move the backup {} to {}",
             backup.display(),
@@ -102,6 +134,39 @@ pub(super) fn restore(key: &Path) -> Result<()> {
     })?;
     // Renaming does nothing if both are still names of the same file.
     delete(key)
+}
+
+/// Give the private key at `key` the second name `kept`. Does nothing if there
+/// is no key, or if it is the same as the backup.
+///
+/// # Errors
+///
+/// Fails if `kept` exists, or if the key can neither be linked nor copied with
+/// its owner and mode. Nothing is changed then.
+fn keep_current(key: &Path, backup: &Path, kept: &Path) -> Result<()> {
+    let read = |path: &Path| fs::read(path).map(zeroize::Zeroizing::new);
+    match (read(key), read(backup)) {
+        (Err(error), _) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        (Ok(current), Ok(old)) if *current == *old => return Ok(()),
+        _ => {}
+    }
+    // As in `create`: a second name keeps the owner and mode.
+    if fs::hard_link(key, kept).is_err() {
+        fs_secure::copy_secret_file(key, kept).with_context(|| {
+            format!(
+                "failed to keep the private key {} as {}, so it was not replaced by its backup {}",
+                key.display(),
+                kept.display(),
+                backup.display()
+            )
+        })?;
+    }
+    tracing::warn!(
+        "The private key that was at {} is kept as {}",
+        key.display(),
+        kept.display()
+    );
+    Ok(())
 }
 
 /// Delete the backup of the private key at `key`, if there is one.
@@ -158,7 +223,7 @@ pub(super) fn settle(
                 key.display(),
                 backup.display()
             );
-            restore(key).map(|()| LastRun::Settled)
+            restore(key, &replaced_path(key)).map(|()| LastRun::Settled)
         }
         Err(reason) if force => {
             let mut other_name = backup.clone().into_os_string();

@@ -104,7 +104,9 @@ are documented only in git history and GitHub releases.
     error names it and the URL of the certificate, and shows the commands that
     put the new files in place.
   - If `run` was killed, the next run repairs the files and renews without
-    `--force`. After a first issuance that was killed, it can need `--force`.
+    `--force`. If it puts the old key back, it keeps the key that it replaces as
+    `.acme-replaced.` and hex digits, and logs both paths. After a first
+    issuance that was killed, the next run can need `--force`.
 - **A full disk cost a certificate and its key.** `run` now writes 64 KB next to
   each output file before it orders a certificate, so a full disk or quota is
   found while nothing is lost. It also writes the new key to disk before the CA
