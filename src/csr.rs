@@ -165,6 +165,20 @@ pub(crate) fn encrypt_private_key(key_pem: &str, password: &str) -> Result<Strin
     )))
 }
 
+/// Decrypts an `ENCRYPTED PRIVATE KEY` PEM. The result is erased on drop.
+///
+/// # Errors
+///
+/// Fails if `key_pem` is not an encrypted PKCS#8 key, its encryption is not
+/// supported, or `password` is wrong.
+pub(crate) fn decrypt_private_key(key_pem: &str, password: &str) -> Result<pkcs8::SecretDocument> {
+    let parsed = pem::parse(key_pem).context("failed to parse encrypted private key PEM")?;
+    pkcs8::EncryptedPrivateKeyInfoRef::try_from(parsed.contents())
+        .map_err(|error| anyhow::anyhow!("failed to parse encrypted PKCS#8: {error}"))?
+        .decrypt(password.as_bytes())
+        .map_err(|_reason| anyhow::anyhow!("failed to decrypt the key (wrong password?)"))
+}
+
 #[cfg(test)]
 mod tests {
     #![expect(

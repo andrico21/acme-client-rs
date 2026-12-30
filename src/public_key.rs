@@ -1,0 +1,96 @@
+//! Tell whether a certificate, a CSR and a private key belong together.
+
+use anyhow::{Context as _, Result};
+use rcgen::PublicKeyData as _;
+use x509_parser::prelude::{FromDer as _, X509Certificate, X509CertificationRequest};
+use x509_parser::x509::SubjectPublicKeyInfo;
+
+use crate::csr::decrypt_private_key;
+use crate::password::is_encrypted_pem;
+
+/// A public key: its algorithm and its bits. Algorithm parameters are left
+/// out, because a CA may encode them differently.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PublicKey {
+    /// The object identifier of the algorithm.
+    algorithm: String,
+    /// The key itself.
+    bits: Vec<u8>,
+}
+
+impl From<&SubjectPublicKeyInfo<'_>> for PublicKey {
+    fn from(info: &SubjectPublicKeyInfo<'_>) -> Self {
+        Self {
+            algorithm: info.algorithm.algorithm.to_id_string(),
+            bits: info.subject_public_key.data.to_vec(),
+        }
+    }
+}
+
+/// The public key of the first certificate in `pem`.
+///
+/// # Errors
+///
+/// Fails if `pem` does not start with a certificate (other text before it is
+/// allowed) or that certificate cannot be parsed.
+pub(crate) fn of_certificate(pem: &str) -> Result<PublicKey> {
+    let block = pem::parse(pem).context("it holds no PEM data")?;
+    anyhow::ensure!(
+        block.tag() == "CERTIFICATE",
+        "it holds a PEM block of the type {:?}",
+        block.tag()
+    );
+    let (_, cert) = X509Certificate::from_der(block.contents())
+        .map_err(|error| anyhow::anyhow!("its first certificate is invalid: {error}"))?;
+    Ok(PublicKey::from(cert.public_key()))
+}
+
+/// The public key that a CSR asks a certificate for.
+///
+/// # Errors
+///
+/// Fails if `csr_der` is not a CSR.
+pub(crate) fn of_csr(csr_der: &[u8]) -> Result<PublicKey> {
+    let (_, csr) = X509CertificationRequest::from_der(csr_der)
+        .map_err(|error| anyhow::anyhow!("failed to parse the CSR: {error}"))?;
+    Ok(PublicKey::from(&csr.certification_request_info.subject_pki))
+}
+
+/// The public key of the private key in `pem`, decrypted with `password` if
+/// it is encrypted.
+///
+/// # Errors
+///
+/// Fails if the key is encrypted and `password` is missing or wrong, or if
+/// the key is not PKCS#8 or its type is not supported.
+pub(crate) fn of_private_key(pem: &str, password: Option<&str>) -> Result<PublicKey> {
+    let pair = if is_encrypted_pem(pem) {
+        let given = password.context("it is encrypted and no key password was given")?;
+        rcgen::KeyPair::try_from(decrypt_private_key(pem, given)?.as_bytes())
+    } else {
+        rcgen::KeyPair::from_pem(pem)
+    }
+    .context("it is not a PKCS#8 key of a supported type")?;
+    let der = pair.subject_public_key_info();
+    let (_, info) = SubjectPublicKeyInfo::from_der(&der)
+        .map_err(|error| anyhow::anyhow!("failed to parse its public key: {error}"))?;
+    Ok(PublicKey::from(&info))
+}
+
+/// Check a downloaded certificate before any file is replaced with it.
+///
+/// `expected` is the key of the CSR, if this process sent it.
+///
+/// # Errors
+///
+/// Fails if `pem` holds no valid certificate, or if the first one is not for
+/// the key `expected`.
+pub(crate) fn check_download(pem: &str, expected: Option<&PublicKey>) -> Result<()> {
+    let key = of_certificate(pem)
+        .context("the CA did not answer with a valid certificate, so no file was changed")?;
+    anyhow::ensure!(
+        expected.is_none_or(|wanted| *wanted == key),
+        "the CA answered with a certificate for another key, so no file was changed"
+    );
+    Ok(())
+}

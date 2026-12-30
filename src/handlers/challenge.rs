@@ -14,7 +14,7 @@ use std::path::Path;
 use tokio::signal;
 use tokio::task;
 
-use crate::account_key::{load_account_key_with_password, resolve_account_key_password};
+use crate::account_key::load_account_key;
 use crate::cli::Cli;
 use crate::types::Identifier;
 use crate::{build_client, outln};
@@ -45,18 +45,7 @@ pub(crate) async fn cmd_serve_http01(
     port: u16,
     challenge_dir: Option<&Path>,
 ) -> Result<()> {
-    let pw = resolve_account_key_password(
-        cli.account_key_password
-            .as_ref()
-            .map(secrecy::ExposeSecret::expose_secret),
-        cli.account_key_password_file.as_deref(),
-    )
-    .await?;
-    let key = load_account_key_with_password(
-        &cli.account_key,
-        pw.as_ref().map(secrecy::ExposeSecret::expose_secret),
-    )
-    .await?;
+    let key = load_account_key(cli).await?;
     if let Some(dir) = challenge_dir {
         let auth = http01::response_body(token, &key)?;
         let file = http01::challenge_file_path(dir, token);
@@ -112,18 +101,7 @@ pub(crate) async fn cmd_serve_http01(
 // cancel-safe: prints DNS-01 setup instructions; pure compute + stdout.
 pub(crate) async fn cmd_show_dns01(cli: &Cli, domain: &str, token: &ChallengeToken) -> Result<()> {
     let dns = DnsName::parse(domain).context("invalid --domain for show-dns-01")?;
-    let pw = resolve_account_key_password(
-        cli.account_key_password
-            .as_ref()
-            .map(secrecy::ExposeSecret::expose_secret),
-        cli.account_key_password_file.as_deref(),
-    )
-    .await?;
-    let key = load_account_key_with_password(
-        &cli.account_key,
-        pw.as_ref().map(secrecy::ExposeSecret::expose_secret),
-    )
-    .await?;
+    let key = load_account_key(cli).await?;
     let name = dns01::record_name(&dns)?;
     let value = dns01::txt_record_value(token, &key)?;
     super::emit_result(

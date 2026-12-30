@@ -7,12 +7,11 @@ use tokio::task;
 
 use anyhow::{Context as _, Result};
 
-use crate::account_key::{
-    load_account_key_with_password, refuse_blank_password_file, resolve_account_key_password,
-};
+use crate::account_key::load_account_key_with_password;
 use crate::cli::{Cli, OutputFormat};
 use crate::csr::encrypt_private_key;
 use crate::jws::{AccountKey, KeyAlgorithm};
+use crate::password::Password;
 use crate::{build_client, outln};
 
 use super::parse_eab;
@@ -20,7 +19,7 @@ use super::parse_eab;
 ///
 /// # Errors
 ///
-/// Fails if key generation or PEM encoding fails, if `password` is `Some` and
+/// Fails if `password` is blank, if key generation or PEM encoding fails, if `password` is `Some` and
 /// PBES2 (scrypt + AES-256-CBC) encryption fails, or if the write fails: a path
 /// rejected by the path guard (on Linux: system location or `.ssh`), an existing file
 /// without `force` (a symlink is refused even with `force`), an invalid target
@@ -42,16 +41,19 @@ pub(crate) async fn cmd_generate_key(
     force: bool,
     fmt: OutputFormat,
     silent: bool,
-    password: Option<&secrecy::SecretString>,
+    password: Option<&Password>,
 ) -> Result<()> {
     use secrecy::ExposeSecret as _;
+    if let Some(given) = password {
+        given.refuse_blank()?;
+    }
     let key = AccountKey::generate(algorithm)?;
     let pem = zeroize::Zeroizing::new(key.to_pkcs8_pem()?);
     let encrypted = password.is_some();
     let bytes_to_write: zeroize::Zeroizing<Vec<u8>> = if let Some(pw) = password {
         // scrypt N=16384 ≈ 16 MiB / hundreds of ms — must not block reactor.
         let pem_for_task = pem.clone();
-        let pw_for_task = pw.clone();
+        let pw_for_task = pw.secret().clone();
         let encrypted_pem = task::spawn_blocking(move || {
             encrypt_private_key(&pem_for_task, pw_for_task.expose_secret())
         })
@@ -194,7 +196,7 @@ pub(crate) async fn cmd_deactivate(cli: &Cli) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails if reading the new key password file fails or its first line is blank,
+/// Fails if the new key's password is blank or its file cannot be read,
 /// the new key file cannot be read, parsed, or decrypted, or `build_client`
 /// fails (directory URL, current account
 /// key/password, directory fetch, or invalid account URL); if account lookup
@@ -212,19 +214,20 @@ pub(crate) async fn cmd_key_rollover(
     new_key_password_file: Option<&Path>,
     agree_tos: bool,
 ) -> Result<()> {
-    use secrecy::ExposeSecret;
-    let pw = resolve_account_key_password(
-        new_key_password.as_ref().map(ExposeSecret::expose_secret),
-        new_key_password_file,
-    )
-    .await?;
-    refuse_blank_password_file(
-        pw.as_ref(),
-        new_key_password_file,
-        "--new-key-password-file",
-    )?;
+    let password = cli
+        .password_files
+        .resolve(
+            "--new-key-password",
+            new_key_password.as_ref(),
+            new_key_password_file,
+        )
+        .await?;
+    // Nothing is written, but from now on the account depends on this key.
+    if let Some(given) = &password {
+        given.refuse_blank()?;
+    }
     let new_key =
-        load_account_key_with_password(new_key_path, pw.as_ref().map(ExposeSecret::expose_secret))
+        load_account_key_with_password(new_key_path, password.as_ref().map(Password::expose))
             .await?;
     let mut client = build_client(cli).await?;
 

@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::Result;
 use secrecy::SecretString;
 
-use crate::account_key::{refuse_blank_password_file, resolve_account_key_password};
+use crate::account_key::account_key_password;
 use crate::cli::{CertKeyAlgorithm, Cli, Commands};
 use crate::handlers::{
     cmd_account, cmd_deactivate, cmd_download_cert, cmd_finalize, cmd_generate_config,
@@ -235,7 +235,7 @@ fn unexpected_context_command(name: &str) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails if the password file cannot be read or its first line is blank, key
+/// Fails if the password is blank or its file cannot be read, key
 /// generation or PEM encoding fails, scrypt encryption fails or panics, or the
 /// key cannot be written (for example because the file exists and `force` is
 /// false).
@@ -248,25 +248,14 @@ pub(crate) async fn handle_generate_key(
     force: bool,
 ) -> Result<()> {
     let fmt = cli.output_format;
-    let pw = resolve_account_key_password(
-        cli.account_key_password
-            .as_ref()
-            .map(secrecy::ExposeSecret::expose_secret),
-        cli.account_key_password_file.as_deref(),
-    )
-    .await?;
-    refuse_blank_password_file(
-        pw.as_ref(),
-        cli.account_key_password_file.as_deref(),
-        "--account-key-password-file",
-    )?;
+    let password = account_key_password(cli).await?;
     cmd_generate_key(
         &cli.account_key,
         algorithm,
         force,
         fmt,
         cli.silent,
-        pw.as_ref(),
+        password.as_ref(),
     )
     .await
 }
@@ -343,8 +332,6 @@ pub(crate) struct FinalizeDispatch<'ctx> {
     /// Inline key password; `None` uses `key_password_file` or no encryption.
     pub key_password: Option<&'ctx SecretString>,
     /// File whose trimmed first line is the key password, if `key_password` is `None`.
-    ///
-    /// An empty first line yields no password (no encryption).
     pub key_password_file: Option<&'ctx Path>,
     /// Whether to overwrite an existing key file at `key_output`.
     pub force: bool,
@@ -357,7 +344,7 @@ pub(crate) struct FinalizeDispatch<'ctx> {
 /// Fails if the finalize URL is malformed or rejected by the URL policy (scheme,
 /// userinfo, length, or private-network policy), a domain is invalid,
 /// `build_client` fails, CSR generation or scrypt encryption fails, the password
-/// file cannot be read, the key cannot be written (for example because the file
+/// is blank or its file cannot be read, the key output is the account key, the key cannot be written (for example because the file
 /// exists and `force` is false), or the CA rejects finalization.
 // NOT cancel-safe: generates key off-runtime, submits CSR, writes private
 // key to disk. Drop between key-write and CSR submission orphans key file;
@@ -369,7 +356,7 @@ pub(crate) async fn handle_finalize(cli: &Cli, args: FinalizeDispatch<'_>) -> Re
         args.domains,
         args.cert_key_algorithm,
         args.key_output,
-        args.key_password.cloned(),
+        args.key_password,
         args.key_password_file,
         args.force,
     )
@@ -380,7 +367,7 @@ pub(crate) async fn handle_finalize(cli: &Cli, args: FinalizeDispatch<'_>) -> Re
 ///
 /// # Errors
 ///
-/// Fails if the password file cannot be read or its first line is blank, the
+/// Fails if the password is blank or its file cannot be read, the
 /// new key cannot be loaded, `build_client` fails, the account lookup or
 /// creation fails, or the CA rejects the key change.
 // NOT cancel-safe: rotates account key on CA. Drop after key-change POST

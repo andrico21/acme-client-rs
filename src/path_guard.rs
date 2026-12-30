@@ -9,11 +9,8 @@
 //! Do not add paths that differ between distributions, such as cron or systemd
 //! directories, or `/usr/lib`, where applications keep their own data.
 
-#[cfg(target_os = "linux")]
 use std::fs;
-use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::path::{self, PathBuf};
+use std::path::{self, Path, PathBuf};
 use tokio::task;
 
 use anyhow::{Context as _, Result};
@@ -38,7 +35,6 @@ const SYSTEM_PATHS: [&str; 9] = [
 const SHARED_MEMORY: &str = "/dev/shm";
 
 /// The same limit as the kernel's.
-#[cfg(target_os = "linux")]
 const MAX_SYMLINKS: u32 = 40;
 
 /// Async form of [`check_blocking`].
@@ -53,6 +49,83 @@ pub(crate) async fn check(path: &Path) -> Result<()> {
     task::spawn_blocking(move || check_blocking(&owned))
         .await
         .context("path check task panicked")?
+}
+
+/// Refuse outputs that are the account key or the same file as each other.
+///
+/// Each output is an option name and its path. The files need not exist.
+///
+/// # Errors
+///
+/// Fails if two of the files are the same (see [`is_same_file`]) or a path
+/// cannot be resolved.
+// cancel-safe: only reads metadata.
+pub(crate) async fn check_distinct(account_key: &Path, outputs: &[(&str, &Path)]) -> Result<()> {
+    for (index, (option, output)) in outputs.iter().enumerate() {
+        if is_same_file(account_key, output).await? {
+            anyhow::bail!(
+                "{option} {} is the account key; choose another path",
+                output.display()
+            );
+        }
+        for (other_option, other) in outputs.iter().skip(index.saturating_add(1)) {
+            if is_same_file(output, other).await? {
+                anyhow::bail!(
+                    "{option} {} and {other_option} {} are the same file; choose two paths",
+                    output.display(),
+                    other.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a write to `first` and one to `second` reach the same file, also
+/// through symlinks and, on Unix, hard links. The files need not exist.
+///
+/// # Errors
+///
+/// Fails if a path cannot be made absolute, if resolving it follows too many
+/// symlinks, or if the blocking task panics.
+// cancel-safe: only reads metadata.
+pub(crate) async fn is_same_file(first: &Path, second: &Path) -> Result<bool> {
+    let paths = [first.to_path_buf(), second.to_path_buf()];
+    task::spawn_blocking(move || {
+        let [left, right] = &paths;
+        Ok(real_path(left)? == real_path(right)? || is_hard_link(left, right))
+    })
+    .await
+    .context("file comparison task panicked")?
+}
+
+/// The absolute path of the file that a write to `path` would reach.
+///
+/// # Errors
+///
+/// Fails if `path` is empty or resolving it follows too many symlinks.
+fn real_path(path: &Path) -> Result<PathBuf> {
+    let absolute =
+        path::absolute(path).with_context(|| format!("invalid path {:?}", path.display()))?;
+    resolve(&absolute, MAX_SYMLINKS)
+}
+
+/// Whether both paths exist and name the same file on disk.
+#[cfg(unix)]
+fn is_hard_link(first: &Path, second: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (fs::metadata(first), fs::metadata(second)) {
+        (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
+        _ => false,
+    }
+}
+
+/// Hard links cannot be compared here: the standard library does not give
+/// access to the file ID.
+#[cfg(not(unix))]
+const fn is_hard_link(first: &Path, second: &Path) -> bool {
+    let _: (&Path, &Path) = (first, second);
+    false
 }
 
 /// Does nothing: the list of system locations is for Linux.
@@ -129,7 +202,6 @@ fn is_below(real: &Path, entry: &str) -> bool {
 /// # Errors
 ///
 /// Fails if resolving the path follows more than `symlinks_left` symlinks.
-#[cfg(target_os = "linux")]
 fn resolve(path: &Path, symlinks_left: u32) -> Result<PathBuf> {
     use std::path::Component;
 

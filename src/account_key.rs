@@ -4,24 +4,16 @@ use tokio::task;
 
 use anyhow::{Context as _, Result};
 
+use crate::cli::Cli;
 use crate::fs_secure;
 use crate::jws::AccountKey;
-
-/// Returns whether loading `pem` with `password` should warn that the password
-/// is ignored.
-///
-/// True only when a password was supplied and the PEM is not an encrypted
-/// PKCS#8 envelope.
-fn should_warn_unencrypted_password(pem: &str, password: Option<&str>) -> bool {
-    password.is_some()
-        && pem::parse(pem).is_ok_and(|parsed| parsed.tag() != "ENCRYPTED PRIVATE KEY")
-}
+use crate::password::{self, Password};
 
 /// Reads a PKCS#8 PEM account key from `path`, decrypting it with `password` if encrypted.
 ///
 /// On Unix, warns when the file has any group or other permission bits set
-/// (`0o077`), not only read bits. Also warns when `password` is supplied for
-/// an unencrypted key, because the password is ignored.
+/// (`0o077`), not only read bits. Also warns when `password` was given but
+/// does not protect the key.
 ///
 /// # Errors
 ///
@@ -43,91 +35,57 @@ pub(crate) async fn load_account_key_with_password(
     })
     .await
     .context("account-key read task panicked")??;
-    if should_warn_unencrypted_password(&pem, password) {
+    let key = AccountKey::from_pkcs8_pem_with_password(&pem, password)
+        .with_context(|| format!("failed to load account key from {}", path.display()))?;
+    if let Some(problem) = unprotected_reason(&pem, password) {
         tracing::warn!(
-            "account key {} is NOT encrypted; the supplied password is ignored. \
-             To encrypt it in place without changing the account, run: \
-             openssl pkcs8 -topk8 -v2 aes-256-cbc -in {} -out {}.enc && mv {}.enc {}",
-            path.display(),
-            path.display(),
-            path.display(),
-            path.display(),
-            path.display(),
-        );
-    }
-    AccountKey::from_pkcs8_pem_with_password(&pem, password)
-        .with_context(|| format!("failed to load account key from {}", path.display()))
-}
-
-/// SEC-08: resolves the account-key password from `inline` or else the first line of `file`.
-///
-/// `inline` takes precedence over `file` and is used verbatim, even if empty.
-/// The file's first line is trimmed; a missing or empty trimmed first line,
-/// with no `inline`, yields `None` (unencrypted-key path).
-///
-/// On Unix, warns when `file` has any group or other permission bits set
-/// (`0o077`), not only read bits.
-///
-/// # Errors
-///
-/// Fails if `file` is given and cannot be read (including invalid UTF-8) or its
-/// blocking read task panics.
-// cancel-safe: reads password-file from disk or returns inline value. Pure read.
-pub(crate) async fn resolve_account_key_password(
-    inline: Option<&str>,
-    file: Option<&Path>,
-) -> Result<Option<secrecy::SecretString>> {
-    if let Some(pw) = inline {
-        return Ok(Some(secrecy::SecretString::from(pw.to_owned())));
-    }
-    if let Some(path) = file {
-        fs_secure::warn_if_world_readable_async(path, "password").await;
-        let path_buf: PathBuf = path.to_path_buf();
-        let content = task::spawn_blocking(move || {
-            fs::read_to_string(&path_buf)
-                .with_context(|| {
-                    format!(
-                        "failed to read account-key password file: {}",
-                        path_buf.display()
-                    )
-                })
-                .map(zeroize::Zeroizing::new)
-        })
-        .await
-        .context("password-file read task panicked")??;
-        let pw = content
-            .lines()
-            .next()
-            .map(|line| line.trim().to_owned())
-            .filter(|text| !text.is_empty());
-        return Ok(pw.map(secrecy::SecretString::from));
-    }
-    Ok(None)
-}
-
-/// Refuses a password file whose first line was blank when no inline password was given.
-///
-/// `password` is the resolved password and `option` names the CLI flag used in
-/// the error message.
-///
-/// # Errors
-///
-/// Fails when `password` is `None` and `password_file` is `Some`, naming the
-/// file.
-pub(crate) fn refuse_blank_password_file(
-    password: Option<&secrecy::SecretString>,
-    password_file: Option<&Path>,
-    option: &str,
-) -> Result<()> {
-    if password.is_none()
-        && let Some(path) = password_file
-    {
-        anyhow::bail!(
-            "{option} {} has no password on its first line",
+            "account key {} is {problem}. To replace it, create a new key with `generate-key` \
+             and --account-key-password-file, then switch to it with `key-rollover`.",
             path.display()
         );
     }
-    Ok(())
+    Ok(key)
+}
+
+/// Why the password that was given does not protect the key in `pem`, or
+/// `None` if it does or none was given.
+fn unprotected_reason(pem: &str, password: Option<&str>) -> Option<&'static str> {
+    let given = password?;
+    if password::is_blank(given) {
+        Some("not protected by a password, because the given password is blank")
+    } else if password::is_encrypted_pem(pem) {
+        None
+    } else {
+        Some("NOT encrypted, and the given password is ignored")
+    }
+}
+
+/// The password for the account key, if one was given.
+///
+/// # Errors
+///
+/// Fails if `--account-key-password-file` cannot be read.
+// NOT cancel-safe: see `PasswordFiles::resolve`.
+pub(crate) async fn account_key_password(cli: &Cli) -> Result<Option<Password>> {
+    cli.password_files
+        .resolve(
+            "--account-key-password",
+            cli.account_key_password.as_ref(),
+            cli.account_key_password_file.as_deref(),
+        )
+        .await
+}
+
+/// Loads the account key that the command line names, with its password.
+///
+/// # Errors
+///
+/// Fails if the password file cannot be read or
+/// [`load_account_key_with_password`] fails.
+// NOT cancel-safe: see `PasswordFiles::resolve`.
+pub(crate) async fn load_account_key(cli: &Cli) -> Result<AccountKey> {
+    let password = account_key_password(cli).await?;
+    load_account_key_with_password(&cli.account_key, password.as_ref().map(Password::expose)).await
 }
 
 #[cfg(test)]
@@ -136,25 +94,42 @@ pub(crate) fn refuse_blank_password_file(
     reason = "a test fails by panicking and has no published docs"
 )]
 mod tests {
-    use super::should_warn_unencrypted_password;
+    use super::unprotected_reason;
 
     const UNENCRYPTED: &str = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
     const ENCRYPTED: &str =
         "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
 
     #[test]
-    fn warns_only_for_unencrypted_key_with_password() {
+    fn warns_unless_the_password_protects_the_key() {
+        for (pem, given, expected) in [
+            (UNENCRYPTED, None, None),
+            (UNENCRYPTED, Some("pw"), Some("NOT encrypted")),
+            (UNENCRYPTED, Some(""), Some("blank")),
+            (ENCRYPTED, None, None),
+            (ENCRYPTED, Some("pw"), None),
+            // The key was loaded with it, so anybody can open the file.
+            (ENCRYPTED, Some(" "), Some("blank")),
+        ] {
+            let reason = unprotected_reason(pem, given);
+            assert_eq!(reason.is_some(), expected.is_some(), "{pem} {given:?}");
+            assert!(
+                reason
+                    .unwrap_or_default()
+                    .contains(expected.unwrap_or_default()),
+                "{reason:?}"
+            );
+        }
+    }
+
+    /// Decoding the key only to read its label would leave a copy in memory
+    /// that is never erased.
+    #[test]
+    fn the_label_is_read_without_decoding_the_key() {
+        let undecodable = UNENCRYPTED.replace("AAAA", "!not base64!");
         assert!(
-            should_warn_unencrypted_password(UNENCRYPTED, Some("pw")),
-            "unencrypted key with password must warn"
-        );
-        assert!(
-            !should_warn_unencrypted_password(UNENCRYPTED, None),
-            "unencrypted key without password must not warn"
-        );
-        assert!(
-            !should_warn_unencrypted_password(ENCRYPTED, Some("pw")),
-            "encrypted key with password must not warn"
+            unprotected_reason(&undecodable, Some("pw")).is_some(),
+            "the label alone must decide"
         );
     }
 }

@@ -17,6 +17,9 @@ mod deadline;
 mod finalize;
 #[cfg(test)]
 mod flow_tests;
+mod key_file;
+#[cfg(test)]
+mod key_safety_tests;
 mod order_step;
 mod poll_delay;
 mod preauth;

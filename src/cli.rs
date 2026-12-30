@@ -18,6 +18,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::dns_check::DnsCheckMode;
 use crate::jws::KeyAlgorithm;
+use crate::password::PasswordFiles;
 
 /// Output format for command results.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -121,7 +122,7 @@ pub(crate) struct Cli {
     )]
     pub account_key_password: Option<secrecy::SecretString>,
 
-    /// Read the account key decryption password from a file (first non-empty line).
+    /// Read the account key decryption password from a file (first line).
     #[arg(
         long,
         global = true,
@@ -129,6 +130,10 @@ pub(crate) struct Cli {
         conflicts_with = "account_key_password"
     )]
     pub account_key_password_file: Option<PathBuf>,
+
+    /// Not an option: the password files that were already read.
+    #[arg(skip)]
+    pub password_files: PasswordFiles,
 
     /// Account URL (required after account creation).
     #[arg(short = 'a', long, global = true, env = "ACME_ACCOUNT_URL")]
@@ -406,7 +411,7 @@ Examples:
             value_parser = parse_secret_string
         )]
         key_password: Option<secrecy::SecretString>,
-        /// Read the private key encryption password from a file (first line, trailing newline stripped).
+        /// Read the private key encryption password from a file (first line; blank is an error).
         #[arg(long, conflicts_with = "key_password", env = "ACME_KEY_PASSWORD_FILE")]
         key_password_file: Option<PathBuf>,
         /// Overwrite the private key file if it already exists.
@@ -480,7 +485,7 @@ Examples:
         )]
         new_key_password: Option<secrecy::SecretString>,
 
-        /// Read the new account key decryption password from a file (first non-empty line).
+        /// Read the new account key decryption password from a file (first line).
         #[arg(
             long,
             env = "ACME_NEW_KEY_PASSWORD_FILE",
@@ -672,7 +677,7 @@ pub(crate) struct RunArgs {
     /// Password to encrypt the private key (visible in process list - prefer --key-password-file).
     #[arg(long, conflicts_with = "key_password_file", value_parser = parse_secret_string)]
     pub key_password: Option<secrecy::SecretString>,
-    /// Read the private key encryption password from a file (first line, trailing newline stripped).
+    /// Read the private key encryption password from a file (first line; blank is an error).
     #[arg(long, conflicts_with = "key_password", env = "ACME_KEY_PASSWORD_FILE")]
     pub key_password_file: Option<PathBuf>,
     /// Run a script after each challenge is ready for validation.
@@ -711,7 +716,7 @@ pub(crate) struct RunArgs {
     /// Certificate profile (draft-ietf-acme-profiles-01).
     #[arg(long, env = "ACME_PROFILE")]
     pub profile: Option<String>,
-    /// Overwrite the private key file even if there is no certificate yet. A renewal replaces the key without this flag.
+    /// Replace the private key file even if it is not known to belong to the certificate at --cert-output. A renewal replaces its own key without this flag.
     #[arg(long)]
     pub force: bool,
     /// If the account key file (--account-key) does not exist, generate a

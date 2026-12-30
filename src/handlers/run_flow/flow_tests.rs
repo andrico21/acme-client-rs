@@ -1,9 +1,8 @@
 //! Whole `run` flows against the in-process mock CA.
 //!
 //! Unless a test asks for another state, the mock's authorization is already
-//! valid, so no challenge is served. It
-//! cannot sign the client's random key either, so `cert.pem` gets a fixed
-//! certificate that does not match `key.pem`; the Pebble suite checks the match.
+//! valid, so no challenge is served. The mock issues a certificate for the key
+//! in the client's CSR.
 #![expect(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -28,21 +27,92 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use super::finalize::{Issued, persist_pair, recovery_command};
+use super::key_file::KeyFile;
 use super::{RunContext, cmd_run};
 use crate::cli::{Cli, Commands};
+use crate::csr::pem_to_der;
 use crate::run_dispatch::handle_simple_command;
 #[cfg(unix)]
 use crate::test_support::{CapturedLog, write_hook};
-use crate::test_support::{CapturedRequest, Route, collect_captured, hook_dir, spawn_mock};
+use crate::test_support::{CapturedRequest, Route, collect_captured, hook_dir, spawn_mock_with};
+use rcgen::{KeyPair, PublicKeyData, SignatureAlgorithm};
 #[cfg(unix)]
 use tracing::subscriber;
+use x509_parser::prelude::{FromDer as _, X509Certificate, X509CertificationRequest};
 
-const OLD_KEY: &str = "old key, not a real one\n";
+/// The public key from a CSR.
+struct CsrKey {
+    algorithm: &'static SignatureAlgorithm,
+    bits: Vec<u8>,
+}
+
+impl PublicKeyData for CsrKey {
+    fn der_bytes(&self) -> &[u8] {
+        &self.bits
+    }
+
+    fn algorithm(&self) -> &'static SignatureAlgorithm {
+        self.algorithm
+    }
+}
+
+/// The payload of the signed request `request`.
+fn jws_payload(request: &CapturedRequest) -> Result<serde_json::Value> {
+    let jws: serde_json::Value = serde_json::from_slice(&request.body)?;
+    let payload = jws
+        .get("payload")
+        .and_then(serde_json::Value::as_str)
+        .context("JWS has a payload")?;
+    Ok(serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?)
+}
+
+/// Issue a certificate for the key in the last CSR.
+fn issue_for_last_csr(requests: &[CapturedRequest]) -> Result<Vec<u8>> {
+    let finalize = requests
+        .iter()
+        .rfind(|request| request.path == "/finalize/1")
+        .context("the order was finalized")?;
+    let payload = jws_payload(finalize)?;
+    let csr = payload
+        .get("csr")
+        .and_then(serde_json::Value::as_str)
+        .context("finalize has a CSR")?;
+    let der = URL_SAFE_NO_PAD.decode(csr)?;
+    let (_, parsed) = X509CertificationRequest::from_der(&der)?;
+    let public_key = &parsed.certification_request_info.subject_pki;
+    let key = [
+        &rcgen::PKCS_ECDSA_P384_SHA384,
+        &rcgen::PKCS_ECDSA_P256_SHA256,
+        &rcgen::PKCS_ED25519,
+    ]
+    .into_iter()
+    .map(|algorithm| CsrKey {
+        algorithm,
+        bits: public_key.subject_public_key.data.to_vec(),
+    })
+    .find(|key| key.subject_public_key_info() == public_key.raw)
+    .context("the mock CA knows the key type")?;
+    Ok(leaf_for(&key)?.into_bytes())
+}
+
+/// Whether the certificate and the unencrypted key belong together.
+pub(super) fn is_pair(cert_pem: &str, key_pem: &str) -> Result<bool> {
+    let der = pem_to_der(cert_pem)?;
+    let (_, cert) = X509Certificate::from_der(&der)?;
+    let key = KeyPair::from_pem(key_pem)?;
+    Ok(cert.public_key().subject_public_key.data.as_ref() == key.public_key_raw())
+}
+
+/// A new private key and a certificate for it.
+pub(super) fn new_pair() -> Result<(String, String)> {
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+    Ok((leaf_for(&key)?, key.serialize_pem()))
+}
 
 /// A leaf for `example.com`, valid for 60 days, signed by a throwaway CA.
 /// ARI needs the Authority Key Identifier that this gives it.
-fn leaf_pem() -> Result<String> {
-    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+fn leaf_for(public_key: &impl PublicKeyData) -> Result<String> {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer};
 
     let algorithm = &rcgen::PKCS_ECDSA_P256_SHA256;
     let mut ca = CertificateParams::new(Vec::<String>::new())?;
@@ -54,9 +124,7 @@ fn leaf_pem() -> Result<String> {
     let mut leaf = CertificateParams::new(vec!["example.com".to_owned()])?;
     leaf.use_authority_key_identifier_extension = true;
     leaf.not_after = time::OffsetDateTime::now_utc().saturating_add(time::Duration::days(60));
-    Ok(leaf
-        .signed_by(&KeyPair::generate_for(algorithm)?, &issuer)?
-        .pem())
+    Ok(leaf.signed_by(public_key, &issuer)?.pem())
 }
 
 fn json_route(
@@ -87,39 +155,46 @@ fn dns_challenge(base: &str, status: &str) -> serde_json::Value {
 }
 
 /// One mock CA, one temporary directory, and the command line to run.
-struct Flow {
+pub(super) struct Flow {
     tmp: tempfile::TempDir,
     base: String,
-    /// The certificate the mock CA issues.
-    issued: String,
     requests: Arc<Mutex<Vec<CapturedRequest>>>,
 }
 
 impl Flow {
-    async fn new() -> Result<Self> {
+    pub(super) async fn new() -> Result<Self> {
         Self::with_order_errors(&[]).await
     }
 
     /// `newOrder` answers with these problem types first (HTTP 409), and only
     /// then accepts an order.
     async fn with_order_errors(problems: &[&str]) -> Result<Self> {
-        Self::build(problems, &["valid"]).await
+        Self::build(problems, &["valid"], None).await
+    }
+
+    /// The CA answers the certificate download with `body`.
+    pub(super) async fn with_download(body: &str) -> Result<Self> {
+        Self::build(&[], &["valid"], Some(body)).await
     }
 
     /// `problems` as in [`Self::with_order_errors`]. The authorization and its
-    /// dns-01 challenge go through `authz_states`, one per request.
+    /// dns-01 challenge go through `authz_states`, one per request. `download`
+    /// replaces the certificate.
     #[expect(
         clippy::too_many_lines,
         reason = "the mock CA route table is clearer in one place"
     )]
-    async fn build(problems: &[&str], authz_states: &[&str]) -> Result<Self> {
+    async fn build(
+        problems: &[&str],
+        authz_states: &[&str],
+        download: Option<&str>,
+    ) -> Result<Self> {
         const OK: &str = "HTTP/1.1 200 OK";
         const CREATED: &str = "HTTP/1.1 201 Created";
         const CONFLICT: &str = "HTTP/1.1 409 Conflict";
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
-        let issued = leaf_pem()?;
         let order = serde_json::json!({
             "status": "valid",
             "identifiers": [{ "type": "dns", "value": "example.com" }],
@@ -194,7 +269,7 @@ impl Flow {
                 path_prefix: "/cert/1",
                 status_line: OK,
                 extra_headers: vec![],
-                body: issued.clone().into_bytes(),
+                body: download.unwrap_or_default().as_bytes().to_vec(),
             },
         ]);
 
@@ -215,59 +290,93 @@ impl Flow {
         let flow = Self {
             tmp: hook_dir()?,
             base,
-            issued,
-            requests: spawn_mock(listener, routes),
+            requests: spawn_mock_with(
+                listener,
+                routes,
+                download
+                    .is_none()
+                    .then_some(("/cert/1", issue_for_last_csr)),
+            ),
         };
         let account_key = AccountKey::generate(KeyAlgorithm::Es256)?;
         fs::write(flow.path("account.key"), account_key.to_pkcs8_pem()?)?;
         Ok(flow)
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    /// The URL of `path` at the mock CA.
+    pub(super) fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    /// The path of every request so far.
+    pub(super) fn requested_paths(&self) -> Result<Vec<String>> {
+        Ok(collect_captured(&self.requests)?
+            .into_iter()
+            .map(|request| request.path)
+            .collect())
+    }
+
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.tmp.path().join(name)
     }
 
-    fn read(&self, name: &str) -> Result<String> {
+    pub(super) fn read(&self, name: &str) -> Result<String> {
         fs::read_to_string(self.path(name)).with_context(|| format!("read {name}"))
     }
 
-    /// Put an old certificate and key on disk and return the certificate.
-    fn write_old_pair(&self) -> Result<String> {
-        let cert = leaf_pem()?;
+    /// Put an old certificate and its key on disk and return both.
+    pub(super) fn write_old_pair(&self) -> Result<(String, String)> {
+        let (cert, key) = new_pair()?;
         fs::write(self.path("cert.pem"), &cert)?;
-        fs::write(self.path("key.pem"), OLD_KEY)?;
-        Ok(cert)
+        fs::write(self.path("key.pem"), &key)?;
+        Ok((cert, key))
+    }
+
+    /// Whether `cert.pem` and `key.pem` belong together.
+    pub(super) fn has_pair(&self) -> Result<bool> {
+        is_pair(&self.read("cert.pem")?, &self.read("key.pem")?)
     }
 
     /// `run` with `cert.pem` and `key.pem` as outputs.
-    async fn run(&self, extra: &[&str]) -> Result<()> {
+    pub(super) async fn run(&self, extra: &[&str]) -> Result<()> {
         self.run_to(&self.path("cert.pem"), &self.path("key.pem"), extra)
             .await
     }
 
-    async fn run_to(&self, cert: &Path, key: &Path, extra: &[&str]) -> Result<()> {
-        let mut argv = vec![
-            "acme-client-rs".to_owned(),
-            "--insecure".to_owned(),
-            "--silent".to_owned(),
-            "--directory".to_owned(),
-            format!("{}/directory", self.base),
-            "--account-key".to_owned(),
-            self.path("account.key").display().to_string(),
-            "run".to_owned(),
-            "--cert-output".to_owned(),
-            cert.display().to_string(),
-            "--key-output".to_owned(),
-            key.display().to_string(),
-        ];
-        argv.extend(extra.iter().map(|arg| (*arg).to_owned()));
-        argv.push("example.com".to_owned());
-
-        let cli = <Cli as clap::Parser>::try_parse_from(argv)?;
+    pub(super) async fn run_to(&self, cert: &Path, key: &Path, extra: &[&str]) -> Result<()> {
+        let cert_arg = cert.display().to_string();
+        let key_arg = key.display().to_string();
+        let mut args = vec!["run", "--cert-output", &cert_arg, "--key-output", &key_arg];
+        args.extend(extra);
+        args.push("example.com");
+        let cli = self.cli(&args)?;
         let Commands::Run(run_args) = &cli.command else {
             anyhow::bail!("not a `run` command");
         };
         cmd_run(&cli, run_args, &CleanupRegistry::new()).await
+    }
+
+    /// The command line `args` for this mock CA and its account key.
+    fn cli(&self, args: &[&str]) -> Result<Cli> {
+        let directory = format!("{}/directory", self.base);
+        let account_key = self.path("account.key").display().to_string();
+        let mut command_line = vec![
+            "acme-client-rs",
+            "--insecure",
+            "--silent",
+            "--directory",
+            &directory,
+            "--account-key",
+            &account_key,
+        ];
+        command_line.extend(args);
+        Ok(<Cli as clap::Parser>::try_parse_from(command_line)?)
+    }
+
+    /// Any command except `run` and `show-config`.
+    pub(super) async fn command(&self, args: &[&str]) -> Result<()> {
+        let cli = self.cli(args)?;
+        handle_simple_command(&cli, &cli.command).await
     }
 
     /// Save a new pair with [`torn_write`] and return the error text.
@@ -286,10 +395,14 @@ impl Flow {
         };
         let registry = CleanupRegistry::new();
         let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
-        let mut ctx = RunContext::build(&cli, args, challenge, &registry)?;
-        ctx.replacing_existing = self.path("cert.pem").exists();
+        let key_file = if self.path("cert.pem").exists() {
+            KeyFile::Replace
+        } else {
+            KeyFile::Create
+        };
+        let ctx = RunContext::build(&cli, args, challenge, key_file, &registry)?;
         let issued = Issued {
-            pem: self.issued.clone(),
+            pem: new_pair()?.0,
             recovery: "RECOVERY COMMAND".to_owned(),
         };
         let key = zeroize::Zeroizing::new(NEW_KEY.as_bytes().to_vec());
@@ -299,24 +412,17 @@ impl Flow {
     }
 
     /// The payload of every `newOrder` request, oldest first.
-    fn orders(&self) -> Result<Vec<serde_json::Value>> {
+    pub(super) fn orders(&self) -> Result<Vec<serde_json::Value>> {
         collect_captured(&self.requests)?
             .iter()
             .filter(|request| request.path == "/new-order")
-            .map(|request| {
-                let jws: serde_json::Value = serde_json::from_slice(&request.body)?;
-                let payload = jws
-                    .get("payload")
-                    .and_then(serde_json::Value::as_str)
-                    .context("JWS has a payload")?;
-                Ok(serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?)
-            })
+            .map(jws_payload)
             .collect()
     }
 }
 
 /// The error text of a run that must fail.
-fn error_of(result: Result<()>) -> String {
+pub(super) fn error_of(result: Result<()>) -> String {
     format!("{:#}", result.expect_err("the run must fail"))
 }
 
@@ -326,8 +432,7 @@ fn error_of(result: Result<()>) -> String {
 async fn fresh_issue_writes_both_files() -> Result<()> {
     let flow = Flow::new().await?;
     flow.run(&[]).await?;
-    assert_eq!(flow.read("cert.pem")?, flow.issued);
-    assert!(flow.read("key.pem")?.contains("PRIVATE KEY"));
+    assert!(flow.has_pair()?, "the certificate must fit the key");
     assert_eq!(flow.orders()?.len(), 1);
     Ok(())
 }
@@ -335,10 +440,11 @@ async fn fresh_issue_writes_both_files() -> Result<()> {
 #[tokio::test]
 async fn fresh_issue_still_refuses_existing_key() -> Result<()> {
     let flow = Flow::new().await?;
-    fs::write(flow.path("key.pem"), OLD_KEY)?;
+    let (_, old_key) = new_pair()?;
+    fs::write(flow.path("key.pem"), &old_key)?;
     let err = error_of(flow.run(&[]).await);
     assert!(err.contains("private key already exists"), "{err}");
-    assert_eq!(flow.read("key.pem")?, OLD_KEY);
+    assert_eq!(flow.read("key.pem")?, old_key);
     assert!(flow.orders()?.is_empty(), "no order may be placed");
     Ok(())
 }
@@ -349,8 +455,13 @@ async fn missing_output_dir_is_created() -> Result<()> {
     let dir = flow.path("new/nested");
     flow.run_to(&dir.join("cert.pem"), &dir.join("key.pem"), &[])
         .await?;
-    assert_eq!(fs::read_to_string(dir.join("cert.pem"))?, flow.issued);
-    assert!(dir.join("key.pem").exists());
+    assert!(
+        is_pair(
+            &flow.read("new/nested/cert.pem")?,
+            &flow.read("new/nested/key.pem")?
+        )?,
+        "the certificate must fit the key"
+    );
     Ok(())
 }
 
@@ -369,10 +480,11 @@ async fn mock_serves_same_route_in_sequence() -> Result<()> {
 #[tokio::test]
 async fn renewal_overwrites_existing_key_without_force() -> Result<()> {
     let flow = Flow::new().await?;
-    drop(flow.write_old_pair()?);
+    let (old_cert, old_key) = flow.write_old_pair()?;
     flow.run(&["--days", "9999"]).await?;
-    assert_eq!(flow.read("cert.pem")?, flow.issued);
-    assert!(flow.read("key.pem")?.contains("PRIVATE KEY"));
+    assert_ne!(flow.read("cert.pem")?, old_cert);
+    assert_ne!(flow.read("key.pem")?, old_key);
+    assert!(flow.has_pair()?, "the certificate must fit the key");
     Ok(())
 }
 
@@ -405,12 +517,12 @@ async fn unwritable_key_dir_refused_before_order() -> Result<()> {
 async fn symlinked_key_refused_before_order() -> Result<()> {
     use std::os::unix::fs::symlink;
     let flow = Flow::new().await?;
-    drop(flow.write_old_pair()?);
+    let (_, old_key) = flow.write_old_pair()?;
     fs::rename(flow.path("key.pem"), flow.path("real.pem"))?;
     symlink(flow.path("real.pem"), flow.path("key.pem"))?;
     let err = error_of(flow.run(&["--days", "9999"]).await);
     assert!(err.contains("symlink"), "{err}");
-    assert_eq!(flow.read("real.pem")?, OLD_KEY);
+    assert_eq!(flow.read("real.pem")?, old_key);
     assert!(flow.orders()?.is_empty(), "no order may be placed");
     Ok(())
 }
@@ -530,7 +642,7 @@ async fn reuse_account_key_as_key_output_refused() -> Result<()> {
         )
         .await,
     );
-    assert!(err.contains("--reuse-key"), "{err}");
+    assert!(err.contains("is the account key"), "{err}");
     assert!(err.contains(&account_key_path), "{err}");
     assert_eq!(flow.read("account.key")?, account_key);
     assert!(flow.orders()?.is_empty(), "no order may be placed");
@@ -564,7 +676,7 @@ async fn reuse_key_equal_to_key_output_still_succeeds() -> Result<()> {
     fs::write(flow.path("key.pem"), &key)?;
     let key_path = flow.path("key.pem").display().to_string();
     flow.run(&["--reuse-key", &key_path]).await?;
-    assert_eq!(flow.read("cert.pem")?, flow.issued);
+    assert!(flow.has_pair()?, "the certificate must fit the key");
     assert_eq!(flow.read("key.pem")?, key);
     assert_eq!(flow.orders()?.len(), 1);
     Ok(())
@@ -595,10 +707,10 @@ fn torn_write(path: &Path, _pem: &[u8]) -> io::Result<()> {
 #[tokio::test]
 async fn failed_cert_write_restores_old_pair() -> Result<()> {
     let flow = Flow::new().await?;
-    let old_cert = flow.write_old_pair()?;
+    let (old_cert, old_key) = flow.write_old_pair()?;
     let err = flow.save_with_torn_write().await?;
     assert_eq!(flow.read("cert.pem")?, old_cert);
-    assert_eq!(flow.read("key.pem")?, OLD_KEY);
+    assert_eq!(flow.read("key.pem")?, old_key);
     assert!(err.contains("disk full"), "{err}");
     assert!(err.contains("were restored"), "{err}");
     Ok(())
@@ -632,7 +744,7 @@ fn recovery_command_is_complete_and_quoted() -> Result<()> {
     };
     let registry = CleanupRegistry::new();
     let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
-    let ctx = RunContext::build(&cli, args, challenge, &registry)?;
+    let ctx = RunContext::build(&cli, args, challenge, KeyFile::Create, &registry)?;
     assert_eq!(
         recovery_command(
             &ctx,
@@ -658,14 +770,14 @@ async fn already_replaced_retries_without_replaces() -> Result<()> {
         .map(|order| order.get("replaces").is_some())
         .collect();
     assert_eq!(replaces, [true, false]);
-    assert_eq!(flow.read("cert.pem")?, flow.issued);
+    assert!(flow.has_pair()?, "the certificate must fit the key");
     Ok(())
 }
 
 #[tokio::test]
 async fn already_replaced_is_retried_only_once() -> Result<()> {
     let flow = Flow::with_order_errors(&["alreadyReplaced", "alreadyReplaced"]).await?;
-    let old_cert = flow.write_old_pair()?;
+    let (old_cert, _) = flow.write_old_pair()?;
     let err = error_of(flow.run(&["--ari"]).await);
     assert!(err.contains("alreadyReplaced"), "{err}");
     assert_eq!(flow.orders()?.len(), 2);
@@ -762,7 +874,7 @@ async fn download_cert_refuses_system_locations() -> Result<()> {
 #[cfg(unix)]
 #[tokio::test]
 async fn failing_cleanup_hook_is_reported_after_failed_validation() -> Result<()> {
-    let flow = Flow::build(&[], &["pending", "invalid"]).await?;
+    let flow = Flow::build(&[], &["pending", "invalid"], None).await?;
     let hook = flow.path("hook.sh");
     write_hook(
         &hook,

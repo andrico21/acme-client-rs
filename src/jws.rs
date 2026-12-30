@@ -22,6 +22,9 @@ use rsa::pkcs1v15::SigningKey;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::csr::decrypt_private_key;
+use crate::password::is_encrypted_pem;
+
 use p256::ecdsa::{Signature as P256Signature, SigningKey as P256SigningKey};
 use p384::ecdsa::{Signature as P384Signature, SigningKey as P384SigningKey};
 use p521::ecdsa::{Signature as P521Signature, SigningKey as P521SigningKey};
@@ -218,21 +221,14 @@ impl AccountKey {
         pem_data: &str,
         password: Option<&str>,
     ) -> Result<Self> {
-        let parsed = pem::parse(pem_data).context("failed to parse PKCS#8 PEM data")?;
-        let is_encrypted = parsed.tag() == "ENCRYPTED PRIVATE KEY";
-
-        if is_encrypted {
+        if is_encrypted_pem(pem_data) {
             let secret = password.ok_or_else(|| {
                 anyhow::anyhow!(
                     "account key is encrypted PKCS#8 but no password supplied; \
                      pass --account-key-password or --account-key-password-file"
                 )
             })?;
-            let enc = pkcs8::EncryptedPrivateKeyInfoRef::try_from(parsed.contents())
-                .map_err(|error| anyhow::anyhow!("failed to parse encrypted PKCS#8: {error}"))?;
-            let decrypted = enc.decrypt(secret.as_bytes()).map_err(|_reason| {
-                anyhow::anyhow!("failed to decrypt account key (wrong password?)")
-            })?;
+            let decrypted = decrypt_private_key(pem_data, secret)?;
             return Self::from_pkcs8_der_unencrypted(decrypted.as_bytes());
         }
 
