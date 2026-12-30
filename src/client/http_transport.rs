@@ -53,6 +53,21 @@ impl reqwest::dns::Resolve for SsrfSafeResolver {
     }
 }
 
+#[cfg(not(any(feature = "tls-aws-lc", feature = "tls-ring")))]
+compile_error!("enable one TLS provider feature: `tls-aws-lc` (default) or `tls-ring`");
+
+/// Make the compiled-in TLS provider the process default. Without one, reqwest
+/// panics when a client is built.
+fn install_tls_provider() {
+    #[cfg(feature = "tls-aws-lc")]
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    #[cfg(all(feature = "tls-ring", not(feature = "tls-aws-lc")))]
+    #[expect(deprecated, reason = "ring is the only provider that builds for MIPS")]
+    let provider = rustls::crypto::ring::default_provider();
+    // An error means that a provider is already installed.
+    let _ = provider.install_default();
+}
+
 /// Build a `reqwest::Client` with the project's standard headers, timeouts,
 /// redirect policy and TLS settings. Centralizing this prevents drift
 /// between `AcmeClient::new` and ad-hoc HTTP calls (e.g. `list-profiles`).
@@ -67,6 +82,7 @@ pub(crate) fn build_http_client(
     connect_timeout_secs: u64,
     network: super::net_policy::NetworkPolicy,
 ) -> Result<reqwest::Client> {
+    install_tls_provider();
     reqwest::Client::builder()
         .user_agent(USER_AGENT_VALUE)
         .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs))
