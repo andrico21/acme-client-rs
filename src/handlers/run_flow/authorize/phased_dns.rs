@@ -274,7 +274,7 @@ async fn wait_for_propagation(
             let domain = p.domain.clone();
             let sem = Arc::clone(&semaphore);
             let checker = Arc::clone(ctx.dns_checker().await?);
-            set.spawn(async move {
+            drop(set.spawn(async move {
                 let _permit = sem
                     .acquire()
                     .await
@@ -294,7 +294,7 @@ async fn wait_for_propagation(
                     sleep(polling::DNS_PROPAGATION_POLL).await;
                 }
                 Ok((domain, false))
-            });
+            }));
         }
 
         let mut failed: Vec<DnsName> = Vec::new();
@@ -364,7 +364,7 @@ async fn run_hooks_and_respond(
                 .await?;
             }
         }
-        client.respond_to_challenge(&p.challenge_url).await?;
+        drop(client.respond_to_challenge(&p.challenge_url).await?);
         if !ctx.json && !ctx.silent {
             outln!("  Challenge response sent for {}", p.domain);
         }

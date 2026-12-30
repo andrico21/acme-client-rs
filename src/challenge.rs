@@ -82,14 +82,14 @@ pub(crate) mod http01 {
         })?;
 
         let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        let _: &mut OpenOptions = opts.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
             // 0o644 — challenge file must be world-readable for the webroot
             // mode of HTTP-01 (web server reads as a different user).
-            opts.mode(0o644);
-            opts.custom_flags(libc::O_NOFOLLOW);
+            let _: &mut OpenOptions = opts.mode(0o644);
+            let _: &mut OpenOptions = opts.custom_flags(libc::O_NOFOLLOW);
         }
         let mut f = opts.open(file_path).with_context(|| {
             format!(
@@ -365,10 +365,10 @@ pub(crate) mod http01 {
                 drop(stream);
                 continue;
             };
-            tokio::spawn(async move {
+            drop(tokio::spawn(async move {
                 serve_one_connection(stream, addr, &auth, &path).await;
                 drop(permit);
-            });
+            }));
         }
     }
 
@@ -504,7 +504,7 @@ pub(crate) mod dns_persist01 {
             );
         }
         for idn in issuer_domain_names {
-            client::validate_issuer_domain_name(idn)?;
+            drop(client::validate_issuer_domain_name(idn)?);
         }
         let issuer = issuer_domain_names
             .first()
@@ -774,7 +774,7 @@ mod tests {
         let mut client = TcpStream::connect(addr).await?;
         client.write_all(request.as_bytes()).await?;
         let mut resp = String::new();
-        client.read_to_string(&mut resp).await?;
+        let _: usize = client.read_to_string(&mut resp).await?;
         server.await?;
         Ok(resp)
     }
@@ -863,7 +863,7 @@ mod tests {
             }
         }
         let mut resp = String::new();
-        client.read_to_string(&mut resp).await?;
+        let _: usize = client.read_to_string(&mut resp).await?;
         server.await?;
         Ok(resp)
     }
@@ -983,7 +983,7 @@ mod tests {
         client.shutdown().await?;
         let started = Instant::now();
         let mut resp = String::new();
-        client.read_to_string(&mut resp).await?;
+        let _: usize = client.read_to_string(&mut resp).await?;
         let elapsed = started.elapsed();
         server.await?;
         assert!(
@@ -1080,7 +1080,7 @@ mod tests {
             let mut client = TcpStream::connect(addr).await?;
             client.write_all(VALID_REQUEST.as_bytes()).await?;
             let mut resp = String::new();
-            client.read_to_string(&mut resp).await?;
+            let _: usize = client.read_to_string(&mut resp).await?;
             if resp.contains("token.thumbprint") {
                 served = served.saturating_add(1);
             }

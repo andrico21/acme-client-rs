@@ -62,7 +62,7 @@ pub(crate) fn spawn_mock(
     let routes = Arc::new(routes);
     let nonce_counter = Arc::new(Mutex::new(0_u64));
 
-    tokio::spawn(async move {
+    drop(tokio::spawn(async move {
         loop {
             let Ok((socket, _)) = listener.accept().await else {
                 return;
@@ -70,14 +70,14 @@ pub(crate) fn spawn_mock(
             let captured = Arc::clone(&captured_clone);
             let routes = Arc::clone(&routes);
             let nonce_counter = Arc::clone(&nonce_counter);
-            tokio::spawn(async move {
+            drop(tokio::spawn(async move {
                 // Fire-and-forget: any I/O failure simply drops the
                 // connection. The test will fail loudly via missing
                 // captured requests if the mock can't talk.
                 let _unused = handle_connection(socket, &captured, &routes, &nonce_counter).await;
-            });
+            }));
         }
-    });
+    }));
 
     captured
 }

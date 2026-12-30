@@ -140,7 +140,7 @@ pub(crate) async fn cmd_show_dns_persist01(
     let _issuer_check = client::validate_issuer_domain_name(issuer_domain_name)
         .context("invalid --issuer-domain-name for show-dns-persist-01")?;
     if let Some(p) = persist_policy {
-        client::validate_caa_parameter_value(p)
+        let _: &str = client::validate_caa_parameter_value(p)
             .context("invalid --persist-policy for show-dns-persist-01")?;
     }
     let mut client = build_client(cli).await?;
@@ -148,9 +148,9 @@ pub(crate) async fn cmd_show_dns_persist01(
     // Need account URL for the accounturi parameter
     if client.account_url().is_none() {
         if agree_tos {
-            client.create_account(None, true, None).await?;
+            drop(client.create_account(None, true, None).await?);
         } else {
-            client.lookup_account().await?;
+            drop(client.lookup_account().await?);
         }
     }
     let account_uri = client
@@ -212,9 +212,9 @@ pub(crate) async fn cmd_pre_authorize(
     // Pre-authorization requires KID signing; look up account if URL not provided
     if client.account_url().is_none() {
         if agree_tos {
-            client.create_account(None, true, None).await?;
+            drop(client.create_account(None, true, None).await?);
         } else {
-            client.lookup_account().await?;
+            drop(client.lookup_account().await?);
         }
     }
 

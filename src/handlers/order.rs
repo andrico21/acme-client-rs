@@ -383,7 +383,7 @@ mod tests {
     async fn e1_list_profiles_scrubs_hostile_directory_text() -> anyhow::Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        spawn_mock(
+        drop(spawn_mock(
             listener,
             vec![Route {
                 method: "GET",
@@ -392,7 +392,7 @@ mod tests {
                 extra_headers: vec![("content-type".into(), "application/json".into())],
                 body: hostile_directory(port),
             }],
-        );
+        ));
 
         let directory = format!("http://127.0.0.1:{port}/directory");
         let cli = <Cli as clap::Parser>::try_parse_from([

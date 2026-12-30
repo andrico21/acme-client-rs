@@ -115,7 +115,7 @@ fn resolve(path: &Path, symlinks_left: u32) -> Result<PathBuf> {
     };
     if last == Component::ParentDir {
         let mut real = resolve(parent, symlinks_left)?;
-        real.pop();
+        let _: bool = real.pop();
         return Ok(real);
     }
     if let Ok(target) = fs::read_link(path) {

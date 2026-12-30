@@ -259,10 +259,10 @@ mod tests {
     #[test]
     fn e1_advertised_profile_names_are_scrubbed() {
         let mut available = HashMap::new();
-        available.insert(
+        drop(available.insert(
             "\u{1b}[2Jtlsserver\rSPOOFED\u{7}".to_owned(),
             "desc".to_owned(),
-        );
+        ));
         let rendered = advertised_profile_names(&available);
         assert!(
             !rendered.bytes().any(|b| b < 0x20 || b == 0x7f),

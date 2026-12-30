@@ -183,10 +183,10 @@ mod tests {
 
     fn response_with_location(loc: &str) -> AcmeResponse {
         let mut headers = HeaderMap::new();
-        headers.insert(
+        drop(headers.insert(
             "location",
             HeaderValue::from_str(loc).expect("valid header"),
-        );
+        ));
         AcmeResponse {
             status: reqwest::StatusCode::CREATED,
             headers,

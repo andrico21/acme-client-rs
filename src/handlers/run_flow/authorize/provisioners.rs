@@ -188,7 +188,7 @@ pub(super) async fn provision_dns01(
         .await?;
     }
 
-    client.respond_to_challenge(challenge_url).await?;
+    drop(client.respond_to_challenge(challenge_url).await?);
     Ok(ProvisionResult::default())
 }
 
@@ -265,7 +265,7 @@ pub(super) async fn provision_dns_persist01(
         .await?;
     }
 
-    client.respond_to_challenge(challenge_url).await?;
+    drop(client.respond_to_challenge(challenge_url).await?);
     Ok(ProvisionResult::default())
 }
 
@@ -299,7 +299,7 @@ pub(super) async fn provision_tlsalpn01(
         .await?;
     }
 
-    client.respond_to_challenge(challenge_url).await?;
+    drop(client.respond_to_challenge(challenge_url).await?);
     Ok(ProvisionResult::default())
 }
 

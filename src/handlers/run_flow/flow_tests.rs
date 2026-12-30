@@ -301,7 +301,7 @@ async fn mock_serves_same_route_in_sequence() -> Result<()> {
 #[tokio::test]
 async fn renewal_overwrites_existing_key_without_force() -> Result<()> {
     let flow = Flow::new().await?;
-    flow.write_old_pair()?;
+    drop(flow.write_old_pair()?);
     flow.run(&["--days", "9999"]).await?;
     assert_eq!(flow.read("cert.pem")?, flow.issued);
     assert!(flow.read("key.pem")?.contains("PRIVATE KEY"));
@@ -337,7 +337,7 @@ async fn unwritable_key_dir_refused_before_order() -> Result<()> {
 async fn symlinked_key_refused_before_order() -> Result<()> {
     use std::os::unix::fs::symlink;
     let flow = Flow::new().await?;
-    flow.write_old_pair()?;
+    drop(flow.write_old_pair()?);
     fs::rename(flow.path("key.pem"), flow.path("real.pem"))?;
     symlink(flow.path("real.pem"), flow.path("key.pem"))?;
     let err = error_of(flow.run(&["--days", "9999"]).await);
@@ -350,7 +350,7 @@ async fn symlinked_key_refused_before_order() -> Result<()> {
 #[tokio::test]
 async fn account_key_as_key_output_refused() -> Result<()> {
     let flow = Flow::new().await?;
-    flow.write_old_pair()?;
+    drop(flow.write_old_pair()?);
     let account_key = flow.read("account.key")?;
     let err = error_of(
         flow.run_to(
@@ -475,7 +475,7 @@ fn recovery_command_is_complete_and_quoted() -> Result<()> {
 #[tokio::test]
 async fn already_replaced_retries_without_replaces() -> Result<()> {
     let flow = Flow::with_order_errors(&["alreadyReplaced"]).await?;
-    flow.write_old_pair()?;
+    drop(flow.write_old_pair()?);
     flow.run(&["--ari"]).await?;
     let orders = flow.orders()?;
     assert_eq!(orders.len(), 2);
@@ -502,7 +502,7 @@ async fn already_replaced_is_retried_only_once() -> Result<()> {
 #[tokio::test]
 async fn other_order_errors_are_not_retried() -> Result<()> {
     let flow = Flow::with_order_errors(&["rateLimited"]).await?;
-    flow.write_old_pair()?;
+    drop(flow.write_old_pair()?);
     let err = error_of(flow.run(&["--ari"]).await);
     assert!(err.contains("rateLimited"), "{err}");
     assert_eq!(flow.orders()?.len(), 1);

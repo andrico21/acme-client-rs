@@ -110,7 +110,7 @@ async fn main() {
 
     let cleanup_registry = cleanup::CleanupRegistry::new();
     let sigint_registry = cleanup_registry.clone();
-    tokio::spawn(async move {
+    drop(tokio::spawn(async move {
         if signal::ctrl_c().await.is_ok() {
             let pending = sigint_registry.pending_count();
             if pending > 0 {
@@ -125,7 +125,7 @@ async fn main() {
             sigint_registry.run_all_sync(unsafe_hooks);
             process::exit(130);
         }
-    });
+    }));
 
     // Captured before `run` consumes `cli`: only these two modes promise the
     // caller a payload on stdout. Text-mode output is deliberately excluded —

@@ -317,7 +317,7 @@ fn apply_run_subcommand_fields(
         if should_apply_config(sub_matches.value_source("challenge_type"))
             && let Some(ref v) = cfg_run.challenge_type
         {
-            ChallengeType::parse_strict(v).context("config: invalid challenge_type")?;
+            drop(ChallengeType::parse_strict(v).context("config: invalid challenge_type")?);
             args.challenge_type.clone_from(v);
         }
         if should_apply_config(sub_matches.value_source("http_port"))

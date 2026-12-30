@@ -167,9 +167,9 @@ pub(crate) async fn cmd_key_rollover(
     // key-change requires KID signing; look up account if URL not provided
     if client.account_url().is_none() {
         if agree_tos {
-            client.create_account(None, true, None).await?;
+            drop(client.create_account(None, true, None).await?);
         } else {
-            client.lookup_account().await?;
+            drop(client.lookup_account().await?);
         }
     }
 
