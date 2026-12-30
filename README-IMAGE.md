@@ -1101,7 +1101,7 @@ Global options can be placed before or after the subcommand.
 | `--reissue-on-mismatch` | `false` | Allow reissuance when requested domains differ from the existing cert's SANs |
 | `--print-cert` | `false` | Print the issued certificate PEM to stdout after saving |
 | `--profile <NAME>` | - | Certificate profile to request (draft-ietf-acme-profiles-01) |
-| `--force` | `false` | Overwrite the `--key-output` file if it already exists |
+| `--force` | `false` | Overwrite the `--key-output` file even if there is no certificate at `--cert-output` (default: refuse to clobber an existing private key). A renewal replaces the key without this flag; use `--reuse-key` to keep the key. A key file that is itself a bind mount cannot be replaced: mount its directory instead |
 
 ### Key Rollover (RFC 8555 §7.3.5)
 

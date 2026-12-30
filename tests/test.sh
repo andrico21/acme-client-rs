@@ -2363,6 +2363,48 @@ else
   pass "finalize rejected without --key-output"
 fi
 
+# ── TC-89: renewal without --force replaces the certificate and its key ─────
+
+log_test "89" "Renewal without --force replaces the certificate and its key"
+RENEW_CERT="${WORK_DIR}/tc89-cert.pem"
+RENEW_KEY="${WORK_DIR}/tc89-key.pem"
+RENEW_ARGS=(--account-key "${ACCT_KEY}" run --challenge-type http-01 --http-port 5002
+  --cert-output "${RENEW_CERT}" --key-output "${RENEW_KEY}" --days 9999 "${SINGLE_DOMAIN}")
+if acme "${RENEW_ARGS[@]}" >/dev/null 2>&1; then
+  SERIAL_BEFORE=$(openssl x509 -in "${RENEW_CERT}" -noout -serial)
+  if OUTPUT=$(acme "${RENEW_ARGS[@]}" 2>&1); then
+    SERIAL_AFTER=$(openssl x509 -in "${RENEW_CERT}" -noout -serial)
+    CERT_PUB=$(openssl x509 -in "${RENEW_CERT}" -noout -pubkey)
+    KEY_PUB=$(openssl pkey -in "${RENEW_KEY}" -pubout)
+    if [[ "${SERIAL_BEFORE}" != "${SERIAL_AFTER}" ]] && [[ "${CERT_PUB}" == "${KEY_PUB}" ]]; then
+      pass "Certificate renewed and the new key matches it"
+    else
+      fail "89" "Certificate not renewed, or the key does not match it"
+    fi
+  else
+    fail "89" "Renewal without --force failed"
+    echo "  Output: ${OUTPUT}"
+  fi
+else
+  fail "89" "First issuance failed"
+fi
+
+# ── TC-90: certificate for an IP address only ───────────────────────────────
+
+log_test "90" "Certificate for an IP address only"
+IP_CERT="${WORK_DIR}/tc90-cert.pem"
+if OUTPUT=$(acme --account-key "${ACCT_KEY}" run --challenge-type http-01 --http-port 5002 \
+  --cert-output "${IP_CERT}" --key-output "${WORK_DIR}/tc90-key.pem" 127.0.0.1 2>&1); then
+  if openssl x509 -in "${IP_CERT}" -noout -ext subjectAltName | grep -q "IP Address:127.0.0.1"; then
+    pass "IP address is in the SAN extension"
+  else
+    fail "90" "IP address missing from the SAN extension"
+  fi
+else
+  fail "90" "Order for an IP address failed"
+  echo "  Output: ${OUTPUT}"
+fi
+
 # ═════════════════════════════════════════════════════════════════════════════
 # Summary
 # ═════════════════════════════════════════════════════════════════════════════
