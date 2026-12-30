@@ -537,13 +537,22 @@ async fn run_cert_issued_hook(ctx: &RunContext<'_>, key_encrypted: bool) -> Resu
 ///
 /// # Errors
 ///
-/// Fails if `--key-output` resolves to the account key (unless `--reuse-key`
-/// resolves to the same file, in which case the key target is skipped
-/// entirely), if a target that will be written fails the `fs_secure` checks
-/// (system path, symlinked key, directory, unwritable file, or uncreatable
-/// parent), or if the blocking task panics.
+/// Fails if `--reuse-key` resolves to the account key, if `--key-output`
+/// resolves to the account key (unless `--reuse-key` resolves to that same
+/// `--key-output` file, in which case the key target is skipped entirely), if
+/// a target that will be written fails the `fs_secure` checks (system path,
+/// symlinked key, directory, unwritable file, or uncreatable parent), or if
+/// the blocking task panics.
 // cancel-safe: at worst leaves an empty temporary file or a new directory.
 pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
+    if let Some(src) = ctx.reuse_key
+        && paths_resolve_same(src, &ctx.cli.account_key).await
+    {
+        anyhow::bail!(
+            "--reuse-key {} is the account key; choose another key",
+            src.display()
+        );
+    }
     let keeps_key_file = match ctx.reuse_key {
         Some(src) => paths_resolve_same(src, ctx.key_output).await,
         None => false,

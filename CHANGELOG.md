@@ -29,6 +29,9 @@ are documented only in git history and GitHub releases.
 
 ### Fixed
 
+- **`--reuse-key` pointing at the account key was accepted and used as the
+  certificate key.** It is now refused before anything is ordered, as
+  RFC 8555 §11.1 requires; reuse a separate key file instead.
 - **`run --generate-account-key-if-missing` wrote the account key unencrypted
   when the password was given with `--account-key-password-file`.** The key is
   now encrypted with that password, and a password file with a blank first
