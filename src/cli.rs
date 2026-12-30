@@ -171,10 +171,16 @@ pub(crate) struct Cli {
     #[arg(long, global = true)]
     pub silent: bool,
 
+    /// Required subcommand selecting the operation to run; each variant carries its own flags and arguments.
     #[command(subcommand)]
     pub command: Commands,
 }
 
+/// Subcommands supported by `acme-client-rs`.
+///
+/// `main::run` handles `ShowConfig` and `Run` directly and forwards every other
+/// variant to `run_dispatch::handle_simple_command`, which calls the matching
+/// `handlers::cmd_*` function.
 #[derive(Subcommand)]
 pub(crate) enum Commands {
     /// Generate a self-documented TOML config file template.
@@ -731,6 +737,11 @@ pub(crate) struct RunArgs {
 
 /// clap value parser that wraps a password argument in [`secrecy::SecretString`]
 /// so it is zeroized on drop and cannot be accidentally logged in full.
+///
+/// # Errors
+///
+/// Never fails: it accepts every input, copies it into a `SecretString`, and
+/// returns `Ok`. Empty strings are accepted, not rejected.
 #[expect(
     clippy::unnecessary_wraps,
     reason = "clap value parsers return a `Result`"

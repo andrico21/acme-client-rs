@@ -9,14 +9,18 @@ use std::io;
 use std::process;
 use tokio::signal;
 use tokio::task;
+/// Loading the account key from a PKCS#8 PEM file and resolving its password.
 mod account_key;
+/// Reading certificate expiry and SAN identifiers from PEM files.
 mod cert_info;
 mod challenge;
 mod cleanup;
 mod cli;
 mod cli_config;
 mod client;
+/// Deserialization and template generation for `acme-client-rs.toml`.
 mod config;
+/// CSR and key-pair generation, loading, and private-key encryption.
 mod csr;
 mod defaults;
 mod dns_check;
@@ -45,6 +49,13 @@ use crate::handlers::{cmd_run, cmd_show_config};
 
 // ── Entry point ─────────────────────────────────────────────────────────────
 
+/// Runs the CLI: loads and merges configuration (except for `generate-config`),
+/// installs signal handling, and dispatches to the selected command.
+///
+/// # Panics
+///
+/// Panics if the Tokio runtime cannot be built or the global tracing subscriber
+/// cannot be installed.
 // NOT cancel-safe: tokio entry point. Spawns the full dispatcher; abort
 // during run() inherits the per-command NOT-cancel-safe contracts.
 #[tokio::main]
@@ -168,6 +179,13 @@ async fn main() {
     }
 }
 
+/// Dispatches the parsed CLI to the handler for the selected subcommand.
+///
+/// # Errors
+///
+/// Fails if `run` is selected with no domains, or when the selected handler
+/// (`cmd_show_config`, `cmd_run`, or `run_dispatch::handle_simple_command`)
+/// returns an error.
 // NOT cancel-safe: dispatcher to every cmd_*; inherits per-command contract.
 async fn run(
     cli: Cli,
@@ -261,6 +279,16 @@ async fn run(
     }
 }
 
+/// Validates the directory and account URLs, loads the account key, and builds
+/// an ACME client by fetching the directory.
+///
+/// # Errors
+///
+/// Fails if the directory URL is invalid or rejected by URL policy, the password
+/// file cannot be read, the account key cannot be read, parsed, or decrypted,
+/// the HTTP client cannot be built, the directory cannot be fetched (including
+/// a non-success HTTP status) or parsed, the directory advertises an invalid
+/// endpoint URL, or `--account-url` is not a valid URL or is rejected by policy.
 // cancel-safe: reads account key from disk + constructs AcmeClient. Drop
 // leaves no external state — the directory has not yet been fetched.
 pub(crate) async fn build_client(cli: &Cli) -> Result<AcmeClient> {

@@ -42,6 +42,11 @@ use crate::{config, fs_secure};
 /// `config_mode = true` means the user explicitly asked for a config file
 /// (via `--config` CLI flag or `ACME_CONFIG` env var) and env vars should be
 /// ignored for most fields.
+///
+/// # Errors
+///
+/// Fails if the config file cannot be read, or is not valid TOML for the
+/// config schema (unknown fields are rejected).
 // cancel-safe: reads the config file and emits a permissions advisory; mutates
 // no external state.
 pub(crate) async fn load_config(cli: &Cli) -> Result<(Option<config::Config>, bool)> {
@@ -53,6 +58,17 @@ pub(crate) async fn load_config(cli: &Cli) -> Result<(Option<config::Config>, bo
     }
 }
 
+/// Merges the loaded config file into `cli`, preserving explicit CLI flags.
+///
+/// Applies the `[global]` and `[run]` sections, resets an env-sourced
+/// `--profile` on `order`, and merges `[account]`; `config_mode` controls
+/// whether env-sourced values are reset.
+///
+/// # Errors
+///
+/// Fails if the config file holds an invalid `output_format`,
+/// `dns_check_mode`, `challenge_type`, `cert_key_algorithm`, or
+/// `account_key_algorithm`.
 pub(crate) fn apply_config(
     cli: &mut Cli,
     matches: &clap::ArgMatches,
@@ -97,6 +113,13 @@ fn config_or_env_reset<T>(
     None
 }
 
+/// Merges the `[global]` config section into `cli`.
+///
+/// In `config_mode`, also logs every global env var that is being ignored.
+///
+/// # Errors
+///
+/// Fails if the config file has an invalid `output_format` or `dns_check_mode`.
 fn apply_global(
     cli: &mut Cli,
     matches: &clap::ArgMatches,
@@ -135,6 +158,13 @@ fn apply_global_log_ignored_envs(matches: &clap::ArgMatches) {
     }
 }
 
+/// Merges identity and output settings from `[global]` into `cli`.
+///
+/// Covers `directory`, `account_key`, `account_url`, and `output_format`.
+///
+/// # Errors
+///
+/// Fails if the config file's `output_format` is neither `text` nor `json`.
 fn apply_global_identity(
     cli: &mut Cli,
     matches: &clap::ArgMatches,
@@ -195,6 +225,11 @@ fn apply_global_identity(
     Ok(())
 }
 
+/// Merges security toggles and `connect_timeout` from `[global]` into `cli`.
+///
+/// `insecure`, `allow_private_network`, and `unsafe_hooks` reset to `false`
+/// in config mode when only the env var supplied them; `connect_timeout`
+/// resets to the built-in default (15 seconds) in the same situation.
 fn apply_global_safety_and_timeouts(
     cli: &mut Cli,
     matches: &clap::ArgMatches,
@@ -246,6 +281,16 @@ fn apply_global_safety_and_timeouts(
     }
 }
 
+/// Merges the `dns_check_mode` and `dns_check_dnssec` settings from `[global]`
+/// into `cli`.
+///
+/// In config mode, an env-sourced `dns_check_mode` resets to `authoritative`
+/// and an env-sourced `dns_check_dnssec` resets to `false`.
+///
+/// # Errors
+///
+/// Fails if the config file's `dns_check_mode` is not one of `authoritative`,
+/// `cached`, or `system`.
 fn apply_global_dns(
     cli: &mut Cli,
     matches: &clap::ArgMatches,
@@ -284,6 +329,10 @@ fn apply_global_dns(
 
 /// Parse a config-file `output_format` strictly: unknown values are a hard
 /// error (L5), never a silent fallback that could downgrade the format.
+///
+/// # Errors
+///
+/// Fails unless `value` is `text` or `json` (case-sensitive).
 fn parse_output_format(value: &str) -> Result<OutputFormat> {
     match value {
         "text" => Ok(OutputFormat::Text),
@@ -292,6 +341,14 @@ fn parse_output_format(value: &str) -> Result<OutputFormat> {
     }
 }
 
+/// Merges the `[run]` config section into `cli` when the command is `run`.
+///
+/// Does nothing for other commands.
+///
+/// # Errors
+///
+/// Fails if the config file has an invalid `challenge_type`,
+/// `cert_key_algorithm`, or `account_key_algorithm`.
 fn apply_run(
     cli: &mut Cli,
     matches: &clap::ArgMatches,
@@ -312,6 +369,18 @@ fn apply_run(
     Ok(())
 }
 
+/// Merges scalar `[run]` fields that have a CLI flag, leaving explicit CLI
+/// values untouched.
+///
+/// Covers `challenge_type`, `http_port`, `cert_output`, `key_output`,
+/// `cert_key_algorithm`, `dns_propagation_concurrency`, `challenge_timeout`,
+/// and `profile`. `profile` is routed through config-or-env reset, so in
+/// config mode an env-sourced `ACME_PROFILE` is cleared to `None`.
+///
+/// # Errors
+///
+/// Fails if the config file's `challenge_type` is not a known ACME challenge
+/// type, or `cert_key_algorithm` is not `ec-p256`, `ec-p384`, or `ed25519`.
 fn apply_run_subcommand_fields(
     args: &mut RunArgs,
     sub_matches: &clap::ArgMatches,
@@ -378,6 +447,12 @@ fn apply_run_subcommand_fields(
     Ok(())
 }
 
+/// Fills optional `[run]` fields from config where the field is currently
+/// empty or unset (CLI or env).
+///
+/// Covers `domains`, `contact`, `challenge_dir`, `dns_hook`, `dns_wait`,
+/// `days`, `on_challenge_ready`, `on_cert_issued`, and `reuse_key`;
+/// env-sourced values are not reset here.
 fn apply_run_optionals(args: &mut RunArgs, cfg_run: &config::RunConfig, config_mode: bool) {
     if args.domains.is_empty() {
         if let Some(value) = &cfg_run.domains {
@@ -427,6 +502,12 @@ fn apply_run_optionals(args: &mut RunArgs, cfg_run: &config::RunConfig, config_m
 // `print_cert` are deliberately left on the simpler CLI-or-config-implies-true
 // pattern: converting them too would be unaudited scope creep with its own
 // behavior changes.
+/// Enables `[run]` boolean flags that are set to `true` in the config file.
+///
+/// `generate_account_key_if_missing` is additionally reset to `false` in
+/// config mode when only the env var set it. `pre_authorize`, `ari`,
+/// `reissue_on_mismatch`, and `print_cert` are only turned on (OR-ed with the
+/// current value); env-sourced values for them are not reset.
 fn apply_run_boolean_flags(
     args: &mut RunArgs,
     sub_matches: &clap::ArgMatches,
@@ -455,6 +536,15 @@ fn apply_run_boolean_flags(
     }
 }
 
+/// Merges the account key algorithm and persistence fields from `[run]`.
+///
+/// `persist_policy` and `persist_until` are filled when unset. In config
+/// mode, an env-sourced `account_key_algorithm` resets to `es256`.
+///
+/// # Errors
+///
+/// Fails if the config file's `account_key_algorithm` is not one of `es256`,
+/// `es384`, `es512`, `rsa2048`, `rsa4096`, or `ed25519`.
 fn apply_run_account_and_persistence(
     args: &mut RunArgs,
     sub_matches: &clap::ArgMatches,
@@ -493,6 +583,10 @@ fn apply_run_account_and_persistence(
     Ok(())
 }
 
+/// Fills `key_password_file`, `eab_kid`, and `eab_hmac_key` from `[run]` when
+/// the field is unset.
+///
+/// Env-sourced values are kept even in config mode.
 fn apply_run_secrets(args: &mut RunArgs, cfg_run: &config::RunConfig) {
     // Secrets remain allowed from env even in config mode:
     //   key_password_file, eab_kid, eab_hmac_key
@@ -508,6 +602,9 @@ fn apply_run_secrets(args: &mut RunArgs, cfg_run: &config::RunConfig) {
     }
 }
 
+/// Resets an env-sourced `--profile` to `None` on `order` in config mode.
+///
+/// This command has no config section, so no config value is applied.
 fn apply_order(cli: &mut Cli, matches: &clap::ArgMatches, config_mode: bool) {
     let Commands::Order {
         profile,
@@ -529,6 +626,10 @@ fn apply_order(cli: &mut Cli, matches: &clap::ArgMatches, config_mode: bool) {
     }
 }
 
+/// Fills `contact`, `eab_kid`, and `eab_hmac_key` on `account` from config
+/// when empty or unset.
+///
+/// Does nothing for other commands.
 fn apply_account(cli: &mut Cli, cfg_acct: &config::AccountConfig) {
     let Commands::Account {
         ref mut contact,

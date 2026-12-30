@@ -7,11 +7,13 @@ use anyhow::{Context as _, Result};
 use secrecy::SecretString;
 use serde::Deserialize;
 
-/// Default config file name (auto-loaded from current directory if present).
+/// Default config file name probed in the current directory when neither
+/// `--config` nor `ACME_CONFIG` is set; its presence only triggers a hint.
 pub(crate) const DEFAULT_CONFIG_FILE: &str = "acme-client-rs.toml";
 
 // ── Config structs (all fields optional - CLI/env override) ─────────────────
 
+/// Top-level TOML config file with `[global]`, `[run]`, and `[account]` sections.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
@@ -28,6 +30,8 @@ pub(crate) struct Config {
     pub account: AccountConfig,
 }
 
+/// `[global]` config section: ACME directory, account key and URL, output format,
+/// connect timeout, DNS-01 check options, and safety opt-outs.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GlobalConfig {
@@ -53,6 +57,7 @@ pub(crate) struct GlobalConfig {
     pub unsafe_hooks: Option<bool>,
 }
 
+/// `[run]` config section: domains, challenge settings, certificate outputs, and renewal options.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RunConfig {
@@ -116,6 +121,7 @@ pub(crate) struct RunConfig {
     pub account_key_algorithm: Option<String>,
 }
 
+/// `[account]` config section: account contact addresses and EAB credentials.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AccountConfig {
@@ -130,8 +136,12 @@ pub(crate) struct AccountConfig {
 // ── Loading ─────────────────────────────────────────────────────────────────
 
 impl Config {
-    /// Load a config file from the given path. Returns an error if the file
-    /// cannot be read or parsed.
+    /// Load a config file from the given path.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be read, or is not valid TOML for the config
+    /// schema (unknown fields are rejected).
     // cancel-safe: reads and parses a file; mutates no external state.
     pub(crate) async fn load(path: &Path) -> Result<Self> {
         let content = fs::read_to_string(path)
@@ -143,6 +153,8 @@ impl Config {
     }
 
     /// Check whether the default config file exists in the current directory.
+    ///
+    /// Returns `false` if the metadata lookup fails.
     // cancel-safe: metadata probe only.
     pub(crate) async fn default_exists() -> bool {
         fs_secure::path_exists(Path::new(DEFAULT_CONFIG_FILE)).await
