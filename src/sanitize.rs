@@ -26,14 +26,14 @@
 //! `validate_issuer_domain_name`) the value is rejected at the parse boundary
 //! instead, and never reaches this module.
 
-use std::fmt::Write as _;
+use core::fmt::Write as _;
 
 /// Maximum number of characters (for [`untrusted_inline`]) or bytes (for
 /// [`untrusted_block`]) rendered from an untrusted value before truncation.
 pub(crate) const MAX_UNTRUSTED_TEXT: usize = 1024;
 
 /// Stand-in for a character that must not reach the terminal verbatim.
-const REPLACEMENT: char = '·';
+const REPLACEMENT: char = '\u{b7}';
 
 /// Cap for terminal-rendered certificate text (`--print-cert`).
 ///
@@ -81,7 +81,7 @@ pub(crate) fn is_terminal_safe(s: &str) -> bool {
 pub(crate) fn untrusted_certificate(cert: &str) -> String {
     let mut out = String::with_capacity(cert.len().min(MAX_CERT_TEXT));
     let mut chars = cert.chars().peekable();
-    let mut kept = 0usize;
+    let mut kept = 0_usize;
     while let Some(c) = chars.next() {
         if kept == MAX_CERT_TEXT {
             append_truncation_note(&mut out, cert.len());
@@ -118,7 +118,7 @@ enum Whitespace {
 /// leave a working escape-sequence path open. `U+2028` / `U+2029` are added
 /// because they are line/paragraph separators that some terminals and most log
 /// viewers honour.
-fn steers_terminal(c: char) -> bool {
+const fn steers_terminal(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
@@ -277,11 +277,11 @@ mod tests {
     fn untrusted_inline_cap_never_splits_a_utf8_char() {
         // Multi-byte characters, more than the cap. Capping by char (not byte)
         // must still produce well-formed UTF-8.
-        let long = "é".repeat(MAX_UNTRUSTED_TEXT + 10);
+        let long = "\u{e9}".repeat(MAX_UNTRUSTED_TEXT + 10);
         let out = untrusted_inline(&long);
         assert!(out.contains("truncated"));
         assert_eq!(
-            out.chars().filter(|c| *c == 'é').count(),
+            out.chars().filter(|c| *c == '\u{e9}').count(),
             MAX_UNTRUSTED_TEXT
         );
     }
@@ -304,7 +304,7 @@ mod tests {
 
     fn pem(line_ending: &str) -> String {
         let le = line_ending;
-        let body: String = std::iter::repeat_n("MIIFazCCA1OgAwIBAgIRAKc", 60)
+        let body: String = core::iter::repeat_n("MIIFazCCA1OgAwIBAgIRAKc", 60)
             .collect::<Vec<_>>()
             .join(le);
         format!("-----BEGIN CERTIFICATE-----{le}{body}{le}-----END CERTIFICATE-----{le}")
@@ -408,7 +408,7 @@ mod tests {
     //    source, it never emits a raw ESC, so a test through it would pass
     //    for the wrong reason and stop guarding this property.
 
-    struct SharedBufWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    struct SharedBufWriter(alloc::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
     impl std::io::Write for SharedBufWriter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -421,20 +421,20 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct SharedBufMakeWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    struct SharedBufMakeWriter(alloc::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
     impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBufMakeWriter {
         type Writer = SharedBufWriter;
         fn make_writer(&'a self) -> Self::Writer {
-            SharedBufWriter(std::sync::Arc::clone(&self.0))
+            SharedBufWriter(alloc::sync::Arc::clone(&self.0))
         }
     }
 
     #[test]
     fn message_field_escape_guard_scrubs_a_raw_esc_byte() {
-        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let buf = alloc::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
-            .with_writer(SharedBufMakeWriter(std::sync::Arc::clone(&buf)))
+            .with_writer(SharedBufMakeWriter(alloc::sync::Arc::clone(&buf)))
             .with_ansi(false)
             .finish();
 

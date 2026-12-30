@@ -19,7 +19,7 @@ pub(crate) mod global {
 }
 
 pub(crate) mod run {
-    use std::num::NonZeroUsize;
+    use core::num::NonZeroUsize;
 
     pub(crate) const CHALLENGE_TYPE: &str = "http-01";
 
@@ -45,7 +45,7 @@ pub(crate) mod run {
 /// the client wakes up to re-check long-running async operations. Centralized
 /// here so a future "tune the cadence" change touches one place, not eight.
 pub(crate) mod polling {
-    use std::time::Duration;
+    use core::time::Duration;
 
     /// Sleep between ACME resource re-polls (challenge / authorization / order
     /// status). RFC 8555 §7.5.1 recommends honoring server `Retry-After`; we
@@ -74,7 +74,7 @@ pub(crate) mod polling {
 
 /// User-script hook execution bounds.
 pub(crate) mod hooks {
-    use std::time::Duration;
+    use core::time::Duration;
 
     /// Maximum wall-clock time any single hook subprocess (DNS, on-cert-issued,
     /// on-challenge-ready, SIGINT cleanup) may run before being killed. A hung

@@ -9,7 +9,7 @@
 //! invoking this module so that wildcard rejection happens before any
 //! side-effect (e.g. account-key file creation).
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 use tracing::info;
 
 use crate::cli::{Cli, RunArgs};

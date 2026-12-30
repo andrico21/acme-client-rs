@@ -19,8 +19,8 @@
 //! for Independent Borrowing" pattern (`RUST_GUIDELINES` §6) and is what
 //! lets the URL fields be typed as `url::Url` end-to-end instead of `String`.
 
-use anyhow::{Context, Result, bail};
-use base64::Engine;
+use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::header::CONTENT_TYPE;
 use std::collections::HashMap;
@@ -44,11 +44,11 @@ use super::url_validation::validate_acme_url;
 /// §5.6.7 also permits. A date already in the past yields `None` rather than
 /// `Duration::ZERO`, so a server stuck on a stale date cannot drive a polling
 /// loop into repeated zero-length sleeps.
-fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duration> {
+fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<core::time::Duration> {
     let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
     let raw = raw.trim();
     if let Ok(secs) = raw.parse::<u64>() {
-        return Some(std::time::Duration::from_secs(secs));
+        return Some(core::time::Duration::from_secs(secs));
     }
     let fmt = time::macros::format_description!(
         "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
@@ -58,7 +58,7 @@ fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<std::time::
     if delta.is_positive() {
         u64::try_from(delta.whole_seconds())
             .ok()
-            .map(std::time::Duration::from_secs)
+            .map(core::time::Duration::from_secs)
     } else {
         None
     }
@@ -99,7 +99,7 @@ struct Transport {
 }
 
 impl Transport {
-    fn url_policies(&self) -> (TlsPolicy, NetworkPolicy) {
+    const fn url_policies(&self) -> (TlsPolicy, NetworkPolicy) {
         policies_from_cli_flags(NetFlags {
             insecure: self.insecure,
             allow_private_network: self.allow_private,
@@ -208,7 +208,7 @@ impl Transport {
             validate_acme_url(url_str, tls, net)
         }
         .with_context(|| format!("signed_request target URL failed validation: {url_str}"))?;
-        for attempt in 0u8..2 {
+        for attempt in 0_u8..2 {
             let nonce = self.get_nonce(new_nonce).await?;
 
             let body = match (mode, self.account_url.as_ref().map(Url::as_str)) {
@@ -348,7 +348,7 @@ impl AcmeClient {
         self.transport.account_url.as_ref().map(Url::as_str)
     }
 
-    pub(crate) fn account_key(&self) -> &AccountKey {
+    pub(crate) const fn account_key(&self) -> &AccountKey {
         &self.transport.account_key
     }
 
@@ -606,7 +606,7 @@ impl AcmeClient {
     pub(crate) async fn poll_order_with_retry_after(
         &mut self,
         order_url: &Url,
-    ) -> Result<(Order, Option<std::time::Duration>)> {
+    ) -> Result<(Order, Option<core::time::Duration>)> {
         debug!("Polling order: {order_url}");
         let resp = self
             .transport
@@ -633,7 +633,7 @@ impl AcmeClient {
     pub(crate) async fn get_authorization_with_retry_after(
         &mut self,
         authz_url: &Url,
-    ) -> Result<(Authorization, Option<std::time::Duration>)> {
+    ) -> Result<(Authorization, Option<core::time::Duration>)> {
         debug!("Fetching authorization: {authz_url}");
         let resp = self
             .transport
@@ -847,17 +847,15 @@ impl AcmeClient {
 
     /// Check whether the server supports ARI (has `renewalInfo` in directory).
     #[must_use]
-    pub(crate) fn supports_ari(&self) -> bool {
+    pub(crate) const fn supports_ari(&self) -> bool {
         self.directory.renewal_info.is_some()
     }
 
     /// Return the advertised profiles (name → description), if any
     /// (draft-ietf-acme-profiles-01 §3).
     pub(crate) fn available_profiles(&self) -> Option<&HashMap<String, String>> {
-        self.directory
-            .meta
-            .as_ref()
-            .and_then(|m| m.profiles.as_ref())
+        let m = self.directory.meta.as_ref()?;
+        m.profiles.as_ref()
     }
 }
 
@@ -869,7 +867,7 @@ impl AcmeClient {
 /// - Serial = DER encoding of the certificate's serial number (as a signed INTEGER)
 #[allow(clippy::wildcard_enum_match_arm)]
 pub(crate) fn compute_cert_id(cert_der: &[u8]) -> Result<String> {
-    use x509_parser::prelude::*;
+    use x509_parser::prelude::{FromDer as _, ParsedExtension, X509Certificate, oid_registry};
 
     let (_, cert) = X509Certificate::from_der(cert_der)
         .map_err(|e| anyhow::anyhow!("failed to parse X.509 certificate: {e}"))?;
@@ -912,7 +910,6 @@ mod regression_tests {
     use crate::jws::{AccountKey, KeyAlgorithm};
     use crate::test_support::{Route, collect_captured, spawn_mock};
     use anyhow::{Result, anyhow};
-    use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     use tokio::net::TcpListener;
@@ -1168,7 +1165,7 @@ mod regression_tests {
         let info_equal: RenewalInfo = serde_json::from_str(json_equal)?;
         assert!(
             info_equal.validate_window().is_err(),
-            "degenerate window (end==start) must be rejected per RFC 9773 §4.2"
+            "degenerate window (end==start) must be rejected per RFC 9773 \u{a7}4.2"
         );
         Ok(())
     }
@@ -1178,7 +1175,7 @@ mod regression_tests {
     fn renewal_info_parses_explanation_url() -> Result<()> {
         let json = r#"{"suggestedWindow":{"start":"2026-01-01T00:00:00Z","end":"2026-01-02T00:00:00Z"},"explanationURL":"https://example.com/why"}"#;
         let info: RenewalInfo = serde_json::from_str(json)?;
-        assert!(info.validate_window().is_ok());
+        assert!(info.validate_window().is_ok(), "must succeed");
         assert_eq!(
             info.explanation_url.as_deref(),
             Some("https://example.com/why")
@@ -1206,7 +1203,7 @@ mod regression_tests {
         let body = serde_json::to_vec(&serde_json::json!({
             "type": "urn:ietf:params:acme:error:malformed",
             "detail": hostile_detail,
-            "status": 400,
+            "status": 400_i32,
         }))?;
 
         let mut routes = account_routes(port, false);
@@ -1266,7 +1263,7 @@ mod retry_after_tests {
     #[test]
     fn w2_parses_delta_seconds() {
         let got = parse_retry_after(&headers_with("30"));
-        assert_eq!(got, Some(std::time::Duration::from_secs(30)));
+        assert_eq!(got, Some(core::time::Duration::from_secs(30)));
     }
 
     #[test]

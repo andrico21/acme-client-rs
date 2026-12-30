@@ -55,7 +55,7 @@
 //! pure-safe-Rust binary.
 
 #[cfg(unix)]
-use anyhow::Context;
+use anyhow::Context as _;
 use anyhow::{Result, bail};
 use std::path::Path;
 
@@ -145,10 +145,9 @@ fn check_hook_path_unix(path: &Path) -> Result<HookCheck> {
     let mode = st.st_mode & 0o7777;
     if mode & 0o022 != 0 {
         violations.push(format!(
-            "hook {} has insecure permissions {:#o}; group/world write must be cleared \
+            "hook {} has insecure permissions {mode:#o}; group/world write must be cleared \
              (try: chmod go-w {})",
             path.display(),
-            mode,
             path.display(),
         ));
     }
@@ -178,7 +177,7 @@ fn walk_ancestors(
 ) -> Result<()> {
     use nix::sys::stat::stat;
     use nix::unistd::Uid;
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::ffi::OsStrExt as _;
 
     let mut current = from.parent();
     while let Some(dir) = current {
@@ -222,11 +221,10 @@ impl AncestorFault {
                 hook.display(),
             ),
             Self::InsecurePermissions(dmode) => format!(
-                "directory {} above hook {} has insecure permissions {:#o}; an \
+                "directory {} above hook {} has insecure permissions {dmode:#o}; an \
                  unprivileged user can replace the hook script via unlink+rename",
                 dir.display(),
                 hook.display(),
-                dmode,
             ),
         }
     }
@@ -303,8 +301,8 @@ mod tests {
     use super::*;
     use nix::unistd::Uid;
     use std::fs::{File, Permissions, set_permissions};
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
     use tempfile::tempdir;
 
     fn write_hook(path: &Path, mode: u32) -> Result<()> {
@@ -488,22 +486,22 @@ mod tests {
         assert_eq!(
             ancestor_faults(foreign, safe_mode, euid),
             vec![AncestorFault::ForeignOwner(foreign.as_raw())],
-            "foreign owner, safe mode → ForeignOwner only",
+            "foreign owner, safe mode \u{2192} ForeignOwner only",
         );
         assert_eq!(
             ancestor_faults(root, safe_mode, euid),
             vec![],
-            "root-owned, safe mode → no fault",
+            "root-owned, safe mode \u{2192} no fault",
         );
         assert_eq!(
             ancestor_faults(euid, safe_mode, euid),
             vec![],
-            "self-owned, safe mode → no fault",
+            "self-owned, safe mode \u{2192} no fault",
         );
         assert_eq!(
             ancestor_faults(euid, world_writable_sticky, euid),
             vec![],
-            "self-owned, sticky world-writable (/tmp-style 1777) → no fault",
+            "self-owned, sticky world-writable (/tmp-style 1777) \u{2192} no fault",
         );
         assert_eq!(
             ancestor_faults(foreign, world_writable_non_sticky, euid),
@@ -511,7 +509,7 @@ mod tests {
                 AncestorFault::ForeignOwner(foreign.as_raw()),
                 AncestorFault::InsecurePermissions(world_writable_non_sticky),
             ],
-            "foreign owner AND world-writable non-sticky → both faults",
+            "foreign owner AND world-writable non-sticky \u{2192} both faults",
         );
     }
 

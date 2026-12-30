@@ -5,7 +5,7 @@
 //! slow validation step (DNS propagation, manual challenges) and place the
 //! order only once every identifier is already `valid`.
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 use tracing::info;
 
 use crate::client::AcmeClient;
@@ -83,7 +83,7 @@ async fn preauthorize_identifier(
         .challenges
         .iter()
         .find(|c| c.challenge_type == ctx.challenge_type)
-        .with_context(|| format!("no {} challenge for {}", ctx.challenge_type, domain_display))?;
+        .with_context(|| format!("no {} challenge for {domain_display}", ctx.challenge_type))?;
     let token = ch.token.as_ref();
     let require_token = || token.context("challenge has no token");
     let challenge_url = ch.url.clone();
@@ -389,8 +389,8 @@ async fn poll_preauth_until_valid(
 ) -> Result<()> {
     // Poll authorization until valid (max ctx.challenge_timeout)
     let poll_deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(ctx.challenge_timeout);
-    let mut retry_after: Option<std::time::Duration> = None;
+        std::time::Instant::now() + core::time::Duration::from_secs(ctx.challenge_timeout);
+    let mut retry_after: Option<core::time::Duration> = None;
     loop {
         let remaining = poll_deadline
             .checked_duration_since(std::time::Instant::now())
@@ -398,8 +398,7 @@ async fn poll_preauth_until_valid(
         let Some(remaining) = remaining else {
             cleanup_preauth_challenge(ctx, cleanup).await;
             anyhow::bail!(
-                "pre-authorization for {} did not complete within {}s",
-                domain_display,
+                "pre-authorization for {domain_display} did not complete within {}s",
                 ctx.challenge_timeout
             );
         };
@@ -440,8 +439,7 @@ async fn poll_preauth_until_valid(
                     .and_then(|c| c.error.as_ref())
                     .map_or_default(|e| format!(": {e}"));
                 anyhow::bail!(
-                    "pre-authorization failed for {} (status: {}){detail}",
-                    domain_display,
+                    "pre-authorization failed for {domain_display} (status: {}){detail}",
                     a.status
                 );
             }
@@ -491,7 +489,7 @@ async fn wait_for_dns_txt_propagation(
     dns_cleanup_handle: &mut Option<crate::cleanup::CleanupHandle>,
 ) -> Result<()> {
     if let Some(timeout_secs) = ctx.dns_wait {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+        let deadline = std::time::Instant::now() + core::time::Duration::from_secs(timeout_secs);
         let mut found = false;
         while std::time::Instant::now() < deadline {
             if dns_txt_check(ctx.dns_checker().await?, txt_name, txt_value).await? {

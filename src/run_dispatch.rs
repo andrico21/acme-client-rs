@@ -97,12 +97,28 @@ pub(crate) async fn handle_simple_command(cli: &Cli, command: &Commands) -> Resu
         Commands::PollOrder { url } => cmd_poll_order(cli, url).await,
         Commands::DownloadCert { url, output } => cmd_download_cert(cli, url, output).await,
         command @ (Commands::DeactivateAccount
-        | Commands::KeyRollover { .. }
-        | Commands::RevokeCert { .. }
-        | Commands::RenewalInfo { .. }
+        | Commands::KeyRollover {
+            new_key: _,
+            new_key_password: _,
+            new_key_password_file: _,
+            agree_tos: _,
+        }
+        | Commands::RevokeCert {
+            cert_path: _,
+            reason: _,
+            agree_tos: _,
+        }
+        | Commands::RenewalInfo { cert_path: _ }
         | Commands::ListProfiles
-        | Commands::PreAuthorize { .. }
-        | Commands::ShowConfig { .. }
+        | Commands::PreAuthorize {
+            domain: _,
+            challenge_type: _,
+            agree_tos: _,
+        }
+        | Commands::ShowConfig {
+            verbose: _,
+            show_secrets: _,
+        }
         | Commands::Run(_)) => handle_account_lifecycle_command(cli, command).await,
     }
 }
@@ -140,20 +156,57 @@ async fn handle_account_lifecycle_command(cli: &Cli, command: &Commands) -> Resu
             challenge_type,
             agree_tos,
         } => cmd_pre_authorize(cli, domain, challenge_type, *agree_tos).await,
-        Commands::ShowConfig { .. } => unexpected_context_command("show-config"),
+        Commands::ShowConfig {
+            verbose: _,
+            show_secrets: _,
+        } => unexpected_context_command("show-config"),
         Commands::Run(_) => unexpected_context_command("run"),
         Commands::GenerateConfig
-        | Commands::GenerateKey { .. }
-        | Commands::Account { .. }
-        | Commands::Order { .. }
-        | Commands::GetAuthz { .. }
-        | Commands::RespondChallenge { .. }
-        | Commands::ServeHttp01 { .. }
-        | Commands::ShowDns01 { .. }
-        | Commands::ShowDnsPersist01 { .. }
-        | Commands::Finalize { .. }
-        | Commands::PollOrder { .. }
-        | Commands::DownloadCert { .. } => unexpected_context_command("account-lifecycle dispatch"),
+        | Commands::GenerateKey {
+            algorithm: _,
+            force: _,
+        }
+        | Commands::Account {
+            contact: _,
+            agree_tos: _,
+            eab_kid: _,
+            eab_hmac_key: _,
+        }
+        | Commands::Order {
+            domains: _,
+            profile: _,
+        }
+        | Commands::GetAuthz { url: _ }
+        | Commands::RespondChallenge { url: _ }
+        | Commands::ServeHttp01 {
+            token: _,
+            port: _,
+            challenge_dir: _,
+        }
+        | Commands::ShowDns01 {
+            domain: _,
+            token: _,
+        }
+        | Commands::ShowDnsPersist01 {
+            domain: _,
+            issuer_domain_name: _,
+            persist_policy: _,
+            persist_until: _,
+            agree_tos: _,
+        }
+        | Commands::Finalize {
+            finalize_url: _,
+            cert_key_algorithm: _,
+            key_output: _,
+            key_password: _,
+            key_password_file: _,
+            force: _,
+            domains: _,
+        }
+        | Commands::PollOrder { url: _ }
+        | Commands::DownloadCert { url: _, output: _ } => {
+            unexpected_context_command("account-lifecycle dispatch")
+        }
     }
 }
 

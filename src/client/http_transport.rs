@@ -1,9 +1,9 @@
 //! HTTP transport: SSRF-safe DNS resolver, shared client builder, and the
 //! parsed ACME response wrapper used by every signed request.
 
-use anyhow::{Context, Result, bail};
-use std::net::SocketAddr;
-use std::sync::Arc;
+use alloc::sync::Arc;
+use anyhow::{Context as _, Result, bail};
+use core::net::SocketAddr;
 
 use crate::sanitize::untrusted_block;
 use crate::types::AcmeError;
@@ -40,7 +40,7 @@ impl reqwest::dns::Resolve for SsrfSafeResolver {
                     .collect()
             };
             if filtered.is_empty() {
-                let err: Box<dyn std::error::Error + Send + Sync> = format!(
+                let err: Box<dyn core::error::Error + Send + Sync> = format!(
                     "host {host:?} resolved only to private/loopback/special-purpose addresses; \
                      pass --allow-private-network to override"
                 )
@@ -65,7 +65,7 @@ fn install_tls_provider() {
     #[expect(deprecated, reason = "ring is the only provider that builds for MIPS")]
     let provider = rustls::crypto::ring::default_provider();
     // An error means that a provider is already installed.
-    let _ = provider.install_default();
+    let _unused = provider.install_default();
 }
 
 /// Build a `reqwest::Client` with the project's standard headers, timeouts,
@@ -85,8 +85,8 @@ pub(crate) fn build_http_client(
     install_tls_provider();
     reqwest::Client::builder()
         .user_agent(USER_AGENT_VALUE)
-        .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs))
-        .timeout(std::time::Duration::from_mins(2))
+        .connect_timeout(core::time::Duration::from_secs(connect_timeout_secs))
+        .timeout(core::time::Duration::from_mins(2))
         .redirect(reqwest::redirect::Policy::none())
         // README security posture promises a TLS 1.2 minimum; make the floor
         // explicit instead of relying on the backend default.
@@ -105,7 +105,10 @@ pub(crate) struct AcmeResponse {
 }
 
 impl AcmeResponse {
-    pub(crate) fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
+    pub(crate) fn json<T>(&self) -> Result<T>
+    where
+        T: serde::de::DeserializeOwned,
+    {
         serde_json::from_slice(&self.body).with_context(|| {
             format!(
                 "failed to parse response body: {}",
@@ -145,7 +148,7 @@ impl AcmeResponse {
     pub(crate) fn ensure_success(&self) -> Result<()> {
         if self.status.is_client_error() || self.status.is_server_error() {
             if let Ok(err) = serde_json::from_slice::<AcmeError>(&self.body) {
-                bail!("ACME error (HTTP {}): {}", self.status, err);
+                bail!("ACME error (HTTP {}): {err}", self.status);
             }
             bail!(
                 "HTTP error {}: {}",
@@ -188,23 +191,27 @@ mod tests {
         assert!(
             response_with_location("https://acme.example.com/acct/1")
                 .validated_location(tls, net)
-                .is_ok()
+                .is_ok(),
+            "must succeed"
         );
 
         assert!(
             response_with_location("https://127.0.0.1/acct/1")
                 .validated_location(tls, net)
-                .is_err()
+                .is_err(),
+            "must fail"
         );
         assert!(
             response_with_location("https://[::1]/acct/1")
                 .validated_location(tls, net)
-                .is_err()
+                .is_err(),
+            "must fail"
         );
         assert!(
             response_with_location("file:///etc/passwd")
                 .validated_location(tls, net)
-                .is_err()
+                .is_err(),
+            "must fail"
         );
     }
 
@@ -218,7 +225,8 @@ mod tests {
         assert!(
             response_with_location("https://127.0.0.1/acct/1")
                 .validated_location(tls, net)
-                .is_ok()
+                .is_ok(),
+            "must succeed"
         );
     }
 }

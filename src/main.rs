@@ -3,6 +3,8 @@
 //! binary; see README.md for the full security posture.
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 mod account_key;
 mod cert_info;
 mod challenge;
@@ -27,8 +29,8 @@ mod sanitize;
 mod test_support;
 mod types;
 
-use anyhow::{Context, Result};
-use clap::{CommandFactory, FromArgMatches};
+use anyhow::{Context as _, Result};
+use clap::{CommandFactory as _, FromArgMatches as _};
 use tracing::{error, info};
 
 use crate::account_key::{load_account_key_with_password, resolve_account_key_password};
@@ -109,12 +111,12 @@ async fn main() {
             let pending = sigint_registry.pending_count();
             if pending > 0 {
                 error!(
-                    "Interrupted — rolling back {pending} pending challenge action(s), \
+                    "Interrupted \u{2014} rolling back {pending} pending challenge action(s), \
                      up to {}s each. Press Ctrl-C again to abort immediately.",
                     defaults::hooks::HOOK_TIMEOUT.as_secs()
                 );
             } else {
-                error!("Interrupted — nothing to clean up, exiting.");
+                error!("Interrupted \u{2014} nothing to clean up, exiting.");
             }
             sigint_registry.run_all_sync(unsafe_hooks);
             std::process::exit(130);
@@ -142,7 +144,7 @@ async fn main() {
             // The SIGINT watcher is not the only path that must roll back
             // in-flight challenge state: an ordinary error return reaches
             // here with TXT records published and token files on disk.
-            // Drained on the blocking pool — it shells out to cleanup hooks and
+            // Drained on the blocking pool \u{2014} it shells out to cleanup hooks and
             // would otherwise stall a runtime worker for the hook timeout.
             let drain = cleanup_registry.clone();
             if let Err(join_err) =
@@ -190,25 +192,68 @@ async fn run(
             cmd_run(&cli, args.as_ref(), cleanup_registry).await
         }
         command @ (Commands::GenerateConfig
-        | Commands::GenerateKey { .. }
-        | Commands::Account { .. }
-        | Commands::Order { .. }
-        | Commands::GetAuthz { .. }
-        | Commands::RespondChallenge { .. }
-        | Commands::ServeHttp01 { .. }
-        | Commands::ShowDns01 { .. }
-        | Commands::ShowDnsPersist01 { .. }
-        | Commands::Finalize { .. }
-        | Commands::PollOrder { .. }
-        | Commands::DownloadCert { .. }
-        | Commands::DeactivateAccount
-        | Commands::KeyRollover { .. }
-        | Commands::RevokeCert { .. }
-        | Commands::RenewalInfo { .. }
-        | Commands::ListProfiles
-        | Commands::PreAuthorize { .. }) => {
-            run_dispatch::handle_simple_command(&cli, command).await
+        | Commands::GenerateKey {
+            algorithm: _,
+            force: _,
         }
+        | Commands::Account {
+            contact: _,
+            agree_tos: _,
+            eab_kid: _,
+            eab_hmac_key: _,
+        }
+        | Commands::Order {
+            domains: _,
+            profile: _,
+        }
+        | Commands::GetAuthz { url: _ }
+        | Commands::RespondChallenge { url: _ }
+        | Commands::ServeHttp01 {
+            token: _,
+            port: _,
+            challenge_dir: _,
+        }
+        | Commands::ShowDns01 {
+            domain: _,
+            token: _,
+        }
+        | Commands::ShowDnsPersist01 {
+            domain: _,
+            issuer_domain_name: _,
+            persist_policy: _,
+            persist_until: _,
+            agree_tos: _,
+        }
+        | Commands::Finalize {
+            finalize_url: _,
+            cert_key_algorithm: _,
+            key_output: _,
+            key_password: _,
+            key_password_file: _,
+            force: _,
+            domains: _,
+        }
+        | Commands::PollOrder { url: _ }
+        | Commands::DownloadCert { url: _, output: _ }
+        | Commands::DeactivateAccount
+        | Commands::KeyRollover {
+            new_key: _,
+            new_key_password: _,
+            new_key_password_file: _,
+            agree_tos: _,
+        }
+        | Commands::RevokeCert {
+            cert_path: _,
+            reason: _,
+            agree_tos: _,
+        }
+        | Commands::RenewalInfo { cert_path: _ }
+        | Commands::ListProfiles
+        | Commands::PreAuthorize {
+            domain: _,
+            challenge_type: _,
+            agree_tos: _,
+        }) => run_dispatch::handle_simple_command(&cli, command).await,
     }
 }
 

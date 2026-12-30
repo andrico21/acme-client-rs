@@ -5,7 +5,7 @@
 //! access happens from main.rs; everything declared here is therefore
 //! `pub(crate)` (or contains `pub(crate)` fields) rather than fully `pub`.
 
-use std::num::NonZeroUsize;
+use core::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -13,31 +13,31 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::dns_check::DnsCheckMode;
 use crate::jws::KeyAlgorithm;
 
-/// Output format for command results
+/// Output format for command results.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum OutputFormat {
-    /// Human-readable text (default)
+    /// Human-readable text (default).
     Text,
-    /// Machine-readable JSON (one object per command)
+    /// Machine-readable JSON (one object per command).
     Json,
 }
 
-/// Certificate key algorithm for CSR generation
+/// Certificate key algorithm for CSR generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum CertKeyAlgorithm {
-    /// ECDSA P-256 with SHA-256 (default)
+    /// ECDSA P-256 with SHA-256 (default).
     #[value(name = "ec-p256")]
     EcP256,
-    /// ECDSA P-384 with SHA-384
+    /// ECDSA P-384 with SHA-384.
     #[value(name = "ec-p384")]
     EcP384,
-    /// Ed25519
+    /// Ed25519.
     #[value(name = "ed25519")]
     Ed25519,
 }
 
-impl std::fmt::Display for CertKeyAlgorithm {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for CertKeyAlgorithm {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::EcP256 => write!(f, "ec-p256"),
             Self::EcP384 => write!(f, "ec-p384"),
@@ -46,7 +46,7 @@ impl std::fmt::Display for CertKeyAlgorithm {
     }
 }
 
-/// Production-ready ACME client for issuing and renewing X.509 certificates (RFC 8555)
+/// Production-ready ACME client for issuing and renewing X.509 certificates (RFC 8555).
 //
 // NOTE (not a doc comment - clap renders struct doc comments as --help long_about):
 // Deliberately does NOT implement `Debug`: this struct carries secret-bearing
@@ -77,11 +77,11 @@ Examples:
   acme-client-rs run --contact you@example.com your.domain.com"
 )]
 pub(crate) struct Cli {
-    /// Path to a TOML config file
+    /// Path to a TOML config file.
     #[arg(long, global = true, env = "ACME_CONFIG")]
     pub(crate) config: Option<PathBuf>,
 
-    /// ACME server directory URL
+    /// ACME server directory URL.
     #[arg(
         short = 'd',
         long,
@@ -91,7 +91,7 @@ pub(crate) struct Cli {
     )]
     pub(crate) directory: String,
 
-    /// Path to the account key (PKCS#8 PEM)
+    /// Path to the account key (PKCS#8 PEM).
     #[arg(
         short = 'k',
         long,
@@ -101,7 +101,7 @@ pub(crate) struct Cli {
     )]
     pub(crate) account_key: PathBuf,
 
-    /// Password to decrypt the account key (visible in process list - prefer --account-key-password-file)
+    /// Password to decrypt the account key (visible in process list - prefer --account-key-password-file).
     #[arg(
         long,
         global = true,
@@ -111,7 +111,7 @@ pub(crate) struct Cli {
     )]
     pub(crate) account_key_password: Option<secrecy::SecretString>,
 
-    /// Read the account key decryption password from a file (first non-empty line)
+    /// Read the account key decryption password from a file (first non-empty line).
     #[arg(
         long,
         global = true,
@@ -120,15 +120,15 @@ pub(crate) struct Cli {
     )]
     pub(crate) account_key_password_file: Option<PathBuf>,
 
-    /// Account URL (required after account creation)
+    /// Account URL (required after account creation).
     #[arg(short = 'a', long, global = true, env = "ACME_ACCOUNT_URL")]
     pub(crate) account_url: Option<String>,
 
-    /// Output format (text or json)
+    /// Output format (text or json).
     #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text, env = "ACME_OUTPUT_FORMAT")]
     pub(crate) output_format: OutputFormat,
 
-    /// Disable TLS certificate verification (for testing with self-signed CAs like Pebble)
+    /// Disable TLS certificate verification (for testing with self-signed CAs like Pebble).
     #[arg(long, global = true, env = "ACME_INSECURE")]
     pub(crate) insecure: bool,
 
@@ -157,7 +157,7 @@ pub(crate) struct Cli {
     #[arg(long, global = true, env = "ACME_DNS_CHECK_DNSSEC")]
     pub(crate) dns_check_dnssec: bool,
 
-    /// Suppress all stdout output (exit codes still signal success/failure)
+    /// Suppress all stdout output (exit codes still signal success/failure).
     #[arg(long, global = true)]
     pub(crate) silent: bool,
 
@@ -167,7 +167,7 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
-    /// Generate a self-documented TOML config file template
+    /// Generate a self-documented TOML config file template.
     #[command(after_long_help = "\
 Prints a fully commented TOML template to stdout. Redirect to a file to create your config:
 
@@ -181,7 +181,7 @@ Priority with config file: CLI flags > config file > built-in defaults
 (environment variables are ignored except for secrets like key passwords and EAB).")]
     GenerateConfig,
 
-    /// Show effective configuration (resolved from CLI flags, config file, and/or environment)
+    /// Show effective configuration (resolved from CLI flags, config file, and/or environment).
     #[command(after_long_help = "\
 Shows the resolved configuration after merging all sources.
 Use --verbose to see the source of each value (cli, env, config, default).\n\
@@ -190,15 +190,15 @@ Use --verbose to see the source of each value (cli, env, config, default).\n\
   acme-client-rs --config /etc/acme/config.toml show-config\n\
   acme-client-rs show-config --output-format json")]
     ShowConfig {
-        /// Show the source of each value (cli, env, config, default)
+        /// Show the source of each value (cli, env, config, default).
         #[arg(long)]
         verbose: bool,
-        /// Print EAB HMAC keys in clear (off by default — secrets are redacted)
+        /// Print EAB HMAC keys in clear (off by default — secrets are redacted).
         #[arg(long)]
         show_secrets: bool,
     },
 
-    /// Generate a new account key pair
+    /// Generate a new account key pair.
     #[command(after_long_help = "\
 Examples:
   # Default algorithm (ES256 / P-256)
@@ -212,7 +212,7 @@ Examples:
   # Custom key path
   acme-client-rs generate-key --account-key /etc/acme/account.key")]
     GenerateKey {
-        /// Key algorithm
+        /// Key algorithm.
         #[arg(long, value_enum, default_value_t = KeyAlgorithm::Es256)]
         algorithm: KeyAlgorithm,
         /// Overwrite the account key file if it already exists.
@@ -220,7 +220,7 @@ Examples:
         force: bool,
     },
 
-    /// Create (or look up) an ACME account
+    /// Create (or look up) an ACME account.
     #[command(after_long_help = "\
 Examples:
   # Register with a contact email
@@ -230,16 +230,16 @@ Examples:
   # Look up existing account (no contact = lookup only)
   acme-client-rs --directory https://acme-server/directory account")]
     Account {
-        /// Contact email addresses
+        /// Contact email addresses.
         #[arg(long)]
         contact: Vec<String>,
-        /// Agree to the CA's terms of service
+        /// Agree to the CA's terms of service.
         #[arg(long, default_value_t = true)]
         agree_tos: bool,
-        /// EAB Key ID from the CA (for CAs that require External Account Binding)
+        /// EAB Key ID from the CA (for CAs that require External Account Binding).
         #[arg(long, requires = "eab_hmac_key", env = "ACME_EAB_KID")]
         eab_kid: Option<String>,
-        /// EAB HMAC key (base64url-encoded, from the CA)
+        /// EAB HMAC key (base64url-encoded, from the CA).
         #[arg(
             long,
             requires = "eab_kid",
@@ -249,7 +249,7 @@ Examples:
         eab_hmac_key: Option<secrecy::SecretString>,
     },
 
-    /// Request a new certificate order
+    /// Request a new certificate order.
     #[command(after_long_help = "\
 Examples:
   # Single domain
@@ -263,35 +263,35 @@ Examples:
   # Select a certificate profile (draft-ietf-acme-profiles-01)
   acme-client-rs order --profile tlsserver example.com")]
     Order {
-        /// Domain names to include
+        /// Domain names to include.
         #[arg(required = true)]
         domains: Vec<String>,
-        /// Certificate profile (draft-ietf-acme-profiles-01)
+        /// Certificate profile (draft-ietf-acme-profiles-01).
         #[arg(long, env = "ACME_PROFILE")]
         profile: Option<String>,
     },
 
-    /// Fetch an authorization object
+    /// Fetch an authorization object.
     #[command(after_long_help = "\
 Examples:
   acme-client-rs get-authz https://acme-server/acme/authz/abc123")]
     GetAuthz {
-        /// Authorization URL
+        /// Authorization URL.
         #[arg(required = true)]
         url: String,
     },
 
-    /// Tell the server a challenge is ready
+    /// Tell the server a challenge is ready.
     #[command(after_long_help = "\
 Examples:
   acme-client-rs respond-challenge https://acme-server/acme/chall/xyz789")]
     RespondChallenge {
-        /// Challenge URL
+        /// Challenge URL.
         #[arg(required = true)]
         url: String,
     },
 
-    /// Serve an HTTP-01 challenge response
+    /// Serve an HTTP-01 challenge response.
     #[command(after_long_help = "\
 Examples:
   # Standalone server on port 80
@@ -304,32 +304,32 @@ Examples:
   acme-client-rs serve-http-01 --token <TOKEN> --challenge-dir /var/www/html")]
     #[command(name = "serve-http-01")]
     ServeHttp01 {
-        /// Challenge token
+        /// Challenge token.
         #[arg(long, value_parser = crate::types::ChallengeToken::parse)]
         token: crate::types::ChallengeToken,
-        /// Port to listen on (standalone mode)
+        /// Port to listen on (standalone mode).
         #[arg(long, default_value_t = crate::defaults::run::HTTP_PORT)]
         port: u16,
-        /// Write challenge file to this directory instead of starting a server
+        /// Write challenge file to this directory instead of starting a server.
         #[arg(long)]
         challenge_dir: Option<PathBuf>,
     },
 
-    /// Show DNS-01 setup instructions
+    /// Show DNS-01 setup instructions.
     #[command(after_long_help = "\
 Examples:
   acme-client-rs show-dns-01 --domain example.com --token <TOKEN>")]
     #[command(name = "show-dns-01")]
     ShowDns01 {
-        /// Domain name
+        /// Domain name.
         #[arg(long)]
         domain: String,
-        /// Challenge token
+        /// Challenge token.
         #[arg(long, value_parser = crate::types::ChallengeToken::parse)]
         token: crate::types::ChallengeToken,
     },
 
-    /// Show DNS-PERSIST-01 setup instructions (draft-ietf-acme-dns-persist)
+    /// Show DNS-PERSIST-01 setup instructions (draft-ietf-acme-dns-persist).
     #[command(after_long_help = "\
 Examples:
   # Basic (FQDN-only authorization)
@@ -344,16 +344,16 @@ Examples:
     --persist-policy wildcard --persist-until 1767225600")]
     #[command(name = "show-dns-persist-01")]
     ShowDnsPersist01 {
-        /// Domain name
+        /// Domain name.
         #[arg(long)]
         domain: String,
-        /// Issuer domain name (from the challenge object's issuer-domain-names)
+        /// Issuer domain name (from the challenge object's issuer-domain-names).
         #[arg(long)]
         issuer_domain_name: String,
-        /// Policy parameter (e.g., "wildcard" for wildcard + subdomain scope)
+        /// Policy parameter (e.g., "wildcard" for wildcard + subdomain scope).
         #[arg(long)]
         persist_policy: Option<String>,
-        /// Unix timestamp after which the record should not be used for new validations
+        /// Unix timestamp after which the record should not be used for new validations.
         #[arg(long)]
         persist_until: Option<u64>,
         /// Register a new account (and accept the CA's terms of service) if
@@ -363,7 +363,7 @@ Examples:
         agree_tos: bool,
     },
 
-    /// Finalize an order with a new CSR
+    /// Finalize an order with a new CSR.
     #[command(after_long_help = "\
 Examples:
   acme-client-rs finalize \\
@@ -371,47 +371,47 @@ Examples:
     --key-output /etc/ssl/private/example.com.key \\
     example.com www.example.com")]
     Finalize {
-        /// Order finalize URL
+        /// Order finalize URL.
         #[arg(long)]
         finalize_url: String,
-        /// Certificate key algorithm (ec-p256 | ec-p384 | ed25519)
+        /// Certificate key algorithm (ec-p256 | ec-p384 | ed25519).
         #[arg(long, default_value = crate::defaults::run::CERT_KEY_ALGORITHM)]
         cert_key_algorithm: CertKeyAlgorithm,
         // Priority 2 (public API): --key-output is REQUIRED to prevent the
         // SEC-20 footgun where a CSR is submitted to the CA but the freshly
         // generated private key is discarded, leaving an unusable certificate.
-        /// Save the generated CSR private key to this file (REQUIRED — without this the issued certificate would be unusable)
+        /// Save the generated CSR private key to this file (REQUIRED — without this the issued certificate would be unusable).
         #[arg(long)]
         key_output: PathBuf,
-        /// Password to encrypt the private key (visible in process list - prefer --key-password-file)
+        /// Password to encrypt the private key (visible in process list - prefer --key-password-file).
         #[arg(
             long,
             conflicts_with = "key_password_file",
             value_parser = parse_secret_string
         )]
         key_password: Option<secrecy::SecretString>,
-        /// Read the private key encryption password from a file (first line, trailing newline stripped)
+        /// Read the private key encryption password from a file (first line, trailing newline stripped).
         #[arg(long, conflicts_with = "key_password", env = "ACME_KEY_PASSWORD_FILE")]
         key_password_file: Option<PathBuf>,
         /// Overwrite the private key file if it already exists.
         #[arg(long)]
         force: bool,
-        /// Domain names for the CSR
+        /// Domain names for the CSR.
         #[arg(required = true)]
         domains: Vec<String>,
     },
 
-    /// Poll an order's current status
+    /// Poll an order's current status.
     #[command(after_long_help = "\
 Examples:
   acme-client-rs poll-order https://acme-server/acme/order/123")]
     PollOrder {
-        /// Order URL
+        /// Order URL.
         #[arg(required = true)]
         url: String,
     },
 
-    /// Download the issued certificate
+    /// Download the issued certificate.
     #[command(after_long_help = "\
 Examples:
   acme-client-rs download-cert https://acme-server/acme/cert/abc123
@@ -420,15 +420,15 @@ Examples:
   acme-client-rs download-cert https://acme-server/acme/cert/abc123 \\
     --output /etc/ssl/certs/example.com.pem")]
     DownloadCert {
-        /// Certificate URL
+        /// Certificate URL.
         #[arg(required = true)]
         url: String,
-        /// Output file
+        /// Output file.
         #[arg(long, default_value = crate::defaults::run::CERT_OUTPUT_FILE)]
         output: PathBuf,
     },
 
-    /// Deactivate the current account
+    /// Deactivate the current account.
     #[command(after_long_help = "\
 Examples:
   acme-client-rs --directory https://acme-server/directory \\
@@ -436,7 +436,7 @@ Examples:
     deactivate-account")]
     DeactivateAccount,
 
-    /// Roll over (rotate) the account key (RFC 8555 Section 7.3.5)
+    /// Roll over (rotate) the account key (RFC 8555 Section 7.3.5).
     #[command(after_long_help = "\
 Examples:
   # 1. Generate a new key
@@ -451,11 +451,11 @@ Examples:
   # 3. Start using the new key
   mv new-account.key account.key")]
     KeyRollover {
-        /// Path to the new account key (PKCS#8 PEM, generate first with generate-key)
+        /// Path to the new account key (PKCS#8 PEM, generate first with generate-key).
         #[arg(long, required = true)]
         new_key: PathBuf,
 
-        /// Password to decrypt the new account key if it is encrypted (visible in process list - prefer --new-key-password-file)
+        /// Password to decrypt the new account key if it is encrypted (visible in process list - prefer --new-key-password-file).
         #[arg(
             long,
             env = "ACME_NEW_KEY_PASSWORD",
@@ -464,7 +464,7 @@ Examples:
         )]
         new_key_password: Option<secrecy::SecretString>,
 
-        /// Read the new account key decryption password from a file (first non-empty line)
+        /// Read the new account key decryption password from a file (first non-empty line).
         #[arg(
             long,
             env = "ACME_NEW_KEY_PASSWORD_FILE",
@@ -478,7 +478,7 @@ Examples:
         agree_tos: bool,
     },
 
-    /// Pre-authorize an identifier before creating an order (RFC 8555 Section 7.4.1)
+    /// Pre-authorize an identifier before creating an order (RFC 8555 Section 7.4.1).
     #[command(after_long_help = "\
 Examples:
   # Pre-authorize a domain
@@ -492,10 +492,10 @@ Examples:
 Note: Not all ACME servers support pre-authorization.
       The server must advertise a newAuthz URL in its directory.")]
     PreAuthorize {
-        /// Domain or IP to pre-authorize
+        /// Domain or IP to pre-authorize.
         #[arg(long, required = true)]
         domain: String,
-        /// Challenge type to use (http-01 | dns-01 | tls-alpn-01 | dns-persist-01)
+        /// Challenge type to use (http-01 | dns-01 | tls-alpn-01 | dns-persist-01).
         #[arg(long, default_value = crate::defaults::run::CHALLENGE_TYPE)]
         challenge_type: String,
         /// Register a new account (and accept the CA's terms of service) if
@@ -505,7 +505,7 @@ Note: Not all ACME servers support pre-authorization.
         agree_tos: bool,
     },
 
-    /// Revoke a certificate
+    /// Revoke a certificate.
     #[command(after_long_help = "\
 Examples:
   # Revoke without a reason
@@ -518,10 +518,10 @@ Examples:
   Reason codes: 0=unspecified, 1=keyCompromise, 3=affiliationChanged,
                 4=superseded, 5=cessationOfOperation")]
     RevokeCert {
-        /// Path to the certificate PEM
+        /// Path to the certificate PEM.
         #[arg(required = true)]
         cert_path: PathBuf,
-        /// Revocation reason code (RFC 5280 §5.3.1)
+        /// Revocation reason code (RFC 5280 §5.3.1).
         #[arg(long)]
         reason: Option<u8>,
         /// Register a new account (and accept the CA's terms of service) if
@@ -531,7 +531,7 @@ Examples:
         agree_tos: bool,
     },
 
-    /// Query ACME Renewal Information for a certificate (RFC 9773)
+    /// Query ACME Renewal Information for a certificate (RFC 9773).
     #[command(after_long_help = "\
 Examples:
   # Check when a certificate should be renewed
@@ -544,12 +544,12 @@ Examples:
 
 Requires the server to support ARI (renewalInfo in its directory).")]
     RenewalInfo {
-        /// Path to the certificate PEM
+        /// Path to the certificate PEM.
         #[arg(required = true)]
         cert_path: PathBuf,
     },
 
-    /// List certificate profiles advertised by the ACME server (draft-ietf-acme-profiles-01)
+    /// List certificate profiles advertised by the ACME server (draft-ietf-acme-profiles-01).
     #[command(after_long_help = "\
 Examples:
   # Show profiles from Let's Encrypt production
@@ -563,7 +563,7 @@ Examples:
 Requires the server to advertise profiles in its directory metadata.")]
     ListProfiles,
 
-    /// Run the full ACME flow end-to-end
+    /// Run the full ACME flow end-to-end.
     #[command(after_long_help = "\
 Examples:
   # HTTP-01 with built-in server on port 80
@@ -611,84 +611,84 @@ Examples:
 /// inline-variant form — clap derive behaviour is unchanged.
 #[derive(Args)]
 pub(crate) struct RunArgs {
-    /// Domain names (can also be set in the config file as `run.domains`)
+    /// Domain names (can also be set in the config file as `run.domains`).
     pub(crate) domains: Vec<String>,
-    /// Contact email
+    /// Contact email.
     #[arg(long)]
     pub(crate) contact: Option<String>,
-    /// Challenge type to use (http-01 | dns-01 | tls-alpn-01 | dns-persist-01)
+    /// Challenge type to use (http-01 | dns-01 | tls-alpn-01 | dns-persist-01).
     #[arg(long, default_value = crate::defaults::run::CHALLENGE_TYPE)]
     pub(crate) challenge_type: String,
-    /// HTTP-01 server port (standalone mode)
+    /// HTTP-01 server port (standalone mode).
     #[arg(long, default_value_t = crate::defaults::run::HTTP_PORT)]
     pub(crate) http_port: u16,
-    /// Write HTTP-01 challenge files to this directory instead of starting a server
+    /// Write HTTP-01 challenge files to this directory instead of starting a server.
     #[arg(long)]
     pub(crate) challenge_dir: Option<PathBuf>,
-    /// Path to a DNS-01 hook script (called with `ACME_ACTION=create|cleanup`)
+    /// Path to a DNS-01 hook script (called with `ACME_ACTION=create|cleanup`).
     #[arg(long)]
     pub(crate) dns_hook: Option<PathBuf>,
-    /// Wait up to N seconds for DNS TXT propagation (polls every 5s)
+    /// Wait up to N seconds for DNS TXT propagation (polls every 5s).
     #[arg(long)]
     pub(crate) dns_wait: Option<u64>,
-    /// Max concurrent DNS propagation checks (default: 5, must be non-zero)
+    /// Max concurrent DNS propagation checks (default: 5, must be non-zero).
     #[arg(long, default_value_t = crate::defaults::run::DNS_PROPAGATION_CONCURRENCY)]
     pub(crate) dns_propagation_concurrency: NonZeroUsize,
-    /// Max seconds to wait for challenge validation (default: 300)
+    /// Max seconds to wait for challenge validation (default: 300).
     #[arg(long, default_value_t = crate::defaults::run::CHALLENGE_TIMEOUT_SECS)]
     pub(crate) challenge_timeout: u64,
-    /// Save the certificate to this file
+    /// Save the certificate to this file.
     #[arg(long, default_value = crate::defaults::run::CERT_OUTPUT_FILE)]
     pub(crate) cert_output: PathBuf,
-    /// Save the private key to this file
+    /// Save the private key to this file.
     #[arg(long, default_value = crate::defaults::run::KEY_OUTPUT_FILE)]
     pub(crate) key_output: PathBuf,
     /// Reuse an existing unencrypted PKCS#8 PEM key for the CSR instead of generating a fresh one (e.g. for DANE TLSA pinning). If this path differs from --key-output the key is copied through.
     #[arg(long)]
     pub(crate) reuse_key: Option<PathBuf>,
-    /// Skip renewal if existing certificate has more than N days remaining
+    /// Skip renewal if existing certificate has more than N days remaining.
     #[arg(long)]
     pub(crate) days: Option<u32>,
-    /// Password to encrypt the private key (visible in process list - prefer --key-password-file)
+    /// Password to encrypt the private key (visible in process list - prefer --key-password-file).
     #[arg(long, conflicts_with = "key_password_file", value_parser = parse_secret_string)]
     pub(crate) key_password: Option<secrecy::SecretString>,
-    /// Read the private key encryption password from a file (first line, trailing newline stripped)
+    /// Read the private key encryption password from a file (first line, trailing newline stripped).
     #[arg(long, conflicts_with = "key_password", env = "ACME_KEY_PASSWORD_FILE")]
     pub(crate) key_password_file: Option<PathBuf>,
-    /// Run a script after each challenge is ready for validation
+    /// Run a script after each challenge is ready for validation.
     #[arg(long)]
     pub(crate) on_challenge_ready: Option<PathBuf>,
-    /// Run a script after the certificate is issued and saved
+    /// Run a script after the certificate is issued and saved.
     #[arg(long)]
     pub(crate) on_cert_issued: Option<PathBuf>,
-    /// EAB Key ID from the CA (for CAs that require External Account Binding)
+    /// EAB Key ID from the CA (for CAs that require External Account Binding).
     #[arg(long, requires = "eab_hmac_key", env = "ACME_EAB_KID")]
     pub(crate) eab_kid: Option<String>,
-    /// EAB HMAC key (base64url-encoded, from the CA)
+    /// EAB HMAC key (base64url-encoded, from the CA).
     #[arg(long, requires = "eab_kid", env = "ACME_EAB_HMAC_KEY", value_parser = parse_secret_string)]
     pub(crate) eab_hmac_key: Option<secrecy::SecretString>,
-    /// Pre-authorize identifiers via newAuthz before creating the order
+    /// Pre-authorize identifiers via newAuthz before creating the order.
     #[arg(long)]
     pub(crate) pre_authorize: bool,
-    /// Use ACME Renewal Information (RFC 9773) to decide when to renew
+    /// Use ACME Renewal Information (RFC 9773) to decide when to renew.
     #[arg(long)]
     pub(crate) ari: bool,
-    /// Reissue the certificate if requested domains differ from existing cert's SANs
+    /// Reissue the certificate if requested domains differ from existing cert's SANs.
     #[arg(long)]
     pub(crate) reissue_on_mismatch: bool,
-    /// Print the certificate PEM to stdout after issuance
+    /// Print the certificate PEM to stdout after issuance.
     #[arg(long)]
     pub(crate) print_cert: bool,
-    /// Policy for dns-persist-01 records (e.g., "wildcard" for wildcard + subdomain scope)
+    /// Policy for dns-persist-01 records (e.g., "wildcard" for wildcard + subdomain scope).
     #[arg(long)]
     pub(crate) persist_policy: Option<String>,
-    /// Unix timestamp for dns-persist-01 persistUntil parameter
+    /// Unix timestamp for dns-persist-01 persistUntil parameter.
     #[arg(long)]
     pub(crate) persist_until: Option<u64>,
-    /// Certificate key algorithm (ec-p256 | ec-p384 | ed25519)
+    /// Certificate key algorithm (ec-p256 | ec-p384 | ed25519).
     #[arg(long, default_value = crate::defaults::run::CERT_KEY_ALGORITHM)]
     pub(crate) cert_key_algorithm: CertKeyAlgorithm,
-    /// Certificate profile (draft-ietf-acme-profiles-01)
+    /// Certificate profile (draft-ietf-acme-profiles-01).
     #[arg(long, env = "ACME_PROFILE")]
     pub(crate) profile: Option<String>,
     /// Overwrite the private key file even if there is no certificate yet. A renewal replaces the key without this flag.
@@ -717,7 +717,7 @@ pub(crate) struct RunArgs {
 
 /// clap value parser that wraps a password argument in [`secrecy::SecretString`]
 /// so it is zeroized on drop and cannot be accidentally logged in full.
-fn parse_secret_string(raw: &str) -> Result<secrecy::SecretString, std::convert::Infallible> {
+fn parse_secret_string(raw: &str) -> Result<secrecy::SecretString, core::convert::Infallible> {
     Ok(secrecy::SecretString::from(raw.to_owned()))
 }
 
@@ -734,8 +734,8 @@ fn parse_secret_string(raw: &str) -> Result<secrecy::SecretString, std::convert:
 /// `ArgMatches` retains raw argv/env copies internally, so the goal is "no
 /// rendered leak + minimized plaintext copies", NOT perfect zeroization of
 /// process memory.
-impl std::fmt::Debug for RunArgs {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for RunArgs {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Self {
             domains,
             contact,
@@ -810,8 +810,8 @@ impl std::fmt::Debug for RunArgs {
 #[allow(clippy::panic, clippy::expect_used)]
 mod tests {
     use super::*;
-    use anyhow::Context;
-    use clap::CommandFactory;
+    use anyhow::Context as _;
+    use clap::CommandFactory as _;
 
     /// Drift detector. If a clap `default_value*` literal is ever inlined again
     /// instead of pointing at `crate::defaults`, the const and the CLI will
@@ -915,7 +915,7 @@ mod tests {
 
     #[test]
     fn l6_account_key_password_is_secret() {
-        use secrecy::ExposeSecret;
+        use secrecy::ExposeSecret as _;
         let cli = Cli::try_parse_from([
             "acme",
             "--account-key-password",

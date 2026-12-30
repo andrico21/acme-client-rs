@@ -1,8 +1,8 @@
-//! ACME protocol types per RFC 8555
+//! ACME protocol types per RFC 8555.
 
 use std::collections::HashMap;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::sanitize::untrusted_inline;
@@ -26,7 +26,7 @@ pub(crate) enum ChallengeType {
 }
 
 impl ChallengeType {
-    pub(crate) fn as_str(&self) -> &str {
+    pub(crate) const fn as_str(&self) -> &str {
         match self {
             Self::Http01 => "http-01",
             Self::Dns01 => "dns-01",
@@ -62,8 +62,8 @@ impl From<String> for ChallengeType {
     }
 }
 
-impl std::fmt::Display for ChallengeType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ChallengeType {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             // Security: `as_str` stays lossless (equality + ACME_CHALLENGE_TYPE
             // hook value); only the human-facing rendering is scrubbed.
@@ -76,13 +76,19 @@ impl std::fmt::Display for ChallengeType {
 }
 
 impl Serialize for ChallengeType {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S>(&self, s: S) -> core::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
         s.serialize_str(self.as_str())
     }
 }
 
 impl<'de> Deserialize<'de> for ChallengeType {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D>(d: D) -> core::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
         Ok(Self::from(String::deserialize(d)?))
     }
 }
@@ -170,8 +176,8 @@ impl DnsName {
     }
 }
 
-impl std::fmt::Display for DnsName {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for DnsName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -210,7 +216,7 @@ impl TryFrom<String> for DnsName {
 #[serde(tag = "type", content = "value", rename_all = "lowercase")]
 pub(crate) enum Identifier {
     Dns(DnsName),
-    Ip(std::net::IpAddr),
+    Ip(core::net::IpAddr),
 }
 
 impl Identifier {
@@ -222,7 +228,7 @@ impl Identifier {
     /// Construct an IP identifier per RFC 8738. IPv6 is normalized to
     /// RFC 5952 form by the `IpAddr` round-trip.
     pub(crate) fn ip(value: &str) -> Result<Self> {
-        let addr: std::net::IpAddr = value
+        let addr: core::net::IpAddr = value
             .parse()
             .with_context(|| format!("not a valid IP address: {value}"))?;
         Ok(Self::Ip(addr))
@@ -243,7 +249,7 @@ impl Identifier {
             // a non-IP payload is an error, not a DNS name.
             Some(inner) => Self::ip(inner),
             None if !value.starts_with('[') && !value.ends_with(']') => {
-                if value.parse::<std::net::IpAddr>().is_ok() {
+                if value.parse::<core::net::IpAddr>().is_ok() {
                     Self::ip(value)
                 } else {
                     Self::dns(value)
@@ -255,13 +261,13 @@ impl Identifier {
 
     /// `true` if this identifier is an IP literal.
     #[cfg(test)]
-    pub(crate) fn is_ip(&self) -> bool {
+    pub(crate) const fn is_ip(&self) -> bool {
         matches!(self, Self::Ip(_))
     }
 
     /// Wire-format `type` tag (`"dns"` or `"ip"`), for JSON output, logs,
     /// and human-readable formatting.
-    pub(crate) fn type_str(&self) -> &'static str {
+    pub(crate) const fn type_str(&self) -> &'static str {
         match self {
             Self::Dns(_) => "dns",
             Self::Ip(_) => "ip",
@@ -271,10 +277,10 @@ impl Identifier {
     /// Canonical wire-format `value` string. Allocates only for IP.
     /// Use [`Identifier::as_dns`] + [`DnsName::as_str`] for zero-alloc
     /// DNS-only access.
-    pub(crate) fn value_str(&self) -> std::borrow::Cow<'_, str> {
+    pub(crate) fn value_str(&self) -> alloc::borrow::Cow<'_, str> {
         match self {
-            Self::Dns(n) => std::borrow::Cow::Borrowed(n.as_str()),
-            Self::Ip(a) => std::borrow::Cow::Owned(a.to_string()),
+            Self::Dns(n) => alloc::borrow::Cow::Borrowed(n.as_str()),
+            Self::Ip(a) => alloc::borrow::Cow::Owned(a.to_string()),
         }
     }
 
@@ -282,7 +288,7 @@ impl Identifier {
     /// returning `None` for IP identifiers. Used by DNS-only call paths
     /// that take `&DnsName` directly instead of going through
     /// [`Identifier::value_str`].
-    pub(crate) fn as_dns(&self) -> Option<&DnsName> {
+    pub(crate) const fn as_dns(&self) -> Option<&DnsName> {
         match self {
             Self::Dns(n) => Some(n),
             Self::Ip(_) => None,
@@ -290,8 +296,8 @@ impl Identifier {
     }
 }
 
-impl std::fmt::Display for Identifier {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Identifier {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Dns(n) => f.write_str(n.as_str()),
             Self::Ip(a) => write!(f, "{a}"),
@@ -407,7 +413,7 @@ fn validate_and_normalize_dns_with(input: &str, underscore: UnderscorePolicy) ->
 /// `IpAddr`'s own `FromStr`. This function remains as a no-op marker
 /// for callers that want to assert "yes, I validated this", and as the
 /// extension point for any future post-parse identifier checks.
-pub(crate) fn validate_server_identifier(_id: &Identifier) -> Result<()> {
+pub(crate) const fn validate_server_identifier(_id: &Identifier) -> Result<()> {
     Ok(())
 }
 
@@ -450,8 +456,8 @@ pub(crate) enum AccountStatus {
     Revoked,
 }
 
-impl std::fmt::Display for AccountStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for AccountStatus {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Valid => write!(f, "valid"),
             Self::Deactivated => write!(f, "deactivated"),
@@ -512,8 +518,8 @@ pub(crate) enum OrderStatus {
     Invalid,
 }
 
-impl std::fmt::Display for OrderStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for OrderStatus {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Pending => write!(f, "pending"),
             Self::Ready => write!(f, "ready"),
@@ -551,8 +557,8 @@ pub(crate) enum AuthorizationStatus {
     Revoked,
 }
 
-impl std::fmt::Display for AuthorizationStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for AuthorizationStatus {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Pending => write!(f, "pending"),
             Self::Valid => write!(f, "valid"),
@@ -591,9 +597,8 @@ impl ChallengeToken {
         }
         if s.len() > MAX_CHALLENGE_TOKEN_LEN {
             bail!(
-                "ACME challenge token is {} bytes; refusing (max {})",
-                s.len(),
-                MAX_CHALLENGE_TOKEN_LEN
+                "ACME challenge token is {} bytes; refusing (max {MAX_CHALLENGE_TOKEN_LEN})",
+                s.len()
             );
         }
         for b in s.as_bytes() {
@@ -614,8 +619,8 @@ impl ChallengeToken {
     }
 }
 
-impl std::fmt::Display for ChallengeToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ChallengeToken {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -662,8 +667,8 @@ pub(crate) enum ChallengeStatus {
     Invalid,
 }
 
-impl std::fmt::Display for ChallengeStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ChallengeStatus {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Pending => write!(f, "pending"),
             Self::Processing => write!(f, "processing"),
@@ -738,7 +743,7 @@ impl AcmeErrorType {
     /// `true` if this is the RFC 8555 §6.5 `badNonce` error, which
     /// callers must treat specially (retry the request with a fresh
     /// nonce instead of bubbling up).
-    pub fn is_bad_nonce(&self) -> bool {
+    pub const fn is_bad_nonce(&self) -> bool {
         matches!(self, Self::BadNonce)
     }
 
@@ -746,7 +751,7 @@ impl AcmeErrorType {
     ///
     /// Must NOT route through `Display`: that scrubs `Unknown` and would make
     /// the wire round-trip lossy.
-    fn wire(&self) -> std::borrow::Cow<'_, str> {
+    fn wire(&self) -> alloc::borrow::Cow<'_, str> {
         let kind = match self {
             Self::AccountDoesNotExist => "accountDoesNotExist",
             Self::AlreadyReplaced => "alreadyReplaced",
@@ -773,14 +778,14 @@ impl AcmeErrorType {
             Self::UnsupportedContact => "unsupportedContact",
             Self::UnsupportedIdentifier => "unsupportedIdentifier",
             Self::UserActionRequired => "userActionRequired",
-            Self::Unknown(s) => return std::borrow::Cow::Borrowed(s),
+            Self::Unknown(s) => return alloc::borrow::Cow::Borrowed(s),
         };
-        std::borrow::Cow::Owned(format!("{ACME_ERROR_URN_PREFIX}{kind}"))
+        alloc::borrow::Cow::Owned(format!("{ACME_ERROR_URN_PREFIX}{kind}"))
     }
 }
 
-impl std::fmt::Display for AcmeErrorType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for AcmeErrorType {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // Identity on the known URNs (all printable ASCII); scrubs `Unknown`.
         f.write_str(&untrusted_inline(&self.wire()))
     }
@@ -838,8 +843,8 @@ pub(crate) struct AcmeError {
 /// unbounded list would defeat the per-field cap.
 const MAX_RENDERED_SUBPROBLEMS: usize = 10;
 
-impl std::fmt::Display for AcmeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for AcmeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if let Some(ref detail) = self.detail {
             write!(f, "{}", untrusted_inline(detail))?;
         }
@@ -857,7 +862,7 @@ impl std::fmt::Display for AcmeError {
                 write!(f, " [{}", sp.error_type)?;
                 // Validated `DnsName` / `IpAddr` — safe verbatim, unlike its siblings.
                 if let Some(ref id) = sp.identifier {
-                    write!(f, " {}={}", id.type_str(), id)?;
+                    write!(f, " {}={id}", id.type_str())?;
                 }
                 if let Some(ref d) = sp.detail {
                     write!(f, ": {}", untrusted_inline(d))?;
@@ -988,7 +993,10 @@ mod tests {
             ChallengeType::Unknown("custom-future-01".to_owned())
         );
         assert_eq!(unknown.as_str(), "custom-future-01");
-        assert!(ChallengeType::parse_strict("custom-future-01").is_err());
+        assert!(
+            ChallengeType::parse_strict("custom-future-01").is_err(),
+            "must fail"
+        );
         Ok(())
     }
 
@@ -1012,7 +1020,7 @@ mod tests {
     #[test]
     fn dns_normalize_idn_to_punycode() -> Result<()> {
         assert_eq!(
-            validate_and_normalize_dns("café.example")?,
+            validate_and_normalize_dns("caf\u{e9}.example")?,
             "xn--caf-dma.example"
         );
         Ok(())
@@ -1029,26 +1037,32 @@ mod tests {
 
     #[test]
     fn dns_normalize_rejects_double_wildcard() -> Result<()> {
-        assert!(validate_and_normalize_dns("**.example.com").is_err());
+        assert!(
+            validate_and_normalize_dns("**.example.com").is_err(),
+            "must fail"
+        );
         Ok(())
     }
 
     #[test]
     fn dns_normalize_rejects_non_leftmost_wildcard() -> Result<()> {
-        assert!(validate_and_normalize_dns("foo.*.example.com").is_err());
+        assert!(
+            validate_and_normalize_dns("foo.*.example.com").is_err(),
+            "must fail"
+        );
         Ok(())
     }
 
     #[test]
     fn dns_normalize_rejects_bare_wildcard_dot() -> Result<()> {
-        assert!(validate_and_normalize_dns("*.").is_err());
+        assert!(validate_and_normalize_dns("*.").is_err(), "must fail");
         Ok(())
     }
 
     #[test]
     fn dns_normalize_rejects_empty() -> Result<()> {
-        assert!(validate_and_normalize_dns("").is_err());
-        assert!(validate_and_normalize_dns(".").is_err());
+        assert!(validate_and_normalize_dns("").is_err(), "must fail");
+        assert!(validate_and_normalize_dns(".").is_err(), "must fail");
         Ok(())
     }
 
@@ -1089,13 +1103,16 @@ mod tests {
 
     #[test]
     fn from_str_auto_rejects_bracketed_non_ip() {
-        assert!(Identifier::from_str_auto("[example.com]").is_err());
+        assert!(
+            Identifier::from_str_auto("[example.com]").is_err(),
+            "must fail"
+        );
     }
 
     #[test]
     fn server_identifier_accepts_normalized_dns() -> Result<()> {
         let id = Identifier::dns("example.com")?;
-        assert!(validate_server_identifier(&id).is_ok());
+        assert!(validate_server_identifier(&id).is_ok(), "must succeed");
         Ok(())
     }
 
@@ -1108,47 +1125,56 @@ mod tests {
 
     #[test]
     fn dns_constructor_rejects_dig_flag_injection() -> Result<()> {
-        assert!(Identifier::dns("-X").is_err());
+        assert!(Identifier::dns("-X").is_err(), "must fail");
         Ok(())
     }
 
     #[test]
     fn dns_constructor_rejects_shell_metacharacters() -> Result<()> {
-        assert!(Identifier::dns("foo;rm -rf /").is_err());
+        assert!(Identifier::dns("foo;rm -rf /").is_err(), "must fail");
         Ok(())
     }
 
     #[test]
     fn server_identifier_accepts_valid_ip() -> Result<()> {
         let id = Identifier::ip("192.0.2.1")?;
-        assert!(validate_server_identifier(&id).is_ok());
+        assert!(validate_server_identifier(&id).is_ok(), "must succeed");
         Ok(())
     }
 
     #[test]
     fn ip_constructor_rejects_invalid_input() -> Result<()> {
-        assert!(Identifier::ip("not-an-ip").is_err());
+        assert!(Identifier::ip("not-an-ip").is_err(), "must fail");
         Ok(())
     }
 
     #[test]
     fn deserialize_rejects_invalid_ip() -> Result<()> {
         let bad = r#"{"type":"ip","value":"not-an-ip"}"#;
-        assert!(serde_json::from_str::<Identifier>(bad).is_err());
+        assert!(
+            serde_json::from_str::<Identifier>(bad).is_err(),
+            "must fail"
+        );
         Ok(())
     }
 
     #[test]
     fn deserialize_rejects_unknown_type() -> Result<()> {
         let bad = r#"{"type":"evil","value":"anything"}"#;
-        assert!(serde_json::from_str::<Identifier>(bad).is_err());
+        assert!(
+            serde_json::from_str::<Identifier>(bad).is_err(),
+            "must fail"
+        );
         Ok(())
     }
 
     #[test]
     fn deserialize_rejects_unnormalized_dns() -> Result<()> {
         let bad = r#"{"type":"dns","value":"Example.COM"}"#;
-        assert!(serde_json::from_str::<Identifier>(bad).is_err());
+        assert!(
+            serde_json::from_str::<Identifier>(bad).is_err(),
+            "must fail"
+        );
         Ok(())
     }
 
@@ -1182,31 +1208,58 @@ mod tests {
 
     #[test]
     fn dns_normalize_rejects_label_with_leading_or_trailing_dash() -> Result<()> {
-        assert!(validate_and_normalize_dns("foo-.example").is_err());
-        assert!(validate_and_normalize_dns("foo.-bar.example").is_err());
+        assert!(
+            validate_and_normalize_dns("foo-.example").is_err(),
+            "must fail"
+        );
+        assert!(
+            validate_and_normalize_dns("foo.-bar.example").is_err(),
+            "must fail"
+        );
         Ok(())
     }
 
     #[test]
     fn dns_normalize_rejects_empty_label() -> Result<()> {
-        assert!(validate_and_normalize_dns("foo..example").is_err());
+        assert!(
+            validate_and_normalize_dns("foo..example").is_err(),
+            "must fail"
+        );
         Ok(())
     }
 
     #[test]
     fn dns_normalize_rejects_label_over_63_chars() -> Result<()> {
         let long = "a".repeat(64);
-        assert!(validate_and_normalize_dns(&format!("{long}.example")).is_err());
+        assert!(
+            validate_and_normalize_dns(&format!("{long}.example")).is_err(),
+            "must fail"
+        );
         Ok(())
     }
 
     #[test]
     fn m3_cert_identifier_ldh_only() -> Result<()> {
-        assert!(validate_and_normalize_dns("_acme-challenge.example.com").is_err());
-        assert!(validate_and_normalize_dns("_bad.example.com").is_err());
-        assert!(validate_and_normalize_dns("a_b.example.com").is_err());
-        assert!(DnsName::parse("_acme-challenge.example.com").is_err());
-        assert!(DnsName::parse_canonical("_acme-challenge.example.com").is_err());
+        assert!(
+            validate_and_normalize_dns("_acme-challenge.example.com").is_err(),
+            "must fail"
+        );
+        assert!(
+            validate_and_normalize_dns("_bad.example.com").is_err(),
+            "must fail"
+        );
+        assert!(
+            validate_and_normalize_dns("a_b.example.com").is_err(),
+            "must fail"
+        );
+        assert!(
+            DnsName::parse("_acme-challenge.example.com").is_err(),
+            "must fail"
+        );
+        assert!(
+            DnsName::parse_canonical("_acme-challenge.example.com").is_err(),
+            "must fail"
+        );
         assert_eq!(validate_and_normalize_dns("example.com")?, "example.com");
         Ok(())
     }
@@ -1314,24 +1367,27 @@ mod tests {
 
     #[test]
     fn challenge_token_parse_rejects_empty() -> Result<()> {
-        assert!(ChallengeToken::parse("").is_err());
+        assert!(ChallengeToken::parse("").is_err(), "must fail");
         Ok(())
     }
 
     #[test]
     fn challenge_token_parse_rejects_path_traversal() -> Result<()> {
-        assert!(ChallengeToken::parse("../../etc/passwd").is_err());
-        assert!(ChallengeToken::parse("a/b").is_err());
-        assert!(ChallengeToken::parse("a\\b").is_err());
+        assert!(
+            ChallengeToken::parse("../../etc/passwd").is_err(),
+            "must fail"
+        );
+        assert!(ChallengeToken::parse("a/b").is_err(), "must fail");
+        assert!(ChallengeToken::parse("a\\b").is_err(), "must fail");
         Ok(())
     }
 
     #[test]
     fn challenge_token_parse_rejects_oversize() -> Result<()> {
         let big = "a".repeat(129);
-        assert!(ChallengeToken::parse(&big).is_err());
+        assert!(ChallengeToken::parse(&big).is_err(), "must fail");
         let max = "a".repeat(128);
-        assert!(ChallengeToken::parse(&max).is_ok());
+        assert!(ChallengeToken::parse(&max).is_ok(), "must succeed");
         Ok(())
     }
 
@@ -1350,8 +1406,14 @@ mod tests {
     fn challenge_token_serde_wire_validation() -> Result<()> {
         let parsed: ChallengeToken = serde_json::from_str("\"abc-DEF_123\"")?;
         assert_eq!(parsed.as_str(), "abc-DEF_123");
-        assert!(serde_json::from_str::<ChallengeToken>("\"bad/token\"").is_err());
-        assert!(serde_json::from_str::<ChallengeToken>("\"\"").is_err());
+        assert!(
+            serde_json::from_str::<ChallengeToken>("\"bad/token\"").is_err(),
+            "must fail"
+        );
+        assert!(
+            serde_json::from_str::<ChallengeToken>("\"\"").is_err(),
+            "must fail"
+        );
         Ok(())
     }
 
@@ -1413,7 +1475,7 @@ mod tests {
 
     #[test]
     fn e2_acme_error_display_caps_the_subproblem_list() -> Result<()> {
-        let subproblems = (0..25)
+        let subproblems = (0_i32..25_i32)
             .map(|i| Subproblem {
                 error_type: AcmeErrorType::Malformed,
                 detail: Some(format!("sub{i}{HOSTILE}")),
@@ -1429,7 +1491,7 @@ mod tests {
         let s = err.to_string();
         assert!(!has_control_bytes(&s));
         assert!(
-            s.contains("… and 15 more"),
+            s.contains("\u{2026} and 15 more"),
             "list must be capped at 10: {s}"
         );
         assert!(s.contains("sub0"), "the first subproblems are kept: {s}");
@@ -1460,11 +1522,14 @@ mod tests {
     fn acme_error_subproblem_overflow_note_appears_only_past_the_cap() {
         let at_cap = subproblems(MAX_RENDERED_SUBPROBLEMS).to_string();
         assert!(
-            !at_cap.contains("… and"),
+            !at_cap.contains("\u{2026} and"),
             "exactly the cap renders no overflow note: {at_cap}"
         );
         let over = subproblems(MAX_RENDERED_SUBPROBLEMS + 1).to_string();
-        assert!(over.contains("… and 1 more"), "one past the cap: {over}");
+        assert!(
+            over.contains("\u{2026} and 1 more"),
+            "one past the cap: {over}"
+        );
     }
 
     #[test]
@@ -1497,7 +1562,11 @@ mod tests {
             ("unsupportedIdentifier", E::UnsupportedIdentifier),
             ("userActionRequired", E::UserActionRequired),
         ];
-        assert_eq!(table.len(), 25, "24 from RFC 8555 §6.7, 1 from RFC 9773");
+        assert_eq!(
+            table.len(),
+            25,
+            "24 from RFC 8555 \u{a7}6.7, 1 from RFC 9773"
+        );
 
         for (kind, variant) in table {
             let urn = format!("{ACME_ERROR_URN_PREFIX}{kind}");
@@ -1566,7 +1635,7 @@ mod tests {
         let ok = format!("{}.example", "a".repeat(63));
         assert!(
             validate_and_normalize_dns(&ok).is_ok(),
-            "a 63-octet label is legal (RFC 1034 §3.1)"
+            "a 63-octet label is legal (RFC 1034 \u{a7}3.1)"
         );
         let bad = format!("{}.example", "a".repeat(64));
         assert!(validate_and_normalize_dns(&bad).is_err(), "64 exceeds it");
@@ -1603,13 +1672,13 @@ mod proptests {
     proptest! {
         #[test]
         fn dns_validation_never_panics(s in arb_string()) {
-            let _ = validate_and_normalize_dns(&s);
-            let _ = validate_and_normalize_record_name(&s);
+            let _unused = validate_and_normalize_dns(&s);
+            let _unused = validate_and_normalize_record_name(&s);
         }
 
         #[test]
         fn identifier_auto_detection_never_panics(s in arb_string()) {
-            let _ = Identifier::from_str_auto(&s);
+            let _unused = Identifier::from_str_auto(&s);
         }
 
         #[test]

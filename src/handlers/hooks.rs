@@ -16,7 +16,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context as _, Result, bail};
 
 use crate::defaults::hooks::HOOK_TIMEOUT;
 use crate::hook_check::{HookCheck, check_hook_path};
@@ -244,7 +244,7 @@ pub(crate) async fn run_dns_hook_cleanup_silent(
         .env("ACME_TXT_NAME", txt_name.as_str())
         .env("ACME_TXT_VALUE", txt_value)
         .env("ACME_ACTION", "cleanup");
-    let _ = tokio::time::timeout(HOOK_TIMEOUT, cmd.status()).await;
+    let _unused = tokio::time::timeout(HOOK_TIMEOUT, cmd.status()).await;
 }
 
 #[cfg(test)]
@@ -256,7 +256,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn scrub_async_removes_secret_env_set_on_command() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
 
         let tmp = tempfile::tempdir()?;
         let log = tmp.path().join("env.log");
@@ -290,7 +290,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn run_hook_times_out_on_hung_script() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
 
         let tmp = tempfile::tempdir()?;
         let script = tmp.path().join("hang.sh");
@@ -302,11 +302,11 @@ mod tests {
         scrub_async(&mut cmd);
 
         let mut child = cmd.spawn()?;
-        let res = tokio::time::timeout(std::time::Duration::from_millis(150), child.wait()).await;
+        let res = tokio::time::timeout(core::time::Duration::from_millis(150), child.wait()).await;
         assert!(res.is_err(), "hung script should not finish within 150ms");
 
         child.kill().await?;
-        let _ = child.wait().await;
+        let _unused = child.wait().await;
         Ok(())
     }
 
@@ -316,7 +316,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn w8_revalidation_rejects_post_preflight_chmod_in_default_mode() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
 
         let tmp = tempfile::tempdir()?;
         std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755))?;
@@ -349,7 +349,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn w8_revalidation_warns_and_proceeds_in_unsafe_mode() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
 
         let tmp = tempfile::tempdir()?;
         std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755))?;

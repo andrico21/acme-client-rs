@@ -1,6 +1,6 @@
 //! Challenge-helper subcommands (serve-http-01, show-dns-01, show-dns-persist-01, pre-authorize).
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 
 use crate::account_key::{load_account_key_with_password, resolve_account_key_password};
 use crate::cli::Cli;
@@ -58,13 +58,13 @@ pub(crate) async fn cmd_serve_http01(
         // challenge file must keep existing for the CA to validate, so killing
         // the server would be worse than waiting. Ctrl-C remains the exit.
         if crate::output::is_silent() || crate::output::stdout_dead() {
-            let _ = tokio::signal::ctrl_c().await;
+            let _unused = tokio::signal::ctrl_c().await;
         } else {
             outln!("Press Enter after validation to clean up...");
             super::wait_for_enter().await?;
         }
         let file_for_cleanup = file.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        let _unused = tokio::task::spawn_blocking(move || {
             crate::challenge::http01::cleanup_challenge_file(&file_for_cleanup);
         })
         .await;

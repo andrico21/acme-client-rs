@@ -4,8 +4,8 @@
 //! See module-level SSRF documentation in `client/mod.rs` for how this
 //! layer composes with the connect-time `SsrfSafeResolver`.
 
-use anyhow::{Context, Result, bail};
-use std::net::IpAddr;
+use anyhow::{Context as _, Result, bail};
+use core::net::IpAddr;
 use tracing::warn;
 
 use super::net_policy::{NetworkPolicy, TlsPolicy, is_private_or_special_ip};
@@ -94,7 +94,7 @@ pub(crate) fn validate_acme_url(url: &str, tls: TlsPolicy, net: NetworkPolicy) -
 pub(crate) fn validate_directory_url(url: &str, tls: TlsPolicy, net: NetworkPolicy) -> Result<()> {
     validate_acme_url(url, tls, net).with_context(|| format!("invalid directory URL {url:?}"))?;
     if reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "http") {
-        warn!("Using plain http:// for ACME directory (loopback only) — TESTING USE ONLY");
+        warn!("Using plain http:// for ACME directory (loopback only) \u{2014} TESTING USE ONLY");
     }
     Ok(())
 }
@@ -235,7 +235,8 @@ mod tests {
                 TlsPolicy::RequireHttps,
                 NetworkPolicy::PublicOnly
             )
-            .is_ok()
+            .is_ok(),
+            "must succeed"
         );
         Ok(())
     }
@@ -307,7 +308,8 @@ mod tests {
                 TlsPolicy::RequireHttps,
                 NetworkPolicy::AllowPrivate
             )
-            .is_ok()
+            .is_ok(),
+            "must succeed"
         );
         Ok(())
     }
@@ -343,7 +345,8 @@ mod tests {
                 TlsPolicy::RequireHttps,
                 NetworkPolicy::AllowPrivate
             )
-            .is_ok()
+            .is_ok(),
+            "must succeed"
         );
         Ok(())
     }
@@ -381,7 +384,8 @@ mod tests {
         let just_ok = format!("{host}{}", "a".repeat(pad_len));
         assert_eq!(just_ok.len(), MAX_ACME_URL_LEN);
         assert!(
-            validate_acme_url(&just_ok, TlsPolicy::RequireHttps, NetworkPolicy::PublicOnly).is_ok()
+            validate_acme_url(&just_ok, TlsPolicy::RequireHttps, NetworkPolicy::PublicOnly).is_ok(),
+            "must succeed"
         );
         let too_long = format!("{host}{}", "a".repeat(pad_len + 1));
         assert!(
@@ -421,7 +425,7 @@ mod tests {
             "_acme.example.com",
             "example.com.",
             "",
-            "café.example",
+            "caf\u{e9}.example",
         ] {
             assert!(
                 validate_issuer_domain_name(d).is_err(),
@@ -434,16 +438,25 @@ mod tests {
     #[test]
     fn validate_issuer_domain_name_enforces_length() -> Result<()> {
         let too_long = format!("{}.example", "a".repeat(250));
-        assert!(validate_issuer_domain_name(&too_long).is_err());
+        assert!(validate_issuer_domain_name(&too_long).is_err(), "must fail");
         let too_long_label = format!("{}.example", "a".repeat(64));
-        assert!(validate_issuer_domain_name(&too_long_label).is_err());
+        assert!(
+            validate_issuer_domain_name(&too_long_label).is_err(),
+            "must fail"
+        );
         Ok(())
     }
 
     #[test]
     fn validate_account_uri_accepts_https_and_http() -> Result<()> {
-        assert!(validate_account_uri("https://acme.example/acct/123").is_ok());
-        assert!(validate_account_uri("http://acme.example/acct/123").is_ok());
+        assert!(
+            validate_account_uri("https://acme.example/acct/123").is_ok(),
+            "must succeed"
+        );
+        assert!(
+            validate_account_uri("http://acme.example/acct/123").is_ok(),
+            "must succeed"
+        );
         Ok(())
     }
 
@@ -458,7 +471,7 @@ mod tests {
             "https://acme.example/acct/1#frag",
             "not-a-url",
             "",
-            "https://acmé.example/acct/1",
+            "https://acm\u{e9}.example/acct/1",
         ] {
             assert!(validate_account_uri(u).is_err(), "{u:?} must be rejected");
         }
@@ -468,7 +481,10 @@ mod tests {
     #[test]
     fn validate_account_uri_accepts_percent_encoded_semicolon() -> Result<()> {
         // DNS TXT parsers split on literal `;`, not on `%3B`.
-        assert!(validate_account_uri("https://acme.example/acct/1%3Bx").is_ok());
+        assert!(
+            validate_account_uri("https://acme.example/acct/1%3Bx").is_ok(),
+            "must succeed"
+        );
         Ok(())
     }
 
@@ -487,7 +503,7 @@ mod tests {
             "wild card",
             "wild\nard",
             "wild\x7fard",
-            "wildcardé",
+            "wildcard\u{e9}",
             "",
         ] {
             assert!(

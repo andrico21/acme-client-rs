@@ -5,7 +5,7 @@
 //! (optionally encrypted) private key to disk. Fires the `--on-cert-issued`
 //! hook last.
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 use tracing::info;
 
 use crate::client::AcmeClient;
@@ -54,7 +54,7 @@ async fn submit_csr(
 ) -> Result<(Order, zeroize::Zeroizing<String>)> {
     info!(
         "Step {}: Finalizing order",
-        if ctx.pre_authorize { 5 } else { 4 }
+        if ctx.pre_authorize { 5_i32 } else { 4_i32 }
     );
     // CSR generation involves RSA/ECDSA keygen (hundreds of ms for RSA-4096),
     // so it MUST run on the blocking pool, not the async runtime.
@@ -88,7 +88,7 @@ async fn poll_until_issued(
 ) -> Result<Order> {
     info!(
         "Step {}: Waiting for certificate issuance",
-        if ctx.pre_authorize { 6 } else { 5 }
+        if ctx.pre_authorize { 6_i32 } else { 5_i32 }
     );
     let poll_timeout = crate::defaults::polling::ORDER_POLL_TIMEOUT;
     let order = tokio::time::timeout(poll_timeout, async {
@@ -165,7 +165,7 @@ async fn download_certificate(
 ) -> Result<Issued> {
     info!(
         "Step {}: Downloading certificate",
-        if ctx.pre_authorize { 7 } else { 6 }
+        if ctx.pre_authorize { 7_i32 } else { 6_i32 }
     );
     let cert_url = order
         .certificate
@@ -209,7 +209,7 @@ async fn encode_key_bytes(
     let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(password) = password {
         let key_pem_owned = key_pem;
         let encrypted = tokio::task::spawn_blocking(move || {
-            use secrecy::ExposeSecret;
+            use secrecy::ExposeSecret as _;
             encrypt_private_key(&key_pem_owned, password.expose_secret()).map(String::into_bytes)
         })
         .await

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 
 /// Parse a PEM certificate and return the number of days until expiry.
 // cancel-safe: reads cert from disk + parses. Pure read.
@@ -22,8 +22,10 @@ pub(crate) async fn cert_days_remaining(path: &std::path::Path) -> Result<i64> {
 // cancel-safe: reads cert from disk + parses SAN list. Pure read.
 pub(crate) async fn cert_san_identifiers(
     path: &std::path::Path,
-) -> Result<std::collections::BTreeSet<String>> {
-    use x509_parser::prelude::*;
+) -> Result<alloc::collections::BTreeSet<String>> {
+    use x509_parser::prelude::{
+        FromDer as _, GeneralName, ParsedExtension, X509Certificate, oid_registry,
+    };
 
     let pem_data = tokio::fs::read_to_string(path)
         .await
@@ -32,7 +34,7 @@ pub(crate) async fn cert_san_identifiers(
     let (_, cert) = X509Certificate::from_der(parsed.contents())
         .map_err(|e| anyhow::anyhow!("failed to parse X.509 certificate: {e}"))?;
 
-    let mut ids = std::collections::BTreeSet::new();
+    let mut ids = alloc::collections::BTreeSet::new();
 
     let Some(san_ext) = cert
         .extensions()
@@ -73,11 +75,11 @@ pub(crate) async fn cert_san_identifiers(
 ///
 /// Per RFC 5280 §4.2.1.6, SAN iPAddress is exactly 4 octets (IPv4) or 16 octets
 /// (IPv6). Anything else is malformed and ignored.
-fn decode_san_ip(bytes: &[u8]) -> Option<std::net::IpAddr> {
+fn decode_san_ip(bytes: &[u8]) -> Option<core::net::IpAddr> {
     if let Ok(octets) = <[u8; 4]>::try_from(bytes) {
-        Some(std::net::IpAddr::V4(std::net::Ipv4Addr::from(octets)))
+        Some(core::net::IpAddr::V4(core::net::Ipv4Addr::from(octets)))
     } else if let Ok(octets) = <[u8; 16]>::try_from(bytes) {
-        Some(std::net::IpAddr::V6(std::net::Ipv6Addr::from(octets)))
+        Some(core::net::IpAddr::V6(core::net::Ipv6Addr::from(octets)))
     } else {
         None
     }
@@ -89,7 +91,7 @@ pub(crate) fn normalize_identifier(value: &str) -> String {
     // not used: an unbalanced bracket is not an IP, falls through to the DNS
     // branch, and compares unequal — a malformed SAN must not abort a renewal.
     let candidate = value.strip_circumfix("[", "]").unwrap_or(value);
-    if let Ok(ip) = candidate.parse::<std::net::IpAddr>() {
+    if let Ok(ip) = candidate.parse::<core::net::IpAddr>() {
         ip.to_string()
     } else {
         value.to_lowercase()
@@ -99,8 +101,8 @@ pub(crate) fn normalize_identifier(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::decode_san_ip;
-    use anyhow::Context;
-    use std::net::IpAddr;
+    use anyhow::Context as _;
+    use core::net::IpAddr;
 
     #[test]
     fn decode_san_ip_v4() -> anyhow::Result<()> {

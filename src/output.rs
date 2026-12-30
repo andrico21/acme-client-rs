@@ -20,8 +20,8 @@
 #![allow(clippy::print_stdout)]
 
 #[cfg(test)]
-use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use core::future::Future;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Process-global suppression flag for all user-facing stdout.
 ///
@@ -60,7 +60,7 @@ pub(crate) fn stdout_dead() -> bool {
 /// a thread-local capture buffer, when installed, receives the text instead of
 /// stdout. Release builds outside tests take neither path.
 #[doc(hidden)]
-pub(crate) fn __write(args: std::fmt::Arguments<'_>, newline: bool) {
+pub(crate) fn __write(args: core::fmt::Arguments<'_>, newline: bool) {
     if is_silent() || stdout_dead() {
         return;
     }
@@ -132,7 +132,7 @@ fn latch_broken_pipe(res: std::io::Result<()>) {
 /// directly on the calling thread.
 #[cfg(test)]
 mod capture {
-    use std::cell::RefCell;
+    use core::cell::RefCell;
 
     thread_local! {
         static BUFFER: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -208,7 +208,7 @@ macro_rules! out {
 #[cfg(test)]
 mod tests {
     use super::{STDOUT_DEAD, is_silent, set_silent, stdout_dead};
-    use std::sync::atomic::Ordering;
+    use core::sync::atomic::Ordering;
 
     #[test]
     fn m7_set_silent_toggles_global_suppression() {

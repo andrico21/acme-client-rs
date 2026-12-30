@@ -4,14 +4,14 @@
 //! (`is_private_or_special_ip`) live here so URL validation and the
 //! connect-time DNS resolver can share them without circular imports.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Classify an IP as "must not be reached by an ACME client" unless the
 /// operator explicitly opted in. Covers loopback, RFC1918, link-local
 /// (incl. cloud metadata at 169.254.169.254), CGNAT, multicast, broadcast,
 /// reserved/documentation ranges, IPv6 loopback/ULA/link-local/multicast,
 /// and IPv4-mapped IPv6 (a common SSRF bypass).
-pub(crate) fn is_private_or_special_ip(ip: IpAddr) -> bool {
+pub(crate) const fn is_private_or_special_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_private_or_special_ipv4(v4),
         IpAddr::V6(v6) => {
@@ -23,7 +23,7 @@ pub(crate) fn is_private_or_special_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn is_private_or_special_ipv4(ip: Ipv4Addr) -> bool {
+const fn is_private_or_special_ipv4(ip: Ipv4Addr) -> bool {
     if ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
@@ -54,7 +54,7 @@ fn is_private_or_special_ipv4(ip: Ipv4Addr) -> bool {
     false
 }
 
-fn is_private_or_special_ipv6(ip: Ipv6Addr) -> bool {
+const fn is_private_or_special_ipv6(ip: Ipv6Addr) -> bool {
     if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
         return true;
     }
@@ -84,7 +84,7 @@ fn is_private_or_special_ipv6(ip: Ipv6Addr) -> bool {
     false
 }
 
-fn embedded_ipv4(s: [u16; 8]) -> Ipv4Addr {
+const fn embedded_ipv4(s: [u16; 8]) -> Ipv4Addr {
     Ipv4Addr::new(
         (s[6] >> 8) as u8,
         (s[6] & 0xff) as u8,
@@ -115,7 +115,7 @@ pub(crate) enum NetworkPolicy {
 }
 
 impl TlsPolicy {
-    pub(crate) fn from_insecure(insecure: bool) -> Self {
+    pub(crate) const fn from_insecure(insecure: bool) -> Self {
         if insecure {
             Self::AllowHttpLoopback
         } else {
@@ -123,13 +123,13 @@ impl TlsPolicy {
         }
     }
 
-    pub(crate) fn accepts_invalid_certs(self) -> bool {
+    pub(crate) const fn accepts_invalid_certs(self) -> bool {
         matches!(self, Self::AllowHttpLoopback)
     }
 }
 
 impl NetworkPolicy {
-    pub(crate) fn from_allow_private(allow_private: bool) -> Self {
+    pub(crate) const fn from_allow_private(allow_private: bool) -> Self {
         if allow_private {
             Self::AllowPrivate
         } else {
@@ -137,7 +137,7 @@ impl NetworkPolicy {
         }
     }
 
-    pub(crate) fn allows_private(self) -> bool {
+    pub(crate) const fn allows_private(self) -> bool {
         matches!(self, Self::AllowPrivate)
     }
 }
@@ -152,7 +152,7 @@ pub(crate) struct NetFlags {
 /// Build (tls, network) policy pair from the CLI flags as a single call. The
 /// canonical conversion used by every handler — keeps the bool→enum hop in one
 /// place so call sites read `let (tls, net) = policies_from_cli_flags(...)`.
-pub(crate) fn policies_from_cli_flags(flags: NetFlags) -> (TlsPolicy, NetworkPolicy) {
+pub(crate) const fn policies_from_cli_flags(flags: NetFlags) -> (TlsPolicy, NetworkPolicy) {
     let tls = TlsPolicy::from_insecure(flags.insecure);
     // --insecure implies private/loopback access: validate_acme_url and the
     // CLI docs both promise this, but the connect-time SsrfSafeResolver only

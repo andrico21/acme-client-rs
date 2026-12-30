@@ -21,8 +21,8 @@
 //! dropped *without* `complete` leaves its action registered, so an early
 //! cancel still cleans up — de-registration is opt-in and failure-safe.
 
+use alloc::sync::Arc;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::Mutex;
 
 use crate::challenge;
@@ -126,7 +126,7 @@ impl CleanupRegistry {
     pub(crate) fn run_all_sync(&self, unsafe_hooks: bool) {
         let actions = {
             let mut guard = self.lock_recover();
-            std::mem::take(&mut guard.actions)
+            core::mem::take(&mut guard.actions)
         };
         for (_, action) in actions {
             run_one(&action, unsafe_hooks);
@@ -179,7 +179,7 @@ fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
 /// happens either outside the runtime after a Ctrl-C or on a runtime thread
 /// from the top-level error path. In the latter case it blocks that thread
 /// for the duration of the hook, which is acceptable at process exit.
-fn run_hook_bounded(cmd: &mut std::process::Command, timeout: std::time::Duration) {
+fn run_hook_bounded(cmd: &mut std::process::Command, timeout: core::time::Duration) {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -194,11 +194,11 @@ fn run_hook_bounded(cmd: &mut std::process::Command, timeout: std::time::Duratio
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
                     tracing::warn!("cleanup hook exceeded timeout {timeout:?}; killing child");
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    let _unused = child.kill();
+                    let _unused = child.wait();
                     return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(core::time::Duration::from_millis(100));
             }
             Err(e) => {
                 tracing::warn!("cleanup hook wait failed: {e}");
@@ -213,7 +213,7 @@ mod tests {
     #![allow(clippy::expect_used, clippy::panic)]
 
     use super::*;
-    use std::io::Write;
+    use std::io::Write as _;
 
     #[test]
     fn run_all_sync_removes_http_challenge_file() -> anyhow::Result<()> {
@@ -233,7 +233,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_all_sync_invokes_dns_hook_with_cleanup_action() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
 
         let tmp = tempfile::tempdir()?;
         let log = tmp.path().join("hook.log");
@@ -272,7 +272,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_one_refuses_hook_made_world_writable_after_registration() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
 
         let tmp = tempfile::tempdir()?;
         let log = tmp.path().join("hook.log");
@@ -304,7 +304,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_one_runs_world_writable_hook_under_unsafe_hooks() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
 
         let tmp = tempfile::tempdir()?;
         let log = tmp.path().join("hook.log");
@@ -370,7 +370,7 @@ mod tests {
 
         let reg = CleanupRegistry::new();
         let poisoner = reg.clone();
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _unused = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             let _guard = poisoner.inner.lock().expect("lock");
             panic!("poison the mutex");
         }));
@@ -388,10 +388,10 @@ mod tests {
         let start = std::time::Instant::now();
         let mut cmd = std::process::Command::new("sleep");
         cmd.arg("60");
-        run_hook_bounded(&mut cmd, std::time::Duration::from_secs(1));
+        run_hook_bounded(&mut cmd, core::time::Duration::from_secs(1));
         let elapsed = start.elapsed();
         assert!(
-            elapsed < std::time::Duration::from_secs(5),
+            elapsed < core::time::Duration::from_secs(5),
             "hung hook must be killed at the deadline, took {elapsed:?}"
         );
     }

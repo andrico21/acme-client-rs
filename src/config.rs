@@ -1,7 +1,7 @@
-use std::num::NonZeroUsize;
+use core::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 use secrecy::SecretString;
 use serde::Deserialize;
 
@@ -150,7 +150,7 @@ impl Config {
 // ── Self-documented template ────────────────────────────────────────────────
 
 /// Return a fully commented TOML config template.
-pub(crate) fn generate_template() -> &'static str {
+pub(crate) const fn generate_template() -> &'static str {
     include_str!("../acme-client-rs.toml.example")
 }
 
