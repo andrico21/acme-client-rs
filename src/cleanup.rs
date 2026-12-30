@@ -196,12 +196,12 @@ fn run_hook_bounded(cmd: &mut Command, timeout: Duration) {
             return;
         }
     };
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(_)) => return,
             Ok(None) => {
-                if Instant::now() >= deadline {
+                if started.elapsed() >= timeout {
                     tracing::warn!("cleanup hook exceeded timeout {timeout:?}; killing child");
                     let _unused = child.kill();
                     let _unused = child.wait();

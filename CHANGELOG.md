@@ -28,6 +28,8 @@ are documented only in git history and GitHub releases.
 
 ### Fixed
 
+- A very large `--challenge-timeout` or `--dns-wait` no longer makes the client
+  panic.
 - **MIPS binaries crashed on first network use** with "No rustls crypto provider
   is configured". They are now built with the new `tls-ring` Cargo feature.
 - **`--cert-key-algorithm ec-p256` created P-384 keys in 2.5.4.** Only 2.5.4 is

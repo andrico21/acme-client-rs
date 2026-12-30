@@ -16,12 +16,11 @@ use crate::challenge::tlsalpn01;
 use crate::cleanup::CleanupAction;
 use crate::cleanup::CleanupHandle;
 use crate::defaults::polling;
+use crate::handlers::run_flow::deadline::Deadline;
 use crate::types::Challenge;
 use crate::types::DnsName;
 use anyhow::{Context as _, Result};
-use core::time::Duration;
 use std::path::PathBuf;
-use std::time::Instant;
 use tokio::task;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
@@ -312,8 +311,8 @@ async fn wait_for_dns_propagation(
     timeout_secs: u64,
 ) -> Result<()> {
     info!("Waiting up to {timeout_secs}s for DNS TXT propagation...");
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-    while Instant::now() < deadline {
+    let deadline = Deadline::after_secs(timeout_secs);
+    while deadline.remaining().is_some() {
         if super::super::super::dns_txt_check(ctx.dns_checker().await?, txt_name, txt_value).await?
         {
             info!("DNS TXT record found");

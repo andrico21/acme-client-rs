@@ -10,6 +10,7 @@ use crate::challenge::dns_persist01;
 use crate::challenge::dns01;
 use crate::cleanup::CleanupAction;
 use crate::defaults::polling;
+use crate::handlers::run_flow::deadline::Deadline;
 use crate::types::Authorization;
 use crate::types::Challenge;
 use crate::types::ChallengeToken;
@@ -18,7 +19,6 @@ use alloc::sync::Arc;
 use anyhow::{Context as _, Result};
 use core::time::Duration;
 use std::path::Path;
-use std::time::Instant;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
@@ -279,8 +279,8 @@ async fn wait_for_propagation(
                     .acquire()
                     .await
                     .map_err(|_| anyhow::anyhow!("DNS propagation semaphore closed"))?;
-                let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-                while Instant::now() < deadline {
+                let deadline = Deadline::after_secs(timeout_secs);
+                while deadline.remaining().is_some() {
                     match dns_txt_check(&checker, &name, &value).await {
                         Ok(true) => return Ok((domain, true)),
                         #[allow(clippy::match_same_arms)]
@@ -405,13 +405,10 @@ async fn poll_one_authorization_until_valid(
     authz_url: &url::Url,
     domain: &DnsName,
 ) -> Result<()> {
-    let poll_deadline = Instant::now() + Duration::from_secs(ctx.challenge_timeout);
+    let deadline = Deadline::after_secs(ctx.challenge_timeout);
     let mut retry_after: Option<Duration> = None;
     loop {
-        let remaining = poll_deadline
-            .checked_duration_since(Instant::now())
-            .filter(|r| !r.is_zero());
-        let Some(remaining) = remaining else {
+        let Some(remaining) = deadline.remaining() else {
             anyhow::bail!(
                 "authorization for {domain} did not complete within {}s",
                 ctx.challenge_timeout
