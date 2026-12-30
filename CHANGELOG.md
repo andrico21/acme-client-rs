@@ -29,6 +29,8 @@ are documented only in git history and GitHub releases.
 
 ### Fixed
 
+- `--cert-key-algorithm` in `--help` now marks `ec-p384` as the default
+  instead of `ec-p256`.
 - **`--reuse-key` pointing at the account key was accepted and used as the
   certificate key.** It is now refused before anything is ordered, as
   RFC 8555 §11.1 requires; reuse a separate key file instead.
