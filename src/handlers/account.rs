@@ -94,11 +94,8 @@ pub(crate) async fn cmd_account(
     eab_hmac_key: Option<secrecy::SecretString>,
 ) -> Result<()> {
     let mut client = build_client(cli).await?;
-    let contact = if contact.is_empty() {
-        None
-    } else {
-        Some(contact.into_iter().map(|c| format!("mailto:{c}")).collect())
-    };
+    let contact_urls =
+        (!contact.is_empty()).then(|| contact.into_iter().map(|c| format!("mailto:{c}")).collect());
     let eab = parse_eab(
         eab_kid,
         eab_hmac_key
@@ -106,7 +103,9 @@ pub(crate) async fn cmd_account(
             .map(<secrecy::SecretString as secrecy::ExposeSecret<str>>::expose_secret),
     )?;
     let eab_ref = eab.as_ref().map(|(kid, key)| (kid.as_str(), key));
-    let account = client.create_account(contact, agree_tos, eab_ref).await?;
+    let account = client
+        .create_account(contact_urls, agree_tos, eab_ref)
+        .await?;
     super::emit_result(
         cli,
         || {

@@ -52,7 +52,7 @@ struct DnsChallengeCleanup {
 // NOT cancel-safe: creates ACME authorizations, provisions local/DNS/TLS
 // challenge material, and signals CA validation. Registered cleanup covers
 // SIGINT best-effort rollback, not arbitrary future cancellation.
-pub(super) async fn preauthorize(ctx: &mut RunContext<'_>, client: &mut AcmeClient) -> Result<()> {
+pub(super) async fn preauthorize(ctx: &RunContext<'_>, client: &mut AcmeClient) -> Result<()> {
     info!("Step 2: Pre-authorizing identifiers via newAuthz");
     let ids: Vec<Identifier> = ctx
         .domains
@@ -279,12 +279,11 @@ async fn provision_preauth_dns_persist01(
             "dns-persist-01 challenges are not supported for IP identifiers ({domain_display})"
         )
     })?;
-    let issuer_names =
-        issuer_names.context("dns-persist-01 challenge has no issuer-domain-names")?;
-    if issuer_names.is_empty() || issuer_names.len() > 10 {
+    let issuers = issuer_names.context("dns-persist-01 challenge has no issuer-domain-names")?;
+    if issuers.is_empty() || issuers.len() > 10 {
         anyhow::bail!("malformed dns-persist-01: issuer-domain-names must have 1-10 entries");
     }
-    let primary_issuer = issuer_names
+    let primary_issuer = issuers
         .first()
         .context("dns-persist-01 issuer-domain-names is empty")?;
     let account_uri = client
@@ -310,7 +309,7 @@ async fn provision_preauth_dns_persist01(
         if !ctx.silent {
             dns_persist01::print_instructions(
                 dns,
-                issuer_names,
+                issuers,
                 &account_uri,
                 ctx.persist_policy,
                 ctx.persist_until,
@@ -417,7 +416,8 @@ async fn poll_preauth_until_valid(
                 cleanup_preauth_challenge(ctx, cleanup).await;
                 let detail = ch.error.as_ref().map_or_default(|e| format!(": {e}"));
                 anyhow::bail!("challenge validation failed for {domain_display}{detail}");
-            } else if let Some(ref err) = ch.error {
+            }
+            if let Some(err) = &ch.error {
                 tracing::debug!(
                     "Challenge has error but status is {} (will keep polling): {err}",
                     ch.status
@@ -453,7 +453,7 @@ async fn poll_preauth_until_valid(
 // `complete`, the DNS cleanup action remains registered for SIGINT cleanup.
 async fn cleanup_preauth_challenge(ctx: &RunContext<'_>, cleanup: &mut ChallengeCleanup) {
     // Clean up DNS hook if applicable (dns-01 and dns-persist-01)
-    if let Some(ref dns_cleanup) = cleanup.dns_cleanup
+    if let Some(dns_cleanup) = &cleanup.dns_cleanup
         && let Some(hook) = ctx.dns_hook
     {
         run_dns_hook_cleanup_logged(
@@ -471,7 +471,7 @@ async fn cleanup_preauth_challenge(ctx: &RunContext<'_>, cleanup: &mut Challenge
     if let Some(handle) = cleanup.serve_task.take() {
         handle.abort();
     }
-    if let Some(ref f) = cleanup.challenge_file {
+    if let Some(f) = &cleanup.challenge_file {
         http01::cleanup_challenge_file(f);
     }
     if let Some(handle) = cleanup.http_cleanup_handle.take() {
@@ -511,6 +511,8 @@ async fn wait_for_dns_txt_propagation(
     } else if ctx.dns_hook.is_none() && !ctx.silent {
         outln!("Press Enter once the record has propagated...");
         wait_for_enter().await?;
+    } else {
+        // A hook published the record, or nobody is there to press Enter.
     }
     Ok(())
 }

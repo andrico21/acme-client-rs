@@ -42,7 +42,7 @@ fn leaf_pem() -> Result<String> {
 
     let mut leaf = CertificateParams::new(vec!["example.com".to_owned()])?;
     leaf.use_authority_key_identifier_extension = true;
-    leaf.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(60);
+    leaf.not_after = time::OffsetDateTime::now_utc().saturating_add(time::Duration::days(60));
     Ok(leaf
         .signed_by(&KeyPair::generate_for(algorithm)?, &issuer)?
         .pem())
@@ -224,10 +224,38 @@ impl Flow {
         argv.push("example.com".to_owned());
 
         let cli = <Cli as clap::Parser>::try_parse_from(argv)?;
+        let Commands::Run(run_args) = &cli.command else {
+            anyhow::bail!("not a `run` command");
+        };
+        cmd_run(&cli, run_args, &CleanupRegistry::new()).await
+    }
+
+    /// Save a new pair with [`torn_write`] and return the error text.
+    async fn save_with_torn_write(&self) -> Result<String> {
+        let cli = <Cli as clap::Parser>::try_parse_from([
+            "acme-client-rs",
+            "run",
+            "--cert-output",
+            &self.path("cert.pem").display().to_string(),
+            "--key-output",
+            &self.path("key.pem").display().to_string(),
+            "example.com",
+        ])?;
         let Commands::Run(args) = &cli.command else {
             anyhow::bail!("not a `run` command");
         };
-        cmd_run(&cli, args, &CleanupRegistry::new()).await
+        let registry = CleanupRegistry::new();
+        let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
+        let mut ctx = RunContext::build(&cli, args, challenge, &registry)?;
+        ctx.replacing_existing = self.path("cert.pem").exists();
+        let issued = Issued {
+            pem: self.issued.clone(),
+            recovery: "RECOVERY COMMAND".to_owned(),
+        };
+        let key = zeroize::Zeroizing::new(NEW_KEY.as_bytes().to_vec());
+        Ok(error_of(
+            persist_pair(&ctx, key, &issued, torn_write).await.map(drop),
+        ))
     }
 
     /// The payload of every `newOrder` request, oldest first.
@@ -314,7 +342,7 @@ async fn renewal_overwrites_existing_key_without_force() -> Result<()> {
 async fn unwritable_cert_output_refused_before_order() -> Result<()> {
     let flow = Flow::new().await?;
     let dir = flow.path("cert-dir");
-    fs::create_dir(&dir)?;
+    fs::create_dir_all(&dir)?;
     let err = error_of(flow.run_to(&dir, &flow.path("key.pem"), &[]).await);
     assert!(err.contains("--cert-output"), "{err}");
     assert!(flow.orders()?.is_empty(), "no order may be placed");
@@ -386,36 +414,6 @@ const NEW_KEY: &str = "new key, not a real one\n";
 fn torn_write(path: &Path, _pem: &[u8]) -> io::Result<()> {
     fs::write(path, "torn")?;
     Err(io::Error::other("disk full"))
-}
-
-impl Flow {
-    /// Save a new pair with [`torn_write`] and return the error text.
-    async fn save_with_torn_write(&self) -> Result<String> {
-        let cli = <Cli as clap::Parser>::try_parse_from([
-            "acme-client-rs",
-            "run",
-            "--cert-output",
-            &self.path("cert.pem").display().to_string(),
-            "--key-output",
-            &self.path("key.pem").display().to_string(),
-            "example.com",
-        ])?;
-        let Commands::Run(args) = &cli.command else {
-            anyhow::bail!("not a `run` command");
-        };
-        let registry = CleanupRegistry::new();
-        let challenge = ChallengeType::parse_strict(&args.challenge_type)?;
-        let mut ctx = RunContext::build(&cli, args, challenge, &registry)?;
-        ctx.replacing_existing = self.path("cert.pem").exists();
-        let issued = Issued {
-            pem: self.issued.clone(),
-            recovery: "RECOVERY COMMAND".to_owned(),
-        };
-        let key = zeroize::Zeroizing::new(NEW_KEY.as_bytes().to_vec());
-        Ok(error_of(
-            persist_pair(&ctx, key, &issued, torn_write).await.map(drop),
-        ))
-    }
 }
 
 #[tokio::test]
@@ -531,10 +529,12 @@ async fn system_locations_refused_before_anything_happens() -> Result<()> {
         fs::remove_file(flow.path("account.key"))?;
         let mut args = vec!["--generate-account-key-if-missing"];
         args.extend(extra);
+        let default_cert = flow.path("cert.pem");
+        let default_key = flow.path("key.pem");
         let result = flow
             .run_to(
-                cert.unwrap_or(&flow.path("cert.pem")),
-                key.unwrap_or(&flow.path("key.pem")),
+                cert.unwrap_or(&default_cert),
+                key.unwrap_or(&default_key),
                 &args,
             )
             .await;

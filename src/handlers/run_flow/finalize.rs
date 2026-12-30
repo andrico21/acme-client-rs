@@ -43,9 +43,9 @@ pub(super) async fn finalize(
     order: Order,
     order_url: &url::Url,
 ) -> Result<()> {
-    let (order, key_pem) = submit_csr(ctx, client, order).await?;
-    let order = poll_until_issued(ctx, client, order, order_url).await?;
-    let cert = download_certificate(ctx, client, order).await?;
+    let (submitted, key_pem) = submit_csr(ctx, client, order).await?;
+    let issued = poll_until_issued(ctx, client, submitted, order_url).await?;
+    let cert = download_certificate(ctx, client, issued).await?;
     let password = resolve_key_password(ctx).await?;
     let (key_bytes, key_encrypted) = encode_key_bytes(key_pem, password).await?;
     let skip_key_write =
@@ -83,11 +83,11 @@ async fn submit_csr(
     })
     .await
     .context("CSR generation task panicked")??;
-    let order = client.finalize_order(&order.finalize, &csr_der).await?;
+    let submitted = client.finalize_order(&order.finalize, &csr_der).await?;
     if !ctx.json && !ctx.silent {
-        outln!("Order status: {}", order.status);
+        outln!("Order status: {}", submitted.status);
     }
-    Ok((order, key_pem))
+    Ok((submitted, key_pem))
 }
 
 // NOT cancel-safe: after finalize POST, polling is required to reach and
@@ -95,7 +95,7 @@ async fn submit_csr(
 async fn poll_until_issued(
     ctx: &RunContext<'_>,
     client: &mut AcmeClient,
-    order: Order,
+    mut order: Order,
     order_url: &url::Url,
 ) -> Result<Order> {
     info!(
@@ -103,8 +103,7 @@ async fn poll_until_issued(
         if ctx.pre_authorize { 6_i32 } else { 5_i32 }
     );
     let poll_timeout = polling::ORDER_POLL_TIMEOUT;
-    let order = timeout(poll_timeout, async {
-        let mut order = order;
+    let issued = timeout(poll_timeout, async {
         while order.status != OrderStatus::Valid {
             if order.status == OrderStatus::Invalid {
                 anyhow::bail!("order became invalid");
@@ -131,7 +130,7 @@ async fn poll_until_issued(
             poll_timeout.as_secs()
         )
     })??;
-    Ok(order)
+    Ok(issued)
 }
 
 /// The issued certificate, and the command that downloads it again.
@@ -217,11 +216,11 @@ async fn encode_key_bytes(
     password: Option<secrecy::SecretString>,
 ) -> Result<(zeroize::Zeroizing<Vec<u8>>, bool)> {
     let key_encrypted = password.is_some();
-    let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(password) = password {
+    let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(secret) = password {
         let key_pem_owned = key_pem;
         let encrypted = task::spawn_blocking(move || {
             use secrecy::ExposeSecret as _;
-            encrypt_private_key(&key_pem_owned, password.expose_secret()).map(String::into_bytes)
+            encrypt_private_key(&key_pem_owned, secret.expose_secret()).map(String::into_bytes)
         })
         .await
         .context("scrypt encryption task panicked")??;
@@ -308,8 +307,8 @@ pub(super) async fn persist_pair(
     let Err(err) = persist_certificate(ctx, &cert.pem, write_cert).await else {
         return Ok(skip_key_write);
     };
-    if let Some(old_pair) = old_pair {
-        match restore_old_pair(ctx, old_pair, skip_key_write).await {
+    if let Some(pair) = old_pair {
+        match restore_old_pair(ctx, pair, skip_key_write).await {
             Ok(()) => return Err(err.context("the old certificate and key were restored")),
             Err(e) => tracing::warn!("Could not restore the old certificate and key: {e:#}"),
         }
@@ -404,6 +403,8 @@ fn report_certificate(ctx: &RunContext<'_>, cert: &str, key_encrypted: bool) {
         if ctx.print_cert {
             outln!("{}", sanitize::untrusted_certificate(cert));
         }
+    } else {
+        // Silent mode prints nothing.
     }
 }
 
@@ -449,8 +450,8 @@ pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
     let key = (!keeps_key_file).then(|| ctx.key_output.to_path_buf());
     let cert = ctx.cert_output.to_path_buf();
     task::spawn_blocking(move || {
-        if let Some(key) = key {
-            fs_secure::check_secret_target(&key).context("cannot write --key-output")?;
+        if let Some(target) = key {
+            fs_secure::check_secret_target(&target).context("cannot write --key-output")?;
         }
         fs_secure::check_plain_target(&cert).context("cannot write --cert-output")
     })

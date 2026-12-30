@@ -12,6 +12,7 @@ are documented only in git history and GitHub releases.
 
 ### Changed
 
+- `list-profiles` prints the profiles sorted by name.
 - **The default certificate key is now ECDSA P-384** (`ec-p384`). Some old
   devices support only P-256; pass `--cert-key-algorithm ec-p256` for them.
   Users of 2.5.4 already got P-384 keys by default, see below.

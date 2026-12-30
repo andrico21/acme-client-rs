@@ -81,18 +81,18 @@ pub(crate) fn is_terminal_safe(s: &str) -> bool {
 pub(crate) fn untrusted_certificate(cert: &str) -> String {
     let mut out = String::with_capacity(cert.len().min(MAX_CERT_TEXT));
     let mut chars = cert.chars().peekable();
-    let mut kept = 0_usize;
-    while let Some(c) = chars.next() {
-        if kept == MAX_CERT_TEXT {
-            append_truncation_note(&mut out, cert.len());
+    for _ in 0..MAX_CERT_TEXT {
+        let Some(c) = chars.next() else {
             return out;
-        }
+        };
         out.push(if passes_terminal_policy(c, chars.peek().copied()) {
             c
         } else {
             REPLACEMENT
         });
-        kept += 1;
+    }
+    if chars.peek().is_some() {
+        append_truncation_note(&mut out, cert.len());
     }
     out
 }
@@ -133,7 +133,7 @@ fn append_truncation_note(out: &mut String, total_bytes: usize) {
     // Deliberately ignores the `fmt::Result`: writing to a `String` is
     // infallible, and this runs on an error-reporting path that must not
     // itself fail.
-    let _ = write!(out, "… [truncated, {total_bytes} bytes total]");
+    write!(out, "… [truncated, {total_bytes} bytes total]").unwrap_or_default();
 }
 
 /// Scrub every terminal-steering character (including `\n` and `\t`) and cap the
@@ -177,7 +177,7 @@ pub(crate) fn untrusted_block(body: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::panic)]
+    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
     use super::*;
     use alloc::sync::Arc;
@@ -376,15 +376,15 @@ mod tests {
 
     #[test]
     fn certificate_cap_admits_one_mebibyte_and_truncates_beyond() {
-        let exact = "A".repeat(1_048_576);
+        let exact = "A".repeat(0x0010_0000);
         let out = untrusted_certificate(&exact);
         assert!(!out.contains("truncated"), "1 MiB must pass through intact");
-        assert_eq!(out.chars().count(), 1_048_576);
+        assert_eq!(out.chars().count(), 0x0010_0000);
 
-        let over = "A".repeat(1_048_577);
-        let out = untrusted_certificate(&over);
-        assert!(out.contains("truncated"));
-        assert_eq!(out.chars().filter(|c| *c == 'A').count(), 1_048_576);
+        let over = "A".repeat(0x0010_0001);
+        let out_2 = untrusted_certificate(&over);
+        assert!(out_2.contains("truncated"));
+        assert_eq!(out_2.chars().filter(|c| *c == 'A').count(), 0x0010_0000);
     }
 
     #[test]
@@ -419,7 +419,10 @@ mod tests {
 
     impl Write for SharedBufWriter {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().expect("lock").extend_from_slice(buf);
+            self.0
+                .lock()
+                .map_err(|e| io::Error::other(e.to_string()))?
+                .extend_from_slice(buf);
             Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> {
@@ -430,9 +433,9 @@ mod tests {
     #[derive(Clone)]
     struct SharedBufMakeWriter(Arc<Mutex<Vec<u8>>>);
 
-    impl<'a> MakeWriter<'a> for SharedBufMakeWriter {
+    impl<'writer> MakeWriter<'writer> for SharedBufMakeWriter {
         type Writer = SharedBufWriter;
-        fn make_writer(&'a self) -> Self::Writer {
+        fn make_writer(&'writer self) -> Self::Writer {
             SharedBufWriter(Arc::clone(&self.0))
         }
     }
@@ -529,8 +532,8 @@ mod proptests {
 
         #[test]
         fn inline_output_length_is_bounded(s in arb_string()) {
-            let out = untrusted_inline(&s);
-            prop_assert!(out.chars().count() <= MAX_UNTRUSTED_TEXT + 64);
+            let out_2 = untrusted_inline(&s);
+            prop_assert!(out_2.chars().count() <= MAX_UNTRUSTED_TEXT + 64);
         }
     }
 }

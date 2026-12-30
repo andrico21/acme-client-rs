@@ -76,7 +76,7 @@ async fn main() {
         }
     };
 
-    if let Some(ref config) = loaded_config {
+    if let Some(config) = &loaded_config {
         if let Err(err) = apply_config(&mut cli, &matches, config, config_mode) {
             error!("{err:#}");
             process::exit(1);
@@ -286,7 +286,7 @@ pub(crate) async fn build_client(cli: &Cli) -> Result<AcmeClient> {
         tracing::warn!("TLS certificate verification is disabled (--insecure)");
     }
     let mut client = AcmeClient::new(&cli.directory, key, tls, cli.connect_timeout, net).await?;
-    if let Some(ref url) = cli.account_url {
+    if let Some(url) = &cli.account_url {
         client::validate_acme_url(url, tls, net)?;
         let parsed: url::Url = url.parse().context("--account-url is not a valid URL")?;
         client.set_account_url(parsed);

@@ -7,6 +7,7 @@ use crate::fs_secure;
 use crate::fs_secure::Overwrite;
 use crate::path_guard;
 use crate::types::Directory;
+use alloc::collections::BTreeMap;
 use std::path::Path;
 use tokio::fs;
 use tokio::task;
@@ -29,7 +30,7 @@ pub(crate) async fn cmd_order(
 ) -> Result<()> {
     let mut client = build_client(cli).await?;
     // Validate profile against advertised list (draft-ietf-acme-profiles-01 §4)
-    if let Some(ref p) = profile
+    if let Some(p) = &profile
         && let Some(available) = client.available_profiles()
         && !available.contains_key(p)
     {
@@ -58,7 +59,7 @@ pub(crate) async fn cmd_order(
         || {
             outln!("Order URL:    {order_url}");
             outln!("Status:       {}", order.status);
-            if let Some(ref p) = order.profile {
+            if let Some(p) = &order.profile {
                 outln!("Profile:      {}", untrusted_inline(p));
             }
             outln!("Finalize URL: {}", order.finalize);
@@ -91,12 +92,13 @@ pub(crate) async fn cmd_list_profiles(cli: &Cli) -> Result<()> {
     let dir: Directory = resp.json().await.context("failed to parse directory")?;
     let profiles = dir.meta.as_ref().and_then(|m| m.profiles.as_ref());
     match profiles {
-        Some(profiles) => super::emit_result(
+        Some(advertised) => super::emit_result(
             cli,
-            || serde_json::json!({ "command": "list-profiles", "profiles": profiles }),
+            || serde_json::json!({ "command": "list-profiles", "profiles": advertised }),
             || {
                 outln!("Available certificate profiles:");
-                for (name, description) in profiles {
+                let sorted: BTreeMap<_, _> = advertised.iter().collect();
+                for (name, description) in sorted {
                     outln!(
                         "  {}: {}",
                         untrusted_inline(name),
@@ -123,11 +125,11 @@ pub(crate) async fn cmd_get_authz(cli: &Cli, url: &str) -> Result<()> {
     });
 
     client::validate_acme_url(url, tls, net)?;
-    let url: url::Url = url
+    let target: url::Url = url
         .parse()
         .with_context(|| format!("not a valid URL: {url}"))?;
     let mut client = build_client(cli).await?;
-    let authz = client.get_authorization(&url).await?;
+    let authz = client.get_authorization(&target).await?;
     super::emit_result(
         cli,
         || {
@@ -153,7 +155,7 @@ pub(crate) async fn cmd_get_authz(cli: &Cli, url: &str) -> Result<()> {
             outln!("Status:     {}", authz.status);
             for ch in &authz.challenges {
                 outln!("  {} [{}] url={}", ch.challenge_type, ch.status, ch.url);
-                if let Some(ref t) = ch.token {
+                if let Some(t) = &ch.token {
                     outln!("    token: {t}");
                 }
             }
@@ -171,11 +173,11 @@ pub(crate) async fn cmd_respond_challenge(cli: &Cli, url: &str) -> Result<()> {
     });
 
     client::validate_acme_url(url, tls, net)?;
-    let url: url::Url = url
+    let target: url::Url = url
         .parse()
         .with_context(|| format!("not a valid URL: {url}"))?;
     let mut client = build_client(cli).await?;
-    let ch = client.respond_to_challenge(&url).await?;
+    let ch = client.respond_to_challenge(&target).await?;
     super::emit_result(
         cli,
         || serde_json::json!({ "command": "respond-challenge", "status": format!("{}", ch.status) }),
@@ -184,7 +186,10 @@ pub(crate) async fn cmd_respond_challenge(cli: &Cli, url: &str) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per command-line option"
+)]
 // NOT cancel-safe: generates key off-runtime, submits CSR, writes private
 // key to disk. Drop between key-write and CSR submission orphans key file;
 // drop between submission and exit means caller loses the order URL.
@@ -204,15 +209,15 @@ pub(crate) async fn cmd_finalize(
     });
 
     client::validate_acme_url(finalize_url, tls, net)?;
-    let finalize_url: url::Url = finalize_url
+    let target: url::Url = finalize_url
         .parse()
         .with_context(|| format!("not a valid URL: {finalize_url}"))?;
-    let domains: Vec<String> = domains
+    let normalized: Vec<String> = domains
         .iter()
         .map(|d| Identifier::from_str_auto(d).map(|id| id.value_str().into_owned()))
         .collect::<Result<Vec<_>>>()?;
     let mut client = build_client(cli).await?;
-    let domains_for_csr = domains.clone();
+    let domains_for_csr = normalized.clone();
     let (csr_der, key_pem) =
         task::spawn_blocking(move || generate_csr(&domains_for_csr, cert_key_alg))
             .await
@@ -238,11 +243,11 @@ pub(crate) async fn cmd_finalize(
     };
 
     let key_encrypted = password.is_some();
-    let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(password) = password {
+    let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(secret) = password {
         let key_pem_owned = key_pem;
         let encrypted = task::spawn_blocking(move || {
             use secrecy::ExposeSecret as _;
-            encrypt_private_key(&key_pem_owned, password.expose_secret())
+            encrypt_private_key(&key_pem_owned, secret.expose_secret())
         })
         .await
         .context("scrypt encryption task panicked")??;
@@ -267,7 +272,7 @@ pub(crate) async fn cmd_finalize(
     .context("write_secret_file task panicked")?
     .with_context(|| format!("failed to write private key to {key_display}"))?;
 
-    let order = client.finalize_order(&finalize_url, &csr_der).await?;
+    let order = client.finalize_order(&target, &csr_der).await?;
     super::emit_result(
         cli,
         || {
@@ -286,7 +291,7 @@ pub(crate) async fn cmd_finalize(
                 outln!("Private key saved to {}", key_output.display());
             }
             outln!("Order status: {}", order.status);
-            if let Some(ref cert_url) = order.certificate {
+            if let Some(cert_url) = &order.certificate {
                 outln!("Certificate URL: {cert_url}");
             }
         },
@@ -303,11 +308,11 @@ pub(crate) async fn cmd_poll_order(cli: &Cli, url: &str) -> Result<()> {
     });
 
     client::validate_acme_url(url, tls, net)?;
-    let url: url::Url = url
+    let target: url::Url = url
         .parse()
         .with_context(|| format!("not a valid URL: {url}"))?;
     let mut client = build_client(cli).await?;
-    let order = client.poll_order(&url).await?;
+    let order = client.poll_order(&target).await?;
     super::emit_result(
         cli,
         || {
@@ -319,7 +324,7 @@ pub(crate) async fn cmd_poll_order(cli: &Cli, url: &str) -> Result<()> {
         },
         || {
             outln!("Order status: {}", order.status);
-            if let Some(ref cert_url) = order.certificate {
+            if let Some(cert_url) = &order.certificate {
                 outln!("Certificate URL: {cert_url}");
             }
         },
@@ -338,11 +343,11 @@ pub(crate) async fn cmd_download_cert(cli: &Cli, url: &str, output: &Path) -> Re
     });
 
     client::validate_acme_url(url, tls, net)?;
-    let url: url::Url = url
+    let target: url::Url = url
         .parse()
         .with_context(|| format!("not a valid URL: {url}"))?;
     let mut client = build_client(cli).await?;
-    let cert = client.download_certificate(&url).await?;
+    let cert = client.download_certificate(&target).await?;
     fs::write(output, &cert)
         .await
         .with_context(|| format!("failed to write certificate to {}", output.display()))?;

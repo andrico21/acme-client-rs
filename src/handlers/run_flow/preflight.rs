@@ -26,8 +26,8 @@ pub(super) async fn run(cli: &Cli, args: &RunArgs) -> Result<()> {
         ("--key-output", Some(&args.key_output)),
         ("--challenge-dir", args.challenge_dir.as_ref()),
     ] {
-        if let Some(path) = path {
-            path_guard::check(path)
+        if let Some(target) = path {
+            path_guard::check(target)
                 .await
                 .with_context(|| format!("cannot use {option}"))?;
         }

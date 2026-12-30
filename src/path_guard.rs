@@ -44,8 +44,8 @@ const MAX_SYMLINKS: u32 = 40;
 /// Async form of [`check_blocking`].
 // cancel-safe: only reads metadata.
 pub(crate) async fn check(path: &Path) -> Result<()> {
-    let path = path.to_path_buf();
-    task::spawn_blocking(move || check_blocking(&path))
+    let owned = path.to_path_buf();
+    task::spawn_blocking(move || check_blocking(&owned))
         .await
         .context("path check task panicked")?
 }
@@ -54,8 +54,12 @@ pub(crate) async fn check(path: &Path) -> Result<()> {
 ///
 /// `path` may be a file or a directory and does not have to exist.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn check_blocking(path: &Path) -> Result<()> {
-    let _ = path;
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as the Linux version"
+)]
+pub(crate) const fn check_blocking(path: &Path) -> Result<()> {
+    let _: &Path = path;
     Ok(())
 }
 
@@ -86,10 +90,12 @@ pub(crate) fn check_blocking(path: &Path) -> Result<()> {
     if is_below(&real, SHARED_MEMORY) {
         return Ok(());
     }
-    match SYSTEM_PATHS.iter().find(|entry| is_below(&real, entry)) {
-        Some(entry) => refuse(&format!("{entry} is a system location")),
-        None => Ok(()),
-    }
+    SYSTEM_PATHS
+        .iter()
+        .find(|entry| is_below(&real, entry))
+        .map_or(Ok(()), |entry| {
+            refuse(&format!("{entry} is a system location"))
+        })
 }
 
 /// Whether `real` is `entry` or below it. `entry` is resolved too, because
@@ -97,7 +103,7 @@ pub(crate) fn check_blocking(path: &Path) -> Result<()> {
 /// others.
 #[cfg(target_os = "linux")]
 fn is_below(real: &Path, entry: &str) -> bool {
-    fs::canonicalize(entry).is_ok_and(|entry| real.starts_with(entry))
+    fs::canonicalize(entry).is_ok_and(|location| real.starts_with(location))
 }
 
 /// Where a write to `path` would end up. Unlike `canonicalize`, this works if
@@ -119,12 +125,10 @@ fn resolve(path: &Path, symlinks_left: u32) -> Result<PathBuf> {
         return Ok(real);
     }
     if let Ok(target) = fs::read_link(path) {
-        anyhow::ensure!(
-            symlinks_left > 0,
-            "too many levels of symbolic links in {}",
-            path.display()
-        );
-        return resolve(&parent.join(target), symlinks_left - 1);
+        let left = symlinks_left
+            .checked_sub(1)
+            .with_context(|| format!("too many levels of symbolic links in {}", path.display()))?;
+        return resolve(&parent.join(target), left);
     }
     Ok(resolve(parent, symlinks_left)?.join(last))
 }
@@ -156,15 +160,16 @@ fn system_filesystem(real: &Path) -> Option<&'static str> {
     .find_map(|(magic, name)| (magic == kind).then_some(name))
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 mod tests {
     #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
     use super::*;
     use std::os::unix::fs::symlink;
 
-    fn assert_refused(path: impl AsRef<Path>) {
-        let path = path.as_ref();
+    fn assert_refused(location: impl AsRef<Path>) {
+        let path = location.as_ref();
         let err = check_blocking(path).expect_err(&format!("{} must be refused", path.display()));
         assert!(
             err.to_string().starts_with("refusing to write to"),
@@ -172,8 +177,8 @@ mod tests {
         );
     }
 
-    fn assert_allowed(path: impl AsRef<Path>) {
-        let path = path.as_ref();
+    fn assert_allowed(location: impl AsRef<Path>) {
+        let path = location.as_ref();
         let result = check_blocking(path);
         assert!(
             result.is_ok(),
@@ -262,7 +267,7 @@ mod tests {
         }
         assert!(check_blocking(&tmp.path().join("loop")).is_err());
 
-        fs::create_dir(tmp.path().join("real"))?;
+        fs::create_dir_all(tmp.path().join("real"))?;
         link("real", "good")?;
         assert_allowed(tmp.path().join("good/x.pem"));
         Ok(())
@@ -283,7 +288,7 @@ mod tests {
     fn ssh_directories_are_refused() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         assert_refused(tmp.path().join(".ssh/id_ed25519"));
-        fs::create_dir(tmp.path().join(".ssh"))?;
+        fs::create_dir_all(tmp.path().join(".ssh"))?;
         symlink(".ssh", tmp.path().join("keys"))?;
         assert_refused(tmp.path().join("keys/x.pem"));
         assert_allowed(tmp.path().join("my.ssh/x.pem"));

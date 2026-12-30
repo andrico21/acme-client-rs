@@ -96,7 +96,7 @@ pub(crate) async fn handle_simple_command(cli: &Cli, command: &Commands) -> Resu
         }
         Commands::PollOrder { url } => cmd_poll_order(cli, url).await,
         Commands::DownloadCert { url, output } => cmd_download_cert(cli, url, output).await,
-        command @ (Commands::DeactivateAccount
+        rest @ (Commands::DeactivateAccount
         | Commands::KeyRollover {
             new_key: _,
             new_key_password: _,
@@ -119,7 +119,7 @@ pub(crate) async fn handle_simple_command(cli: &Cli, command: &Commands) -> Resu
             verbose: _,
             show_secrets: _,
         }
-        | Commands::Run(_)) => handle_account_lifecycle_command(cli, command).await,
+        | Commands::Run(_)) => handle_account_lifecycle_command(cli, rest).await,
     }
 }
 
@@ -284,13 +284,13 @@ pub(crate) async fn handle_show_dns_persist01(
 ///
 /// Exists so [`handle_finalize`] stays within `clippy::too_many_arguments`;
 /// `cmd_finalize` itself carries an explicit allow for the same reason.
-pub(crate) struct FinalizeDispatch<'a> {
-    pub(crate) finalize_url: &'a str,
-    pub(crate) domains: &'a [String],
+pub(crate) struct FinalizeDispatch<'ctx> {
+    pub(crate) finalize_url: &'ctx str,
+    pub(crate) domains: &'ctx [String],
     pub(crate) cert_key_algorithm: CertKeyAlgorithm,
-    pub(crate) key_output: &'a Path,
-    pub(crate) key_password: Option<&'a SecretString>,
-    pub(crate) key_password_file: Option<&'a Path>,
+    pub(crate) key_output: &'ctx Path,
+    pub(crate) key_password: Option<&'ctx SecretString>,
+    pub(crate) key_password_file: Option<&'ctx Path>,
     pub(crate) force: bool,
 }
 

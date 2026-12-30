@@ -43,7 +43,7 @@ use super::DnsPending;
 // or raced, so extracting them adds no cancellation point the inline awaits
 // did not already have.
 pub(super) async fn run_phased_dns(
-    ctx: &mut RunContext<'_>,
+    ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     order: &Order,
 ) -> Result<()> {
@@ -76,7 +76,7 @@ struct DnsRecordMaterial {
 // NOT cancel-safe: creates DNS records through an external hook; cancellation
 // during hook create or rollback can leave remote TXT records behind.
 async fn provision_records(
-    ctx: &mut RunContext<'_>,
+    ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     order: &Order,
     hook: &Path,
@@ -95,7 +95,7 @@ async fn provision_records(
 // NOT cancel-safe: may create one DNS record and may run best-effort cleanup
 // for previously-created records if hook creation fails.
 async fn provision_record_for_authz(
-    ctx: &mut RunContext<'_>,
+    ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     authz_url: &url::Url,
     hook: &Path,
@@ -278,18 +278,15 @@ async fn wait_for_propagation(
                 let _permit = sem
                     .acquire()
                     .await
-                    .map_err(|_| anyhow::anyhow!("DNS propagation semaphore closed"))?;
+                    .context("DNS propagation semaphore closed")?;
                 let deadline = Deadline::after_secs(timeout_secs);
                 while deadline.remaining().is_some() {
-                    match dns_txt_check(&checker, &name, &value).await {
-                        Ok(true) => return Ok((domain, true)),
-                        #[allow(clippy::match_same_arms)]
-                        Ok(false) => {}
-                        // Transient resolver errors (NXDOMAIN, SERVFAIL, timeout)
-                        // are treated as "not yet propagated" so the deadline path
-                        // runs and the cleanup hook fires. Bailing here would skip
-                        // cleanup and leak the TXT record (TC-40b/d regression).
-                        Err(_) => {}
+                    // Transient resolver errors (NXDOMAIN, SERVFAIL, timeout)
+                    // are treated as "not yet propagated" so the deadline path
+                    // runs and the cleanup hook fires. Bailing here would skip
+                    // cleanup and leak the TXT record (TC-40b/d regression).
+                    if matches!(dns_txt_check(&checker, &name, &value).await, Ok(true)) {
+                        return Ok((domain, true));
                     }
                     sleep(polling::DNS_PROPAGATION_POLL).await;
                 }
@@ -429,7 +426,8 @@ async fn poll_one_authorization_until_valid(
             if is_challenge_failed(ch) {
                 let detail = ch.error.as_ref().map_or_default(|e| format!(": {e}"));
                 anyhow::bail!("challenge validation failed for {domain}{detail}");
-            } else if let Some(ref err) = ch.error {
+            }
+            if let Some(err) = &ch.error {
                 tracing::debug!(
                     "Challenge has error but status is {} (will keep polling): {err}",
                     ch.status

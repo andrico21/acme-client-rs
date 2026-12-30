@@ -181,13 +181,11 @@ async fn check_ari_window(ctx: &mut RunContext<'_>) -> Result<Option<RenewalDeci
     if !ctx.ari {
         return Ok(None);
     }
-    let Some((cert_der, mut ari_client)) = load_ari_certificate_and_client(ctx).await? else {
+    let Some((cert_der, ari_client)) = load_ari_certificate_and_client(ctx).await? else {
         return Ok(None);
     };
-    let decision = match fetch_ari_info(&mut ari_client, &cert_der).await {
-        Some(info) => apply_ari_info(ctx, &info, &cert_der),
-        None => None,
-    };
+    let info = fetch_ari_info(&ari_client, &cert_der).await;
+    let decision = info.and_then(|found| apply_ari_info(ctx, &found, &cert_der));
     ctx.early_client = Some(ari_client);
     Ok(decision)
 }
@@ -227,7 +225,7 @@ async fn load_ari_certificate_and_client(
 
 // cancel-safe: performs only unauthenticated ARI GETs. RFC 9773 renewalInfo
 // lookup does not mutate CA state or consume order/challenge state.
-async fn fetch_ari_info(ari_client: &mut AcmeClient, cert_der: &[u8]) -> Option<RenewalInfo> {
+async fn fetch_ari_info(ari_client: &AcmeClient, cert_der: &[u8]) -> Option<RenewalInfo> {
     if !ari_client.supports_ari() {
         tracing::warn!("Server does not support ARI - falling back to --days check");
         return None;
@@ -328,6 +326,8 @@ async fn check_days_threshold(ctx: &RunContext<'_>) -> Result<Option<RenewalDeci
                         "Certificate {} has {remaining} days remaining (threshold: {threshold}), skipping renewal",
                         ctx.cert_output.display()
                     );
+                } else {
+                    // Silent mode prints nothing.
                 }
                 return Ok(Some(RenewalDecision::Skip));
             }
@@ -356,8 +356,8 @@ fn parse_ari_window(
     end: &str,
 ) -> Result<(OffsetDateTime, OffsetDateTime), &'static str> {
     let rfc = &Rfc3339;
-    let start_dt = OffsetDateTime::parse(start, rfc).map_err(|_| "unparseable start")?;
-    let end_dt = OffsetDateTime::parse(end, rfc).map_err(|_| "unparseable end")?;
+    let start_dt = OffsetDateTime::parse(start, rfc).map_err(|_error| "unparseable start")?;
+    let end_dt = OffsetDateTime::parse(end, rfc).map_err(|_error| "unparseable end")?;
     if end_dt <= start_dt {
         return Err("end <= start");
     }
@@ -373,15 +373,18 @@ fn select_renewal_instant(
     end: OffsetDateTime,
     random_u64: u64,
 ) -> OffsetDateTime {
-    let span_nanos = (end - start).whole_nanoseconds();
-    if span_nanos <= 0 {
-        return start;
-    }
+    let span_nanos = end
+        .unix_timestamp_nanos()
+        .saturating_sub(start.unix_timestamp_nanos());
     // Modulo bias: for windows ≤ ~292 years (i64::MAX nanos) the bias is
     // bounded above by span_nanos / 2^64 ≤ 2^-40, far below any timing
     // signal we care about — accept it for code simplicity.
-    let span_u128 = span_nanos.unsigned_abs();
-    let offset_nanos = u128::from(random_u64) % span_u128;
+    let Some(offset_nanos) = u128::try_from(span_nanos)
+        .ok()
+        .and_then(|span| u128::from(random_u64).checked_rem(span))
+    else {
+        return start; // the window is empty or reversed
+    };
     let offset_i64 = i64::try_from(offset_nanos).unwrap_or(i64::MAX);
     start.saturating_add(time::Duration::nanoseconds(offset_i64))
 }
@@ -392,7 +395,7 @@ fn format_rfc3339(dt: OffsetDateTime) -> String {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::panic)]
+    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
     use super::*;
     use crate::cleanup::CleanupRegistry;
@@ -417,7 +420,14 @@ mod tests {
     fn select_returns_within_window_for_arbitrary_random() {
         let start = datetime!(2026-01-01 00:00:00 UTC);
         let end = datetime!(2026-01-15 00:00:00 UTC);
-        for r in [1_u64, 42, 1_000_000, u64::MAX / 2, u64::MAX - 1, u64::MAX] {
+        for r in [
+            1_u64,
+            42,
+            1_000_000,
+            u64::MAX >> 1_u32,
+            u64::MAX - 1,
+            u64::MAX,
+        ] {
             let inst = select_renewal_instant(start, end, r);
             assert!(inst >= start, "instant {inst} < start {start} for r={r}");
             assert!(inst < end, "instant {inst} >= end {end} for r={r}");
@@ -471,7 +481,7 @@ mod tests {
         let start = datetime!(2000-01-01 00:00:00 UTC);
         let end = datetime!(2000-01-15 00:00:00 UTC);
         let now = OffsetDateTime::now_utc();
-        for r in [0_u64, 1, u64::MAX / 3, u64::MAX] {
+        for r in [0_u64, 1, 0x5555_5555_5555_5555, u64::MAX] {
             let inst = select_renewal_instant(start, end, r);
             assert!(
                 now >= inst,
@@ -485,7 +495,7 @@ mod tests {
         let start = datetime!(2099-01-01 00:00:00 UTC);
         let end = datetime!(2099-01-15 00:00:00 UTC);
         let now = OffsetDateTime::now_utc();
-        for r in [0_u64, 1, u64::MAX / 3, u64::MAX] {
+        for r in [0_u64, 1, 0x5555_5555_5555_5555, u64::MAX] {
             let inst = select_renewal_instant(start, end, r);
             assert!(now < inst, "now {now} should be < selected {inst} (r={r})");
         }
@@ -585,8 +595,9 @@ mod tests {
             CertificateParams::new(sans.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())?;
         // `cert_days_remaining` floors, so add half a day of slack to make the
         // reported whole-day count deterministic.
-        params.not_after =
-            OffsetDateTime::now_utc() + time::Duration::days(days) + time::Duration::hours(12);
+        params.not_after = OffsetDateTime::now_utc()
+            .saturating_add(time::Duration::days(days))
+            .saturating_add(time::Duration::hours(12));
         fs::write(path, params.self_signed(&key)?.pem())?;
         Ok(())
     }
@@ -700,15 +711,15 @@ mod tests {
         );
         drop(ctx);
 
-        let t = TestCtx::new(&["--ari"])?;
-        let mut ctx = t.ctx()?;
+        let past_test = TestCtx::new(&["--ari"])?;
+        let mut past_ctx = past_test.ctx()?;
         let past = window("2000-01-01T00:00:00Z", "2000-01-15T00:00:00Z")?;
         assert!(
-            apply_ari_info(&mut ctx, &past, &der).is_none(),
+            apply_ari_info(&mut past_ctx, &past, &der).is_none(),
             "a window entirely in the past must renew"
         );
         assert!(
-            ctx.ari_cert_id.is_some(),
+            past_ctx.ari_cert_id.is_some(),
             "renewing links the replaced certificate (RFC 9773 \u{a7}5)"
         );
         Ok(())
@@ -754,24 +765,24 @@ mod tests {
         assert!(matches!(decision, RenewalDecision::Skip));
         assert!(out.contains("Domain mismatch"), "default prints: {out:?}");
 
-        let (_, out) = mismatch_output(&["--silent"])?;
-        assert!(out.is_empty(), "--silent prints nothing: {out:?}");
+        let (_, out_2) = mismatch_output(&["--silent"])?;
+        assert!(out_2.is_empty(), "--silent prints nothing: {out_2:?}");
 
-        let (decision, out) = mismatch_output(&["--reissue-on-mismatch"])?;
-        assert!(matches!(decision, RenewalDecision::Reissue));
-        assert!(out.contains("reissuing"), "{out:?}");
+        let (reissue, out_3) = mismatch_output(&["--reissue-on-mismatch"])?;
+        assert!(matches!(reissue, RenewalDecision::Reissue));
+        assert!(out_3.contains("reissuing"), "{out_3:?}");
 
-        let (_, out) = mismatch_output(&["--reissue-on-mismatch", "--silent"])?;
+        let (_, out_4) = mismatch_output(&["--reissue-on-mismatch", "--silent"])?;
         assert!(
-            out.is_empty(),
-            "--silent prints nothing on reissue: {out:?}"
+            out_4.is_empty(),
+            "--silent prints nothing on reissue: {out_4:?}"
         );
 
-        let (_, out) = mismatch_output(&["--output-format", "json"])?;
-        assert!(out.contains(r#""reason":"domain_mismatch""#), "{out:?}");
+        let (_, out_5) = mismatch_output(&["--output-format", "json"])?;
+        assert!(out_5.contains(r#""reason":"domain_mismatch""#), "{out_5:?}");
         assert!(
-            !out.contains("Domain mismatch:"),
-            "json mode drops prose: {out:?}"
+            !out_5.contains("Domain mismatch:"),
+            "json mode drops prose: {out_5:?}"
         );
         Ok(())
     }
@@ -797,29 +808,35 @@ mod tests {
             "skip prints in text: {out:?}"
         );
 
-        let (_, out) = days_output(60, &["--silent"]).await?;
-        assert!(out.is_empty(), "skip is silent under --silent: {out:?}");
+        let (_, out_2) = days_output(60, &["--silent"]).await?;
+        assert!(out_2.is_empty(), "skip is silent under --silent: {out_2:?}");
 
-        let (_, out) = days_output(60, &["--output-format", "json"]).await?;
+        let (_, out_3) = days_output(60, &["--output-format", "json"]).await?;
         assert!(
-            out.contains(r#""reason":"days""#),
-            "skip emits JSON: {out:?}"
+            out_3.contains(r#""reason":"days""#),
+            "skip emits JSON: {out_3:?}"
         );
 
-        let (_, out) = days_output(60, &["--output-format", "json", "--silent"]).await?;
-        assert!(out.is_empty(), "--silent beats json: {out:?}");
+        let (_, out_4) = days_output(60, &["--output-format", "json", "--silent"]).await?;
+        assert!(out_4.is_empty(), "--silent beats json: {out_4:?}");
 
-        let (_, out) = days_output(10, &[]).await?;
-        assert!(out.contains("renewing"), "renew prints progress: {out:?}");
+        let (_, out_5) = days_output(10, &[]).await?;
+        assert!(
+            out_5.contains("renewing"),
+            "renew prints progress: {out_5:?}"
+        );
 
         // The renew branch is deliberately text-only: `cmd_run` continues to
         // issuance and `finalize` emits the terminal JSON result. Progress JSON
         // here would put two objects on stdout.
-        let (_, out) = days_output(10, &["--output-format", "json"]).await?;
-        assert!(out.is_empty(), "renew emits no progress JSON: {out:?}");
+        let (_, out_6) = days_output(10, &["--output-format", "json"]).await?;
+        assert!(out_6.is_empty(), "renew emits no progress JSON: {out_6:?}");
 
-        let (_, out) = days_output(10, &["--silent"]).await?;
-        assert!(out.is_empty(), "renew is silent under --silent: {out:?}");
+        let (_, out_7) = days_output(10, &["--silent"]).await?;
+        assert!(
+            out_7.is_empty(),
+            "renew is silent under --silent: {out_7:?}"
+        );
         Ok(())
     }
 
@@ -848,24 +865,30 @@ mod tests {
             "skip prints in text: {out:?}"
         );
 
-        let (_, out) = ari_output(future, &["--silent"], &der)?;
-        assert!(out.is_empty(), "skip is silent under --silent: {out:?}");
+        let (_, out_2) = ari_output(future, &["--silent"], &der)?;
+        assert!(out_2.is_empty(), "skip is silent under --silent: {out_2:?}");
 
-        let (_, out) = ari_output(future, &["--output-format", "json"], &der)?;
+        let (_, out_3) = ari_output(future, &["--output-format", "json"], &der)?;
         assert!(
-            out.contains(r#""reason":"ari""#),
-            "skip emits JSON: {out:?}"
+            out_3.contains(r#""reason":"ari""#),
+            "skip emits JSON: {out_3:?}"
         );
 
-        let (_, out) = ari_output(past, &[], &der)?;
-        assert!(out.contains("renewing"), "renew prints progress: {out:?}");
+        let (_, out_4) = ari_output(past, &[], &der)?;
+        assert!(
+            out_4.contains("renewing"),
+            "renew prints progress: {out_4:?}"
+        );
 
         // Same rationale as the days branch: terminal JSON comes from finalize.
-        let (_, out) = ari_output(past, &["--output-format", "json"], &der)?;
-        assert!(out.is_empty(), "renew emits no progress JSON: {out:?}");
+        let (_, out_5) = ari_output(past, &["--output-format", "json"], &der)?;
+        assert!(out_5.is_empty(), "renew emits no progress JSON: {out_5:?}");
 
-        let (_, out) = ari_output(past, &["--silent"], &der)?;
-        assert!(out.is_empty(), "renew is silent under --silent: {out:?}");
+        let (_, out_6) = ari_output(past, &["--silent"], &der)?;
+        assert!(
+            out_6.is_empty(),
+            "renew is silent under --silent: {out_6:?}"
+        );
         Ok(())
     }
 
@@ -883,8 +906,9 @@ mod tests {
         let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut leaf_params = CertificateParams::new(vec!["example.com".to_owned()])?;
         leaf_params.use_authority_key_identifier_extension = true;
-        leaf_params.not_after =
-            OffsetDateTime::now_utc() + time::Duration::days(days) + time::Duration::hours(12);
+        leaf_params.not_after = OffsetDateTime::now_utc()
+            .saturating_add(time::Duration::days(days))
+            .saturating_add(time::Duration::hours(12));
         fs::write(path, leaf_params.signed_by(&leaf_key, &issuer)?.pem())?;
         Ok(())
     }
@@ -962,7 +986,7 @@ mod proptests {
             random in any::<u64>(),
         ) {
             let start = datetime!(2026-01-01 00:00:00 UTC);
-            let end = start + time::Duration::seconds(span_secs);
+            let end = start.saturating_add(time::Duration::seconds(span_secs));
             let inst = select_renewal_instant(start, end, random);
             prop_assert!(inst >= start, "instant {} < start {}", inst, start);
             prop_assert!(inst < end, "instant {} >= end {}", inst, end);
@@ -976,7 +1000,9 @@ mod proptests {
 
         #[test]
         fn window_parsing_never_panics(start in ".*", end in ".*") {
-            let _ = parse_ari_window(&start, &end);
+            if let Ok((first, last)) = parse_ari_window(&start, &end) {
+                prop_assert!(first < last, "an accepted window is never empty");
+            }
         }
     }
 }

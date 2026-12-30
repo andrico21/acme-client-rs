@@ -52,7 +52,7 @@ pub(crate) async fn cmd_revoke(
 
 // cancel-safe: queries ARI endpoint; pure read.
 pub(crate) async fn cmd_renewal_info(cli: &Cli, cert_path: &Path) -> Result<()> {
-    let mut client = build_client(cli).await?;
+    let client = build_client(cli).await?;
 
     let pem_data = fs::read_to_string(cert_path)
         .await
@@ -80,7 +80,7 @@ pub(crate) async fn cmd_renewal_info(cli: &Cli, cert_path: &Path) -> Result<()> 
             outln!("Suggested renewal window:");
             outln!("  Start:  {}", info.suggested_window.start);
             outln!("  End:    {}", info.suggested_window.end);
-            if let Some(ref url) = info.explanation_url {
+            if let Some(url) = &info.explanation_url {
                 outln!("  Explanation: {}", sanitize::untrusted_inline(url));
             }
 
@@ -95,12 +95,14 @@ pub(crate) async fn cmd_renewal_info(cli: &Cli, cert_path: &Path) -> Result<()> 
                     if now >= start {
                         outln!("Status:   renewal recommended (within window)");
                     } else {
-                        let until = start - now;
+                        let until = start.unix_timestamp().saturating_sub(now.unix_timestamp());
                         outln!(
                             "Status:   not yet due ({} days until window opens)",
-                            until.whole_days()
+                            time::Duration::seconds(until).whole_days()
                         );
                     }
+                } else {
+                    // The window start is not a valid date.
                 }
             }
             if let Some(secs) = retry_after {

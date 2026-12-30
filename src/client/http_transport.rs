@@ -177,7 +177,7 @@ impl AcmeResponse {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)]
+    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
     use super::*;
     use reqwest::header::HeaderValue;
 

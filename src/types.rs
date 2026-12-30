@@ -83,20 +83,20 @@ impl Display for ChallengeType {
 }
 
 impl Serialize for ChallengeType {
-    fn serialize<S>(&self, s: S) -> result::Result<S::Ok, S::Error>
+    fn serialize<S>(&self, serializer: S) -> result::Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        s.serialize_str(self.as_str())
+        serializer.serialize_str(self.as_str())
     }
 }
 
 impl<'de> Deserialize<'de> for ChallengeType {
-    fn deserialize<D>(d: D) -> result::Result<Self, D::Error>
+    fn deserialize<D>(deserializer: D) -> result::Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        Ok(Self::from(String::deserialize(d)?))
+        Ok(Self::from(String::deserialize(deserializer)?))
     }
 }
 
@@ -145,13 +145,13 @@ pub(crate) struct DirectoryMeta {
 /// "DNS name was checked" invariant a static property of the type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct DnsName(String);
+pub(crate) struct DnsName(String);
 
 impl DnsName {
     /// Validate and normalize `input` from a user-controlled source (CLI
     /// `--domain`, config file), returning a `DnsName` whose inner string
     /// is the canonical form. Lowercases, IDN A-label conversion, etc.
-    pub fn parse(input: &str) -> Result<Self> {
+    pub(crate) fn parse(input: &str) -> Result<Self> {
         Ok(Self(validate_and_normalize_dns(input)?))
     }
 
@@ -161,7 +161,7 @@ impl DnsName {
     /// the CA to echo identifiers verbatim, so a server returning
     /// `Example.COM` is non-conformant (and is the canonical SEC-04
     /// argv-injection vector if accepted and silently normalized).
-    pub fn parse_canonical(input: &str) -> Result<Self> {
+    pub(crate) fn parse_canonical(input: &str) -> Result<Self> {
         let normalized = validate_and_normalize_dns(input)?;
         if normalized != input {
             bail!("DNS identifier {input:?} is not in canonical form (expected {normalized:?})");
@@ -170,7 +170,7 @@ impl DnsName {
     }
 
     /// Borrow the canonical DNS string.
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 
@@ -178,7 +178,7 @@ impl DnsName {
     /// `_acme-challenge.example.com`). Unlike [`DnsName::parse`], which is
     /// LDH-only for certificate identifiers, this permits the leading `_`
     /// service label. NOT for certificate identifiers.
-    pub fn parse_record_name(input: &str) -> Result<Self> {
+    pub(crate) fn parse_record_name(input: &str) -> Result<Self> {
         Ok(Self(validate_and_normalize_record_name(input)?))
     }
 }
@@ -196,6 +196,7 @@ impl AsRef<str> for DnsName {
 }
 
 impl From<DnsName> for String {
+    #[inline]
     fn from(n: DnsName) -> Self {
         n.0
     }
@@ -420,6 +421,10 @@ fn validate_and_normalize_dns_with(input: &str, underscore: UnderscorePolicy) ->
 /// `IpAddr`'s own `FromStr`. This function remains as a no-op marker
 /// for callers that want to assert "yes, I validated this", and as the
 /// extension point for any future post-parse identifier checks.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "extension point: callers already handle a refusal"
+)]
 pub(crate) const fn validate_server_identifier(_id: &Identifier) -> Result<()> {
     Ok(())
 }
@@ -590,7 +595,7 @@ impl Display for AuthorizationStatus {
 /// validate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct ChallengeToken(String);
+pub(crate) struct ChallengeToken(String);
 
 /// Maximum accepted token length. Real ACME tokens are ~43 base64url chars
 /// (32 random bytes); RFC 8555 does not fix an upper bound, so we apply a
@@ -598,7 +603,7 @@ pub struct ChallengeToken(String);
 const MAX_CHALLENGE_TOKEN_LEN: usize = 128;
 
 impl ChallengeToken {
-    pub fn parse(s: &str) -> Result<Self> {
+    pub(crate) fn parse(s: &str) -> Result<Self> {
         if s.is_empty() {
             bail!("ACME challenge token is empty");
         }
@@ -614,14 +619,14 @@ impl ChallengeToken {
                 bail!(
                     "ACME challenge token contains invalid character {:?}; \
                      expected base64url alphabet [A-Za-z0-9_-]",
-                    *b as char
+                    char::from(*b)
                 );
             }
         }
         Ok(Self(s.to_owned()))
     }
 
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -640,6 +645,7 @@ impl TryFrom<String> for ChallengeToken {
 }
 
 impl From<ChallengeToken> for String {
+    #[inline]
     fn from(t: ChallengeToken) -> Self {
         t.0
     }
@@ -651,7 +657,10 @@ impl From<ChallengeToken> for String {
     dead_code,
     reason = "RFC 8555 wire shape; unread fields kept for forward-compat"
 )]
-#[allow(clippy::struct_field_names)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the names follow the JSON fields of RFC 8555"
+)]
 pub(crate) struct Challenge {
     #[serde(rename = "type")]
     pub challenge_type: ChallengeType,
@@ -710,7 +719,7 @@ pub(crate) struct FinalizeRequest {
 /// §6.7's "Other error types MAY also be used" clause).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
-pub enum AcmeErrorType {
+pub(crate) enum AcmeErrorType {
     AccountDoesNotExist,
     /// RFC 9773 §5: the certificate named in `replaces` already has a
     /// replacement.
@@ -750,7 +759,7 @@ impl AcmeErrorType {
     /// `true` if this is the RFC 8555 §6.5 `badNonce` error, which
     /// callers must treat specially (retry the request with a fresh
     /// nonce instead of bubbling up).
-    pub const fn is_bad_nonce(&self) -> bool {
+    pub(crate) const fn is_bad_nonce(&self) -> bool {
         matches!(self, Self::BadNonce)
     }
 
@@ -799,6 +808,7 @@ impl Display for AcmeErrorType {
 }
 
 impl From<AcmeErrorType> for String {
+    #[inline]
     fn from(e: AcmeErrorType) -> Self {
         e.wire().into_owned()
     }
@@ -852,26 +862,26 @@ const MAX_RENDERED_SUBPROBLEMS: usize = 10;
 
 impl Display for AcmeError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        if let Some(ref detail) = self.detail {
+        if let Some(detail) = &self.detail {
             write!(f, "{}", untrusted_inline(detail))?;
         }
-        if let Some(ref error_type) = self.error_type {
+        if let Some(error_type) = &self.error_type {
             write!(f, " ({error_type})")?;
         }
         if let Some(status) = self.status {
             write!(f, " [status={status}]")?;
         }
-        if let Some(ref subs) = self.subproblems
+        if let Some(subs) = &self.subproblems
             && !subs.is_empty()
         {
             write!(f, "; subproblems:")?;
             for sp in subs.iter().take(MAX_RENDERED_SUBPROBLEMS) {
                 write!(f, " [{}", sp.error_type)?;
                 // Validated `DnsName` / `IpAddr` — safe verbatim, unlike its siblings.
-                if let Some(ref id) = sp.identifier {
+                if let Some(id) = &sp.identifier {
                     write!(f, " {}={id}", id.type_str())?;
                 }
-                if let Some(ref d) = sp.detail {
+                if let Some(d) = &sp.detail {
                     write!(f, ": {}", untrusted_inline(d))?;
                 }
                 write!(f, "]")?;
@@ -985,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn challenge_type_preserves_unknown_via_from_string() -> Result<()> {
+    fn challenge_type_preserves_unknown_via_from_string() {
         // Wire-side MUST tolerate unknown variants (forward-compat with future
         // RFCs); strict parser MUST reject them.
         let unknown = ChallengeType::from("custom-future-01".to_owned());
@@ -998,7 +1008,6 @@ mod tests {
             ChallengeType::parse_strict("custom-future-01").is_err(),
             "must fail"
         );
-        Ok(())
     }
 
     #[test]
@@ -1037,34 +1046,30 @@ mod tests {
     }
 
     #[test]
-    fn dns_normalize_rejects_double_wildcard() -> Result<()> {
+    fn dns_normalize_rejects_double_wildcard() {
         assert!(
             validate_and_normalize_dns("**.example.com").is_err(),
             "must fail"
         );
-        Ok(())
     }
 
     #[test]
-    fn dns_normalize_rejects_non_leftmost_wildcard() -> Result<()> {
+    fn dns_normalize_rejects_non_leftmost_wildcard() {
         assert!(
             validate_and_normalize_dns("foo.*.example.com").is_err(),
             "must fail"
         );
-        Ok(())
     }
 
     #[test]
-    fn dns_normalize_rejects_bare_wildcard_dot() -> Result<()> {
+    fn dns_normalize_rejects_bare_wildcard_dot() {
         assert!(validate_and_normalize_dns("*.").is_err(), "must fail");
-        Ok(())
     }
 
     #[test]
-    fn dns_normalize_rejects_empty() -> Result<()> {
+    fn dns_normalize_rejects_empty() {
         assert!(validate_and_normalize_dns("").is_err(), "must fail");
         assert!(validate_and_normalize_dns(".").is_err(), "must fail");
-        Ok(())
     }
 
     #[test]
@@ -1125,15 +1130,13 @@ mod tests {
     }
 
     #[test]
-    fn dns_constructor_rejects_dig_flag_injection() -> Result<()> {
+    fn dns_constructor_rejects_dig_flag_injection() {
         assert!(Identifier::dns("-X").is_err(), "must fail");
-        Ok(())
     }
 
     #[test]
-    fn dns_constructor_rejects_shell_metacharacters() -> Result<()> {
+    fn dns_constructor_rejects_shell_metacharacters() {
         assert!(Identifier::dns("foo;rm -rf /").is_err(), "must fail");
-        Ok(())
     }
 
     #[test]
@@ -1144,46 +1147,42 @@ mod tests {
     }
 
     #[test]
-    fn ip_constructor_rejects_invalid_input() -> Result<()> {
+    fn ip_constructor_rejects_invalid_input() {
         assert!(Identifier::ip("not-an-ip").is_err(), "must fail");
-        Ok(())
     }
 
     #[test]
-    fn deserialize_rejects_invalid_ip() -> Result<()> {
+    fn deserialize_rejects_invalid_ip() {
         let bad = r#"{"type":"ip","value":"not-an-ip"}"#;
         assert!(
             serde_json::from_str::<Identifier>(bad).is_err(),
             "must fail"
         );
-        Ok(())
     }
 
     #[test]
-    fn deserialize_rejects_unknown_type() -> Result<()> {
+    fn deserialize_rejects_unknown_type() {
         let bad = r#"{"type":"evil","value":"anything"}"#;
         assert!(
             serde_json::from_str::<Identifier>(bad).is_err(),
             "must fail"
         );
-        Ok(())
     }
 
     #[test]
-    fn deserialize_rejects_unnormalized_dns() -> Result<()> {
+    fn deserialize_rejects_unnormalized_dns() {
         let bad = r#"{"type":"dns","value":"Example.COM"}"#;
         assert!(
             serde_json::from_str::<Identifier>(bad).is_err(),
             "must fail"
         );
-        Ok(())
     }
 
     #[test]
     fn deserialize_accepts_canonical_dns() -> Result<()> {
         let ok = r#"{"type":"dns","value":"example.com"}"#;
         let id: Identifier = serde_json::from_str(ok)?;
-        assert!(matches!(id, Identifier::Dns(ref n) if n.as_str() == "example.com"));
+        assert!(matches!(&id, Identifier::Dns(n) if n.as_str() == "example.com"));
         Ok(())
     }
 
@@ -1202,13 +1201,13 @@ mod tests {
         let json = serde_json::to_string(&id)?;
         assert_eq!(json, r#"{"type":"dns","value":"example.com"}"#);
         let ip = Identifier::ip("192.0.2.1")?;
-        let json = serde_json::to_string(&ip)?;
-        assert_eq!(json, r#"{"type":"ip","value":"192.0.2.1"}"#);
+        let ip_json = serde_json::to_string(&ip)?;
+        assert_eq!(ip_json, r#"{"type":"ip","value":"192.0.2.1"}"#);
         Ok(())
     }
 
     #[test]
-    fn dns_normalize_rejects_label_with_leading_or_trailing_dash() -> Result<()> {
+    fn dns_normalize_rejects_label_with_leading_or_trailing_dash() {
         assert!(
             validate_and_normalize_dns("foo-.example").is_err(),
             "must fail"
@@ -1217,26 +1216,23 @@ mod tests {
             validate_and_normalize_dns("foo.-bar.example").is_err(),
             "must fail"
         );
-        Ok(())
     }
 
     #[test]
-    fn dns_normalize_rejects_empty_label() -> Result<()> {
+    fn dns_normalize_rejects_empty_label() {
         assert!(
             validate_and_normalize_dns("foo..example").is_err(),
             "must fail"
         );
-        Ok(())
     }
 
     #[test]
-    fn dns_normalize_rejects_label_over_63_chars() -> Result<()> {
+    fn dns_normalize_rejects_label_over_63_chars() {
         let long = "a".repeat(64);
         assert!(
             validate_and_normalize_dns(&format!("{long}.example")).is_err(),
             "must fail"
         );
-        Ok(())
     }
 
     #[test]
@@ -1312,7 +1308,7 @@ mod tests {
     }
 
     #[test]
-    fn acme_error_display_empty_subproblems_omitted() -> Result<()> {
+    fn acme_error_display_empty_subproblems_omitted() {
         let err = AcmeError {
             error_type: Some(AcmeErrorType::BadNonce),
             detail: Some("Bad nonce".into()),
@@ -1321,7 +1317,6 @@ mod tests {
         };
         let s = format!("{err}");
         assert!(!s.contains("subproblems"));
-        Ok(())
     }
 
     #[test]
@@ -1367,40 +1362,36 @@ mod tests {
     }
 
     #[test]
-    fn challenge_token_parse_rejects_empty() -> Result<()> {
+    fn challenge_token_parse_rejects_empty() {
         assert!(ChallengeToken::parse("").is_err(), "must fail");
-        Ok(())
     }
 
     #[test]
-    fn challenge_token_parse_rejects_path_traversal() -> Result<()> {
+    fn challenge_token_parse_rejects_path_traversal() {
         assert!(
             ChallengeToken::parse("../../etc/passwd").is_err(),
             "must fail"
         );
         assert!(ChallengeToken::parse("a/b").is_err(), "must fail");
         assert!(ChallengeToken::parse("a\\b").is_err(), "must fail");
-        Ok(())
     }
 
     #[test]
-    fn challenge_token_parse_rejects_oversize() -> Result<()> {
+    fn challenge_token_parse_rejects_oversize() {
         let big = "a".repeat(129);
         assert!(ChallengeToken::parse(&big).is_err(), "must fail");
         let max = "a".repeat(128);
         assert!(ChallengeToken::parse(&max).is_ok(), "must succeed");
-        Ok(())
     }
 
     #[test]
-    fn challenge_token_parse_rejects_non_base64url_chars() -> Result<()> {
+    fn challenge_token_parse_rejects_non_base64url_chars() {
         for bad in ["a b", "a+b", "a=b", "a.b", "a\nb", "a\0b"] {
             assert!(
                 ChallengeToken::parse(bad).is_err(),
                 "token {bad:?} should be rejected"
             );
         }
-        Ok(())
     }
 
     #[test]
@@ -1475,7 +1466,7 @@ mod tests {
     }
 
     #[test]
-    fn e2_acme_error_display_caps_the_subproblem_list() -> Result<()> {
+    fn e2_acme_error_display_caps_the_subproblem_list() {
         let subproblems = (0_i32..25_i32)
             .map(|i| Subproblem {
                 error_type: AcmeErrorType::Malformed,
@@ -1497,7 +1488,6 @@ mod tests {
         );
         assert!(s.contains("sub0"), "the first subproblems are kept: {s}");
         assert!(!s.contains("sub10"), "beyond the cap is dropped: {s}");
-        Ok(())
     }
 
     // ── Wire-format contracts (RFC 8555 §6.7, RFC 1034) ─────────────────
@@ -1674,8 +1664,8 @@ mod proptests {
     proptest! {
         #[test]
         fn dns_validation_never_panics(s in arb_string()) {
-            let _unused = validate_and_normalize_dns(&s);
-            let _unused = validate_and_normalize_record_name(&s);
+            drop(validate_and_normalize_dns(&s));
+            drop(validate_and_normalize_record_name(&s));
         }
 
         #[test]
@@ -1727,7 +1717,6 @@ mod proptests {
 
 #[cfg(test)]
 mod new_account_request_tests {
-    #![allow(clippy::expect_used)]
 
     use super::NewAccountRequest;
 

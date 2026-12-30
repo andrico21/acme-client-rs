@@ -251,18 +251,15 @@ pub(crate) async fn run_dns_hook_cleanup_silent(
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::panic)]
+    #![expect(clippy::panic, reason = "a test fails by panicking")]
 
     use super::*;
-    #[cfg(unix)]
     use core::time::Duration;
-    #[cfg(unix)]
     use std::fs::{self, Permissions};
-    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn scrub_async_removes_secret_env_set_on_command() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -295,7 +292,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn run_hook_times_out_on_hung_script() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -319,7 +315,6 @@ mod tests {
     // W8: hook passes preflight validation (0o755), then an attacker chmod's
     // it world-writable before spawn. The spawn-time re-validation must catch
     // this and refuse to execute in default mode.
-    #[cfg(unix)]
     #[tokio::test]
     async fn w8_revalidation_rejects_post_preflight_chmod_in_default_mode() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -350,7 +345,6 @@ mod tests {
 
     // W8 --unsafe-hooks downgrade: same swap, but unsafe_hooks=true must
     // warn and still execute the hook (preserving the documented opt-out).
-    #[cfg(unix)]
     #[tokio::test]
     async fn w8_revalidation_warns_and_proceeds_in_unsafe_mode() -> Result<()> {
         let tmp = tempfile::tempdir()?;

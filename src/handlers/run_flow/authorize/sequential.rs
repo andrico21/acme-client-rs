@@ -28,7 +28,7 @@ use super::provisioners::{
 // NOT cancel-safe: delegates to authorize_one per authorization; inherits its
 // contract (external provisioning side effects, explicit abort/cleanup).
 pub(super) async fn run_sequential(
-    ctx: &mut RunContext<'_>,
+    ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     order: &Order,
 ) -> Result<()> {
@@ -42,7 +42,7 @@ pub(super) async fn run_sequential(
 // effects and then authorizes one identifier. Caller must run to completion so
 // provisioned HTTP resources are explicitly aborted/cleaned.
 async fn authorize_one(
-    ctx: &mut RunContext<'_>,
+    ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     authz_url: &url::Url,
 ) -> Result<()> {
@@ -139,7 +139,8 @@ async fn poll_authorization_until_valid(
                 cleanup_provision_result(cleanup);
                 let detail = ch.error.as_ref().map_or_default(|e| format!(": {e}"));
                 anyhow::bail!("challenge validation failed for {domain_display}{detail}");
-            } else if let Some(ref err) = ch.error {
+            }
+            if let Some(err) = &ch.error {
                 tracing::debug!(
                     "Challenge has error but status is {} (will keep polling): {err}",
                     ch.status
@@ -180,7 +181,7 @@ fn cleanup_provision_result(cleanup: &mut ProvisionResult) {
     if let Some(handle) = cleanup.serve_task.take() {
         handle.abort();
     }
-    if let Some(ref f) = cleanup.challenge_file {
+    if let Some(f) = &cleanup.challenge_file {
         http01::cleanup_challenge_file(f);
     }
     if let Some(handle) = cleanup.cleanup_handle.take() {
@@ -190,7 +191,6 @@ fn cleanup_provision_result(cleanup: &mut ProvisionResult) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)]
 
     use super::{ProvisionResult, cleanup_provision_result};
     use crate::cleanup::{CleanupAction, CleanupRegistry};

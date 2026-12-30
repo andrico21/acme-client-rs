@@ -45,7 +45,7 @@ use crate::{config, fs_secure};
 // cancel-safe: reads the config file and emits a permissions advisory; mutates
 // no external state.
 pub(crate) async fn load_config(cli: &Cli) -> Result<(Option<config::Config>, bool)> {
-    if let Some(ref path) = cli.config {
+    if let Some(path) = &cli.config {
         fs_secure::warn_if_world_readable_async(path, "config").await;
         Ok((Some(config::Config::load(path).await?), true))
     } else {
@@ -142,43 +142,53 @@ fn apply_global_identity(
     config_mode: bool,
 ) -> Result<()> {
     if should_apply_config(matches.value_source("directory")) {
-        if let Some(ref v) = cfg.directory {
+        if let Some(v) = &cfg.directory {
             cli.directory.clone_from(v);
         } else if config_mode && matches.value_source("directory") == Some(ValueSource::EnvVariable)
         {
             global::DIRECTORY_URL.clone_into(&mut cli.directory);
+        } else {
+            // Keep the value from the command line, or the default.
         }
     }
 
     if should_apply_config(matches.value_source("account_key")) {
-        if let Some(ref v) = cfg.account_key {
+        if let Some(v) = &cfg.account_key {
             cli.account_key.clone_from(v);
         } else if config_mode
             && matches.value_source("account_key") == Some(ValueSource::EnvVariable)
         {
             cli.account_key = PathBuf::from(global::ACCOUNT_KEY_FILE);
+        } else {
+            // Keep the value from the command line, or the default.
         }
     }
 
     if should_apply_config(matches.value_source("account_url")) {
-        if let Some(ref v) = cfg.account_url {
+        if let Some(v) = &cfg.account_url {
             cli.account_url = Some(v.clone());
         } else if config_mode
             && matches.value_source("account_url") == Some(ValueSource::EnvVariable)
         {
             cli.account_url = None;
+        } else {
+            // Keep the value from the command line, or the default.
         }
     } else if cli.account_url.is_none() {
         cli.account_url.clone_from(&cfg.account_url);
+    } else {
+        // Keep the value from the command line.
     }
 
     if should_apply_config(matches.value_source("output_format")) {
-        if let Some(ref v) = cfg.output_format {
+        if let Some(v) = &cfg.output_format {
             cli.output_format = parse_output_format(v)?;
         } else if config_mode
             && matches.value_source("output_format") == Some(ValueSource::EnvVariable)
         {
             cli.output_format = OutputFormat::Text;
+        } else {
+            // Keep the value from the command line, or the default.
         }
     }
 
@@ -212,6 +222,8 @@ fn apply_global_safety_and_timeouts(
             && matches.value_source("connect_timeout") == Some(ValueSource::EnvVariable)
         {
             cli.connect_timeout = global::CONNECT_TIMEOUT_SECS;
+        } else {
+            // Keep the value from the command line, or the default.
         }
     }
 
@@ -242,7 +254,7 @@ fn apply_global_dns(
 ) -> Result<()> {
     let cfg_dns_mode = match cfg.dns_check_mode.as_ref() {
         Some(s) => Some(
-            <DnsCheckMode as clap::ValueEnum>::from_str(s, true).map_err(|_| {
+            <DnsCheckMode as clap::ValueEnum>::from_str(s, true).map_err(|_reason| {
                 anyhow::anyhow!(
                     "config: dns_check_mode must be one of: authoritative, cached, system (got {s:?})"
                 )
@@ -289,7 +301,6 @@ fn apply_run(
     let Commands::Run(args) = &mut cli.command else {
         return Ok(());
     };
-    let args = args.as_mut();
 
     if let Some((_, sub_matches)) = matches.subcommand() {
         apply_run_subcommand_fields(args, sub_matches, cfg_run, config_mode)?;
@@ -315,7 +326,7 @@ fn apply_run_subcommand_fields(
         }
 
         if should_apply_config(sub_matches.value_source("challenge_type"))
-            && let Some(ref v) = cfg_run.challenge_type
+            && let Some(v) = &cfg_run.challenge_type
         {
             drop(ChallengeType::parse_strict(v).context("config: invalid challenge_type")?);
             args.challenge_type.clone_from(v);
@@ -326,20 +337,20 @@ fn apply_run_subcommand_fields(
             args.http_port = v;
         }
         if should_apply_config(sub_matches.value_source("cert_output"))
-            && let Some(ref v) = cfg_run.cert_output
+            && let Some(v) = &cfg_run.cert_output
         {
             args.cert_output.clone_from(v);
         }
         if should_apply_config(sub_matches.value_source("key_output"))
-            && let Some(ref v) = cfg_run.key_output
+            && let Some(v) = &cfg_run.key_output
         {
             args.key_output.clone_from(v);
         }
         if should_apply_config(sub_matches.value_source("cert_key_algorithm"))
-            && let Some(ref v) = cfg_run.cert_key_algorithm
+            && let Some(v) = &cfg_run.cert_key_algorithm
         {
             args.cert_key_algorithm = <CertKeyAlgorithm as clap::ValueEnum>::from_str(v, true)
-                .map_err(|_| {
+                .map_err(|_reason| {
                     anyhow::anyhow!(
                         "config: cert_key_algorithm must be one of: ec-p256, ec-p384, ed25519 (got {v:?})"
                     )
@@ -369,7 +380,7 @@ fn apply_run_subcommand_fields(
 
 fn apply_run_optionals(args: &mut RunArgs, cfg_run: &config::RunConfig, config_mode: bool) {
     if args.domains.is_empty() {
-        if let Some(ref v) = cfg_run.domains {
+        if let Some(v) = &cfg_run.domains {
             args.domains.clone_from(v);
         }
     } else if config_mode && cfg_run.domains.as_ref().is_none_or(Vec::is_empty) {
@@ -377,6 +388,8 @@ fn apply_run_optionals(args: &mut RunArgs, cfg_run: &config::RunConfig, config_m
             "Using domains from CLI: {:?} (not set in config file)",
             args.domains
         );
+    } else {
+        // Keep the value from the command line, or the default.
     }
 
     if args.contact.is_none() {
@@ -455,7 +468,7 @@ fn apply_run_account_and_persistence(
         .account_key_algorithm
         .as_deref()
         .map(|v| {
-            <KeyAlgorithm as clap::ValueEnum>::from_str(v, true).map_err(|_| {
+            <KeyAlgorithm as clap::ValueEnum>::from_str(v, true).map_err(|_reason| {
                 anyhow::anyhow!(
                     "config: account_key_algorithm must be one of: es256, es384, es512, rsa2048, rsa4096, ed25519 (got {v:?})"
                 )
@@ -528,7 +541,7 @@ fn apply_account(cli: &mut Cli, cfg_acct: &config::AccountConfig) {
     };
 
     if contact.is_empty()
-        && let Some(ref v) = cfg_acct.contact
+        && let Some(v) = &cfg_acct.contact
     {
         contact.clone_from(v);
     }
@@ -542,7 +555,11 @@ fn apply_account(cli: &mut Cli, cfg_acct: &config::AccountConfig) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::panic)]
+    #![expect(
+        clippy::expect_used,
+        clippy::panic,
+        reason = "a test fails by panicking"
+    )]
 
     use crate::cli::CertKeyAlgorithm;
     use crate::config::Config;
@@ -587,14 +604,14 @@ eab_kid = "kid-from-config"
         assert_eq!(cli.connect_timeout, 22);
         assert_eq!(cli.dns_check_mode, DnsCheckMode::Cached);
 
-        let Commands::Run(args) = &cli.command else {
+        let Commands::Run(run_args) = &cli.command else {
             panic!("expected run command");
         };
-        assert_eq!(args.domains, vec!["a.example.com".to_owned()]);
-        assert_eq!(args.challenge_type, "dns-01");
-        assert_eq!(args.challenge_timeout, 111);
-        assert!(args.pre_authorize);
-        assert_eq!(args.eab_kid.as_deref(), Some("kid-from-config"));
+        assert_eq!(run_args.domains, vec!["a.example.com".to_owned()]);
+        assert_eq!(run_args.challenge_type, "dns-01");
+        assert_eq!(run_args.challenge_timeout, 111);
+        assert!(run_args.pre_authorize);
+        assert_eq!(run_args.eab_kid.as_deref(), Some("kid-from-config"));
     }
 
     // W5: `apply_config_merges_global_and_run_end_to_end` above never sets an
@@ -644,15 +661,15 @@ domains = ["a.example.com"]
 
                 apply_config(&mut cli, &matches, &config, true).expect("merge succeeds");
 
-                let Commands::Run(args) = &cli.command else {
+                let Commands::Run(run_args) = &cli.command else {
                     panic!("expected run command");
                 };
                 assert!(
-                    !args.generate_account_key_if_missing,
+                    !run_args.generate_account_key_if_missing,
                     "env-sourced true must reset to the secure default in config mode"
                 );
                 assert_eq!(
-                    args.account_key_algorithm,
+                    run_args.account_key_algorithm,
                     KeyAlgorithm::Es256,
                     "env-sourced rsa4096 must reset to the default in config mode"
                 );

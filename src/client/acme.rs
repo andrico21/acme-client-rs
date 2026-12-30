@@ -49,8 +49,7 @@ use super::url_validation::validate_acme_url;
 /// `Duration::ZERO`, so a server stuck on a stale date cannot drive a polling
 /// loop into repeated zero-length sleeps.
 fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
-    let raw = headers.get(header::RETRY_AFTER)?.to_str().ok()?;
-    let raw = raw.trim();
+    let raw = headers.get(header::RETRY_AFTER)?.to_str().ok()?.trim();
     if let Ok(secs) = raw.parse::<u64>() {
         return Some(Duration::from_secs(secs));
     }
@@ -58,14 +57,9 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
         "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
     );
     let when = time::PrimitiveDateTime::parse(raw, fmt).ok()?.assume_utc();
-    let delta = when - time::OffsetDateTime::now_utc();
-    if delta.is_positive() {
-        u64::try_from(delta.whole_seconds())
-            .ok()
-            .map(Duration::from_secs)
-    } else {
-        None
-    }
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let secs = u64::try_from(when.unix_timestamp().saturating_sub(now)).ok()?;
+    (secs > 0).then(|| Duration::from_secs(secs))
 }
 
 const JOSE_CONTENT_TYPE: &str = "application/jose+json";
@@ -796,7 +790,7 @@ impl AcmeClient {
     // cancel-safe: unauthenticated GET; no nonce consumption, no server-side
     // state mutation.
     pub(crate) async fn get_renewal_info(
-        &mut self,
+        &self,
         cert_der: &[u8],
     ) -> Result<(RenewalInfo, Option<u64>)> {
         let base_url = self
@@ -869,7 +863,10 @@ impl AcmeClient {
 ///
 /// - AKI = raw bytes of the keyIdentifier from the Authority Key Identifier extension
 /// - Serial = DER encoding of the certificate's serial number (as a signed INTEGER)
-#[allow(clippy::wildcard_enum_match_arm)]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the enum belongs to x509-parser and may grow"
+)]
 pub(crate) fn compute_cert_id(cert_der: &[u8]) -> Result<String> {
     use x509_parser::prelude::{FromDer as _, ParsedExtension, X509Certificate, oid_registry};
 
@@ -1125,7 +1122,7 @@ mod regression_tests {
         let leaf = leaf_params.signed_by(&leaf_key, &issuer)?;
         let cert_der = leaf.der().to_vec();
 
-        let mut client = build_client(port).await?;
+        let client = build_client(port).await?;
         // No create_account before the call — verifies the codepath is
         // truly unauthenticated.
         assert!(client.account_url().is_none());
@@ -1252,7 +1249,7 @@ mod regression_tests {
 
 #[cfg(test)]
 mod retry_after_tests {
-    #![allow(clippy::expect_used)]
+    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
     use super::parse_retry_after;
     use core::time::Duration;
@@ -1281,8 +1278,7 @@ mod retry_after_tests {
         let Ok(rendered) = future.format(&fmt) else {
             return;
         };
-        let got = parse_retry_after(&headers_with(&rendered));
-        let got = got.expect("future HTTP-date must parse");
+        let got = parse_retry_after(&headers_with(&rendered)).expect("future HTTP-date must parse");
         assert!(
             got.as_secs() > 3500 && got.as_secs() <= 3600,
             "expected ~1h, got {got:?}"
