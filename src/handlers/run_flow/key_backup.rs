@@ -53,7 +53,8 @@ pub(super) fn hidden_path(key: &Path, purpose: &str) -> PathBuf {
     key.with_file_name(name)
 }
 
-/// A new name for the private key at `key` when the backup replaces it.
+/// A new name for the private key at `key`, for when it is replaced although
+/// there is a backup of another key.
 ///
 /// # Panics
 ///
@@ -69,18 +70,27 @@ pub(super) fn exists(key: &Path) -> bool {
     fs::symlink_metadata(path_for(key)).is_ok()
 }
 
-/// Keep the private key at `key` under its backup name.
+/// Keep the private key at `key`, which is going to be replaced, under its
+/// backup name.
 ///
 /// Returns `false` if it makes no backup, because there is no key, or because
 /// there is a backup already: that one is from a run that was cut off, see
-/// [`LastRun::CutOff`].
+/// [`LastRun::CutOff`]. The key then gets the name [`replaced_path`]. It can be
+/// the key of a certificate that the user can still download.
 ///
 /// # Errors
 ///
-/// Fails if the key can neither be linked nor renamed.
+/// Fails if the key cannot be kept. Nothing is changed then.
+///
+/// # Panics
+///
+/// Panics if the OS random number generator fails.
 pub(super) fn create(key: &Path) -> Result<bool> {
     let backup = path_for(key);
-    if exists(key) || fs::symlink_metadata(key).is_err() {
+    if exists(key) {
+        return keep_current(key, &backup, &replaced_path(key)).map(|()| false);
+    }
+    if fs::symlink_metadata(key).is_err() {
         return Ok(false);
     }
     // A second name for the same file has the same owner and mode, and there
@@ -154,10 +164,9 @@ fn keep_current(key: &Path, backup: &Path, kept: &Path) -> Result<()> {
     if fs::hard_link(key, kept).is_err() {
         fs_secure::copy_secret_file(key, kept).with_context(|| {
             format!(
-                "failed to keep the private key {} as {}, so it was not replaced by its backup {}",
+                "failed to keep the private key {} as {}, so it was not replaced",
                 key.display(),
-                kept.display(),
-                backup.display()
+                kept.display()
             )
         })?;
     }
