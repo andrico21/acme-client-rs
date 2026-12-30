@@ -28,6 +28,7 @@ mod poll_delay;
 mod preauth;
 mod preflight;
 mod renewal;
+mod run_lock;
 mod save;
 
 pub(crate) use command::cmd_run;

@@ -13,7 +13,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 
 use anyhow::{Context as _, Result};
@@ -69,9 +69,9 @@ async fn killed_child() -> Result<()> {
     save_in(Path::new(&folder), &chain, &key, write_and_wait).await
 }
 
-/// Start a process that saves a new pair in the folder of `flow`, and kill it
+/// Start a process that saves a new pair in the folder of `flow`. It waits
 /// after it replaced the key and wrote `cert_bytes` bytes of the certificate.
-async fn kill_while_saving(flow: &Flow, cert_bytes: Option<usize>) -> Result<()> {
+async fn start_saving(flow: &Flow, cert_bytes: Option<usize>) -> Result<Child> {
     let mut command = Command::new(env::current_exe()?);
     let _: &mut Command = command
         .args([
@@ -92,11 +92,22 @@ async fn kill_while_saving(flow: &Flow, cert_bytes: Option<usize>) -> Result<()>
         }
         sleep(Duration::from_millis(50)).await;
     }
+    fs::remove_file(&reached).context("the process reached the certificate")?;
+    Ok(child)
+}
+
+/// Kill a process of [`start_saving`].
+fn kill(mut child: Child) -> Result<()> {
     let was_running = child.try_wait()?.is_none();
     child.kill()?;
     let status = child.wait()?;
     assert!(was_running && !status.success(), "killed: {status}");
-    fs::remove_file(&reached).context("the process reached the certificate")
+    Ok(())
+}
+
+/// Start a process that saves a new pair, and kill it at that point.
+async fn kill_while_saving(flow: &Flow, cert_bytes: Option<usize>) -> Result<()> {
+    kill(start_saving(flow, cert_bytes).await?)
 }
 
 #[tokio::test]
@@ -474,6 +485,75 @@ async fn second_run_does_not_touch_the_backup_of_a_running_one() -> Result<()> {
             let result = flow.read(&format!("second-{force}"))?;
             assert!(result.contains("another run"), "{result}");
         }
+    }
+    Ok(())
+}
+
+// ── The lock of a run that saves its files ──────────────────────────────────
+
+/// The lock file for `key.pem`.
+#[cfg(unix)]
+fn lock_file_of(flow: &Flow) -> PathBuf {
+    let backup = backup_of(flow).display().to_string();
+    PathBuf::from(backup.replace(".acme-old.", ".acme-lock."))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_stops_while_another_process_holds_the_lock() -> Result<()> {
+    let flow = Flow::new().await?;
+    drop(flow.write_old_pair()?);
+    let other = start_saving(&flow, None).await?;
+    let before = read_files(&flow);
+    for option in ["--ari", "--force"] {
+        let err = error_of(flow.run(&[option]).await);
+        assert!(err.contains("another run is saving"), "{err}");
+        assert_eq!(read_files(&flow), before);
+        assert_ca_not_contacted(&flow)?;
+    }
+    kill(other)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn lock_of_a_killed_run_does_not_block_the_next_run() -> Result<()> {
+    let flow = Flow::new().await?;
+    let (old_cert, _) = flow.write_old_pair()?;
+    let other = start_saving(&flow, None).await?;
+    let err = error_of(flow.run(&[]).await);
+    assert!(err.contains("another run is saving"), "{err}");
+    kill(other)?;
+    assert!(lock_file_of(&flow).exists(), "nobody deleted the file");
+    flow.run(&[]).await?;
+    assert_renewed(&flow, &old_cert)?;
+    assert!(!lock_file_of(&flow).exists(), "the next run deleted it");
+    Ok(())
+}
+
+/// For example `flock key.pem acme-client-rs run`, or a script that keeps the
+/// lock while it starts the client twice.
+#[cfg(unix)]
+#[tokio::test]
+async fn locks_of_other_programs_do_not_stop_a_run() -> Result<()> {
+    for is_first_run_killed in [false, true] {
+        let flow = Flow::new().await?;
+        let (old_cert, _) = flow.write_old_pair()?;
+        let mut locks = Vec::new();
+        let mut lock = |name: &str| -> Result<()> {
+            let file = fs::File::open(flow.path(name))?;
+            file.try_lock()?;
+            locks.push(file);
+            Ok(())
+        };
+        lock("key.pem")?;
+        lock("cert.pem")?;
+        if is_first_run_killed {
+            kill_while_saving(&flow, None).await?;
+            lock("key.pem")?;
+        }
+        flow.run(&[]).await?;
+        drop(locks);
+        assert_renewed(&flow, &old_cert)?;
     }
     Ok(())
 }
