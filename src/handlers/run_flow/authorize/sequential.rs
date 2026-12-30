@@ -5,9 +5,9 @@
 //! (HTTP server task abort, challenge file removal).
 
 use crate::challenge::http01;
+use crate::handlers::run_flow::deadline::Deadline;
 use anyhow::{Context as _, Result};
 use core::time::Duration;
-use std::time::Instant;
 use tokio::time::sleep;
 
 use crate::client::AcmeClient;
@@ -112,13 +112,10 @@ async fn poll_authorization_until_valid(
     cleanup: &mut ProvisionResult,
 ) -> Result<()> {
     // Poll authorization until terminal (max ctx.challenge_timeout)
-    let poll_deadline = Instant::now() + Duration::from_secs(ctx.challenge_timeout);
+    let deadline = Deadline::after_secs(ctx.challenge_timeout);
     let mut retry_after: Option<Duration> = None;
     loop {
-        let remaining = poll_deadline
-            .checked_duration_since(Instant::now())
-            .filter(|r| !r.is_zero());
-        let Some(remaining) = remaining else {
+        let Some(remaining) = deadline.remaining() else {
             cleanup_provision_result(cleanup);
             anyhow::bail!(
                 "authorization for {domain_display} did not complete within {}s",

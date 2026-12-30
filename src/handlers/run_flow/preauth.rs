@@ -13,12 +13,12 @@ use crate::challenge::tlsalpn01;
 use crate::cleanup::CleanupAction;
 use crate::cleanup::CleanupHandle;
 use crate::defaults::polling;
+use crate::handlers::run_flow::deadline::Deadline;
 use crate::types::ChallengeToken;
 use crate::types::DnsName;
 use anyhow::{Context as _, Result};
 use core::time::Duration;
 use std::path::PathBuf;
-use std::time::Instant;
 use tokio::task;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
@@ -392,13 +392,10 @@ async fn poll_preauth_until_valid(
     cleanup: &mut ChallengeCleanup,
 ) -> Result<()> {
     // Poll authorization until valid (max ctx.challenge_timeout)
-    let poll_deadline = Instant::now() + Duration::from_secs(ctx.challenge_timeout);
+    let deadline = Deadline::after_secs(ctx.challenge_timeout);
     let mut retry_after: Option<Duration> = None;
     loop {
-        let remaining = poll_deadline
-            .checked_duration_since(Instant::now())
-            .filter(|r| !r.is_zero());
-        let Some(remaining) = remaining else {
+        let Some(remaining) = deadline.remaining() else {
             cleanup_preauth_challenge(ctx, cleanup).await;
             anyhow::bail!(
                 "pre-authorization for {domain_display} did not complete within {}s",
@@ -492,9 +489,9 @@ async fn wait_for_dns_txt_propagation(
     dns_cleanup_handle: &mut Option<CleanupHandle>,
 ) -> Result<()> {
     if let Some(timeout_secs) = ctx.dns_wait {
-        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        let deadline = Deadline::after_secs(timeout_secs);
         let mut found = false;
-        while Instant::now() < deadline {
+        while deadline.remaining().is_some() {
             if dns_txt_check(ctx.dns_checker().await?, txt_name, txt_value).await? {
                 found = true;
                 break;

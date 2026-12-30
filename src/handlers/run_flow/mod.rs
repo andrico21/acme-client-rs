@@ -19,6 +19,7 @@ use core::time::Duration;
 use std::path::Path;
 mod account_step;
 mod authorize;
+mod deadline;
 mod finalize;
 #[cfg(test)]
 mod flow_tests;
