@@ -1285,7 +1285,7 @@ PEBBLE_VA_ALWAYS_VALID=1 pebble -config ./test/config/pebble-config.json
 | `--directory <URL>` | `-d` | `ACME_DIRECTORY_URL` | `https://localhost:14000/dir` | ACME server directory URL |
 | `--account-key <PATH>` | `-k` | `ACME_ACCOUNT_KEY_FILE` | `account.key` | Path to the account key (PKCS#8 PEM) |
 | `--account-key-password <PW>` | | `ACME_ACCOUNT_KEY_PASSWORD` | - | Password to decrypt the account key (visible in process list — prefer `--account-key-password-file`). Conflicts with `--account-key-password-file`. |
-| `--account-key-password-file <PATH>` | | `ACME_ACCOUNT_KEY_PASSWORD_FILE` | - | Read the account key decryption password from a file (first non-empty line). Conflicts with `--account-key-password`. |
+| `--account-key-password-file <PATH>` | | `ACME_ACCOUNT_KEY_PASSWORD_FILE` | - | Read the account key password from a file (first line). A blank password is an error when a key is created and a warning when one is loaded. Conflicts with `--account-key-password`. |
 | `--account-url <URL>` | `-a` | `ACME_ACCOUNT_URL` | - | Account URL (required after account creation) |
 | `--output-format <FMT>` | | `ACME_OUTPUT_FORMAT` | `text` | Output format: `text` (human-readable) or `json` (structured) |
 | `--insecure` | | `ACME_INSECURE` | `false` | Disable TLS certificate verification (for testing with self-signed CAs like Pebble). Implies `--allow-private-network`. |
@@ -1367,7 +1367,7 @@ Global options can be placed before or after the subcommand.
 | `--reuse-key <PATH>` | - | Reuse an existing unencrypted PKCS#8 PEM key for the CSR instead of generating a fresh one (e.g. for DANE TLSA pinning, HSM-bound keys, or external key custody). If this path differs from `--key-output` the key is copied through to `--key-output`. Algorithm is auto-detected from the loaded key; `--cert-key-algorithm` is ignored. RFC 8555 §11.1 permits reusing certificate keys; only account keys must be unique. |
 | `--days <N>` | - | **Renewal mode:** skip issuance if existing `--cert-output` has more than N days remaining. Use this to make `run` idempotent for cron/scheduled tasks. |
 | `--key-password <PW>` | - | Encrypt the private key (PKCS#8, AES-256-CBC + scrypt KDF) |
-| `--key-password-file <PATH>` | - | Read the key encryption password from a file (first line) |
+| `--key-password-file <PATH>` | - | Read the key encryption password from a file (first line). A blank password is an error |
 | `--on-challenge-ready <SCRIPT>` | - | Run a script after each challenge is ready for validation (dns-01, dns-persist-01, tls-alpn-01; not called for http-01) |
 | `--on-cert-issued <SCRIPT>` | - | Run a script after the certificate is issued and saved to disk |
 | `--eab-kid <KID>` | - | EAB Key ID from the CA (for CAs that require External Account Binding) |
@@ -1380,7 +1380,7 @@ Global options can be placed before or after the subcommand.
 | `--reissue-on-mismatch` | `false` | Allow reissuance when requested domains differ from the existing certificate's SANs (default: skip with warning) |
 | `--print-cert` | `false` | Print the issued certificate PEM to stdout after saving to file |
 | `--profile <NAME>` | - | Certificate profile to request (draft-ietf-acme-profiles-01). Use `list-profiles` to see available options. |
-| `--force` | `false` | Overwrite the `--key-output` file even if there is no certificate at `--cert-output` (default: refuse to clobber an existing private key). A renewal replaces the key without this flag; use `--reuse-key` to keep the key. A key file that is itself a bind mount cannot be replaced: mount its directory instead |
+| `--force` | `false` | Replace the `--key-output` file even if it is not known to be the key of the certificate at `--cert-output`. Without this flag, `run` replaces an existing key only if the two belong together, and otherwise stops before it contacts the CA. An encrypted key is compared with the help of the key password. Use `--reuse-key` to keep the key. A key file that is itself a bind mount cannot be replaced: mount its directory instead |
 | `--generate-account-key-if-missing` | `false` | Generate the account key at `--account-key` if that file does not exist, then proceed with issuance. Folds the `generate-key` bootstrap into a single command for containers and CI. An existing key is reused unchanged. |
 | `--account-key-algorithm <ALG>` | `es256` | Algorithm for the key created by `--generate-account-key-if-missing`: `es256`, `es384`, `es512`, `rsa2048`, `rsa4096`, `ed25519`. Ignored if the key already exists. |
 
@@ -1392,6 +1392,8 @@ Global options can be placed before or after the subcommand.
 - any directory named `.ssh`
 
 This catches mistakes; it is not a sandbox. To print the certificate, use `--print-cert` instead of `--cert-output /dev/stdout`.
+
+The account key, `--cert-output` and `--key-output` must be three different files, also through symlinks and hard links (hard links are not detected on Windows). `run`, `finalize` and `download-cert` check this, and `--force` does not change it.
 
 <details>
 <summary><strong>Key Rollover (RFC 8555 Section 7.3.5)</strong></summary>

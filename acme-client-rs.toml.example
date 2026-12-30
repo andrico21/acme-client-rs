@@ -177,7 +177,8 @@
 # days = 30
 
 # Path to a file containing the password to encrypt the private key
-# (PKCS#8 + AES-256-CBC with scrypt KDF). First line is used, trailing newline stripped.
+# (PKCS#8 + AES-256-CBC with scrypt KDF). The first line is used, without
+# surrounding whitespace. A blank first line is an error.
 # CLI: --key-password-file
 # Env: ACME_KEY_PASSWORD_FILE
 # key_password_file = "/etc/acme/key-password.txt"

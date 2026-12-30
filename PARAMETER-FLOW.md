@@ -76,8 +76,8 @@ graph TD
     GEN_AK -- Yes --> BOOTSTRAP_AK["Bootstrap account key<br/>(--account-key-algorithm)"]
     GEN_AK -- No --> BAIL_AK["ERROR: account key<br/>file not found"]
     BOOTSTRAP_AK --> KEY_CONFLICT
-    ACCT_KEY_EXISTS -- Yes --> KEY_CONFLICT{"--key-output exists<br/>+ no --reuse-key<br/>+ no --force<br/>+ cert missing?"}
-    KEY_CONFLICT -- Yes --> BAIL_KEY_CONFLICT["ERROR: would overwrite<br/>private key<br/>(use --force or --reuse-key)"]
+    ACCT_KEY_EXISTS -- Yes --> KEY_CONFLICT{"--key-output exists<br/>+ not the --reuse-key file<br/>+ no --force<br/>+ not the key of the<br/>cert at --cert-output?"}
+    KEY_CONFLICT -- Yes --> BAIL_KEY_CONFLICT["ERROR: would replace<br/>a private key that may be in use<br/>(use --force or --reuse-key)"]
     KEY_CONFLICT -- No --> CERT_EXISTS{"cert file<br/>exists?"}
 
     %% Renewal checks (only if cert exists)
@@ -243,7 +243,9 @@ graph TD
     POLL_FIN --> DOWNLOAD["Download certificate"]
 
     %% Save key first, then cert (matches code order)
-    DOWNLOAD --> SAME_PATH{"--reuse-key path<br/>== --key-output?"}
+    DOWNLOAD --> CHECK_CERT{"valid certificate<br/>for the CSR key?"}
+    CHECK_CERT -- "No" --> BAIL_CERT["ERROR: no file<br/>is changed"]
+    CHECK_CERT -- "Yes" --> SAME_PATH{"--reuse-key path<br/>== --key-output?"}
     SAME_PATH -- "Yes" --> SAVE_CERT["Save cert to<br/>--cert-output<br/>(skip key write)"]
     SAME_PATH -- "No" --> KEY_ENC{"--key-password or<br/>--key-password-file?"}
     KEY_ENC -- Yes --> ENCRYPT["Encrypt private key<br/>(scrypt + AES-256-CBC)"]
