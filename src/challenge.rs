@@ -64,6 +64,7 @@ pub(crate) mod http01 {
         let well_known = file_path
             .parent()
             .with_context(|| format!("challenge path {} has no parent", file_path.display()))?;
+        crate::path_guard::check_blocking(file_path)?;
         std::fs::create_dir_all(well_known).with_context(|| {
             format!(
                 "failed to create challenge directory {}",
@@ -592,6 +593,23 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use std::time::Duration;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn challenge_file_is_refused_in_system_locations() -> anyhow::Result<()> {
+        // The directory is fine, but `.well-known` leads to a system location.
+        let tmp = tempfile::tempdir()?;
+        std::os::unix::fs::symlink("/proc", tmp.path().join(".well-known"))?;
+        let token = crate::types::ChallengeToken::try_from("token".to_owned())?;
+        let file = super::http01::challenge_file_path(tmp.path(), &token);
+        let err = super::http01::write_challenge_file_blocking(&file, "x")
+            .expect_err("the challenge file must be refused");
+        assert!(
+            format!("{err:#}").contains("refusing to write to"),
+            "{err:#}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn dns01_record_name_strips_wildcard_prefix() -> anyhow::Result<()> {

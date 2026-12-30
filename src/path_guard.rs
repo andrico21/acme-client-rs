@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// System locations with the same meaning on every Linux distribution. An
 /// entry that does not exist is skipped.
@@ -36,6 +36,15 @@ const SHARED_MEMORY: &str = "/dev/shm";
 #[cfg(target_os = "linux")]
 const MAX_SYMLINKS: u32 = 40;
 
+/// Async form of [`check_blocking`].
+// cancel-safe: only reads metadata.
+pub(crate) async fn check(path: &Path) -> Result<()> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || check_blocking(&path))
+        .await
+        .context("path check task panicked")?
+}
+
 /// Fail if `path` is in a system location. Does nothing except on Linux.
 ///
 /// `path` may be a file or a directory and does not have to exist.
@@ -50,8 +59,6 @@ pub(crate) fn check_blocking(path: &Path) -> Result<()> {
 /// `path` may be a file or a directory and does not have to exist.
 #[cfg(target_os = "linux")]
 pub(crate) fn check_blocking(path: &Path) -> Result<()> {
-    use anyhow::Context;
-
     let refuse = |reason: &str| {
         anyhow::bail!(
             "refusing to write to {}: {reason}; choose another path",
