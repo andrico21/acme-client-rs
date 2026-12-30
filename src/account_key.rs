@@ -7,10 +7,21 @@ use anyhow::{Context as _, Result};
 use crate::fs_secure;
 use crate::jws::AccountKey;
 
+/// Returns whether loading `pem` with `password` should warn that the password
+/// is ignored.
+///
+/// True only when a password was supplied and the PEM is not an encrypted
+/// PKCS#8 envelope.
+fn should_warn_unencrypted_password(pem: &str, password: Option<&str>) -> bool {
+    password.is_some()
+        && pem::parse(pem).is_ok_and(|parsed| parsed.tag() != "ENCRYPTED PRIVATE KEY")
+}
+
 /// Reads a PKCS#8 PEM account key from `path`, decrypting it with `password` if encrypted.
 ///
 /// On Unix, warns when the file has any group or other permission bits set
-/// (`0o077`), not only read bits.
+/// (`0o077`), not only read bits. Also warns when `password` is supplied for
+/// an unencrypted key, because the password is ignored.
 ///
 /// # Errors
 ///
@@ -32,6 +43,18 @@ pub(crate) async fn load_account_key_with_password(
     })
     .await
     .context("account-key read task panicked")??;
+    if should_warn_unencrypted_password(&pem, password) {
+        tracing::warn!(
+            "account key {} is NOT encrypted; the supplied password is ignored. \
+             To encrypt it in place without changing the account, run: \
+             openssl pkcs8 -topk8 -v2 aes-256-cbc -in {} -out {}.enc && mv {}.enc {}",
+            path.display(),
+            path.display(),
+            path.display(),
+            path.display(),
+            path.display(),
+        );
+    }
     AccountKey::from_pkcs8_pem_with_password(&pem, password)
         .with_context(|| format!("failed to load account key from {}", path.display()))
 }
@@ -105,4 +128,33 @@ pub(crate) fn refuse_blank_password_file(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::missing_panics_doc,
+    reason = "a test fails by panicking and has no published docs"
+)]
+mod tests {
+    use super::should_warn_unencrypted_password;
+
+    const UNENCRYPTED: &str = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+    const ENCRYPTED: &str =
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
+
+    #[test]
+    fn warns_only_for_unencrypted_key_with_password() {
+        assert!(
+            should_warn_unencrypted_password(UNENCRYPTED, Some("pw")),
+            "unencrypted key with password must warn"
+        );
+        assert!(
+            !should_warn_unencrypted_password(UNENCRYPTED, None),
+            "unencrypted key without password must not warn"
+        );
+        assert!(
+            !should_warn_unencrypted_password(ENCRYPTED, Some("pw")),
+            "encrypted key with password must not warn"
+        );
+    }
 }
