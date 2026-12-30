@@ -97,7 +97,8 @@ pub(crate) struct Directory {
     pub new_account: url::Url,
     pub new_order: url::Url,
     pub new_authz: Option<url::Url>,
-    pub revoke_cert: url::Url,
+    /// Absent when the CA offers no revocation.
+    pub revoke_cert: Option<url::Url>,
     pub key_change: url::Url,
     pub renewal_info: Option<url::Url>,
     pub meta: Option<DirectoryMeta>,
