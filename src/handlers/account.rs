@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 
 use crate::account_key::{load_account_key_with_password, resolve_account_key_password};
 use crate::cli::{Cli, OutputFormat};
@@ -25,7 +25,7 @@ pub(crate) async fn cmd_generate_key(
     silent: bool,
     password: Option<&secrecy::SecretString>,
 ) -> Result<()> {
-    use secrecy::ExposeSecret;
+    use secrecy::ExposeSecret as _;
     let key = AccountKey::generate(algorithm)?;
     let pem = zeroize::Zeroizing::new(key.to_pkcs8_pem()?);
     let encrypted = password.is_some();

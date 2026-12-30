@@ -15,8 +15,12 @@
 //! All modes compare TXT record values to the expected key authorization
 //! string (RFC 8555 §8.4) using **byte-exact equality**, not substring match.
 
-use anyhow::{Context, Result, anyhow};
+use alloc::sync::Arc;
+use anyhow::{Context as _, Result, anyhow};
 use clap::ValueEnum;
+use core::net::IpAddr;
+use core::str::FromStr as _;
+use core::time::Duration;
 use hickory_resolver::{
     TokioResolver,
     config::{
@@ -25,10 +29,6 @@ use hickory_resolver::{
     net::runtime::TokioRuntimeProvider,
     proto::rr::{Name, RData},
 };
-use std::net::IpAddr;
-use std::str::FromStr;
-use std::sync::Arc;
-use std::time::Duration;
 
 /// Resolver strategy for DNS-01 propagation checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -49,7 +49,7 @@ pub(crate) enum Dnssec {
 }
 
 impl Dnssec {
-    fn validate(self) -> bool {
+    const fn validate(self) -> bool {
         matches!(self, Self::On)
     }
 }
@@ -220,7 +220,10 @@ fn build_system_resolver(dnssec: Dnssec) -> Result<TokioResolver> {
 /// equals `expected`. RFC 1035 §3.3.14 caps each chunk at 255 bytes, so a
 /// longer value (e.g. a dns-persist token) is split and MUST be rejoined
 /// before comparison; comparing chunks individually would never match it.
-fn joined_txt_matches<C: AsRef<[u8]>>(chunks: &[C], expected: &[u8]) -> bool {
+fn joined_txt_matches<C>(chunks: &[C], expected: &[u8]) -> bool
+where
+    C: AsRef<[u8]>,
+{
     let mut joined: Vec<u8> = Vec::with_capacity(expected.len());
     for chunk in chunks {
         joined.extend_from_slice(chunk.as_ref());
@@ -244,13 +247,13 @@ mod tests {
     fn m2_concatenated_txt_chunks_match() {
         let single = b"short-token".to_vec();
         assert!(joined_txt_matches(
-            std::slice::from_ref(&single),
+            core::slice::from_ref(&single),
             b"short-token"
         ));
         assert!(!joined_txt_matches(&[single], b"short"));
 
-        let long: Vec<u8> = (0..600)
-            .map(|i| b'a' + u8::try_from(i % 26).unwrap_or(0))
+        let long: Vec<u8> = (0_i32..600_i32)
+            .map(|i| b'a' + u8::try_from(i % 26_i32).unwrap_or(0))
             .collect();
         let split: Vec<Vec<u8>> = long.chunks(255).map(<[u8]>::to_vec).collect();
         assert!(split.len() >= 3, "value should span multiple chunks");
@@ -272,7 +275,10 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_name_rejected_at_parse() -> Result<()> {
-        assert!(crate::types::DnsName::parse("foo..example.com").is_err());
+        assert!(
+            crate::types::DnsName::parse("foo..example.com").is_err(),
+            "must fail"
+        );
         Ok(())
     }
 

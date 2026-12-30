@@ -6,12 +6,12 @@
 
 #![expect(clippy::expect_used, reason = "a test fails by panicking")]
 
+use alloc::sync::Arc;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::Mutex;
 
-use anyhow::{Context, Result};
-use base64::Engine;
+use anyhow::{Context as _, Result};
+use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use super::finalize::{Issued, persist_pair, recovery_command};

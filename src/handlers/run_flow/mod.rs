@@ -19,7 +19,7 @@ mod preauth;
 mod preflight;
 mod renewal;
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 
 use crate::cli::{CertKeyAlgorithm, Cli, OutputFormat, RunArgs};
 use crate::client::AcmeClient;
@@ -41,7 +41,7 @@ pub(super) struct RunContext<'a> {
     pub challenge_dir: Option<&'a std::path::Path>,
     pub dns_hook: Option<&'a std::path::Path>,
     pub dns_wait: Option<u64>,
-    pub dns_propagation_concurrency: std::num::NonZeroUsize,
+    pub dns_propagation_concurrency: core::num::NonZeroUsize,
     pub challenge_timeout: u64,
     pub cert_output: &'a std::path::Path,
     pub key_output: &'a std::path::Path,
@@ -69,7 +69,7 @@ pub(super) struct RunContext<'a> {
     pub cleanup_registry: &'a crate::cleanup::CleanupRegistry,
 
     pub domains: Vec<String>,
-    pub dns_checker_cell: OnceCell<std::sync::Arc<DnsChecker>>,
+    pub dns_checker_cell: OnceCell<alloc::sync::Arc<DnsChecker>>,
     pub json: bool,
     pub silent: bool,
 
@@ -147,10 +147,10 @@ impl<'a> RunContext<'a> {
     /// `resolv.conf` they would not have read.
     // cancel-safe: init closure is synchronous resolver construction (no I/O
     // awaits); once initialized, returns the cached Arc immediately.
-    pub(super) async fn dns_checker(&self) -> Result<&std::sync::Arc<DnsChecker>> {
+    pub(super) async fn dns_checker(&self) -> Result<&alloc::sync::Arc<DnsChecker>> {
         self.dns_checker_cell
-            .get_or_try_init(|| async {
-                Ok(std::sync::Arc::new(
+            .get_or_try_init(async || {
+                Ok(alloc::sync::Arc::new(
                     DnsChecker::new(
                         self.cli.dns_check_mode,
                         if self.cli.dns_check_dnssec {
@@ -175,9 +175,9 @@ impl<'a> RunContext<'a> {
 /// Unlike order polling there is no outer `timeout` wrapper here to catch an
 /// overshoot, which is why the remaining-budget term is load-bearing.
 fn next_poll_delay(
-    retry_after: Option<std::time::Duration>,
-    remaining: std::time::Duration,
-) -> std::time::Duration {
+    retry_after: Option<core::time::Duration>,
+    remaining: core::time::Duration,
+) -> core::time::Duration {
     retry_after
         .unwrap_or(crate::defaults::polling::ACME_RESOURCE_POLL)
         .min(crate::defaults::polling::ACME_RESOURCE_POLL_MAX)
@@ -233,7 +233,7 @@ pub(crate) async fn cmd_run(
 mod poll_delay_tests {
     use super::next_poll_delay;
     use crate::defaults::polling::{ACME_RESOURCE_POLL, ACME_RESOURCE_POLL_MAX};
-    use std::time::Duration;
+    use core::time::Duration;
 
     #[test]
     fn w2_absent_retry_after_falls_back_to_default_cadence() {

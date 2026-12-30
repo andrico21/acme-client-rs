@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 
 use crate::cli::{CertKeyAlgorithm, Cli};
 use crate::csr::{encrypt_private_key, generate_csr};
@@ -233,7 +233,7 @@ pub(crate) async fn cmd_finalize(
     let key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(password) = password {
         let key_pem_owned = key_pem;
         let encrypted = tokio::task::spawn_blocking(move || {
-            use secrecy::ExposeSecret;
+            use secrecy::ExposeSecret as _;
             encrypt_private_key(&key_pem_owned, password.expose_secret())
         })
         .await
@@ -394,7 +394,7 @@ mod tests {
         ])?;
 
         let (result, out) =
-            crate::output::capture_async(|| async { cmd_list_profiles(&cli).await }).await;
+            crate::output::capture_async(async || cmd_list_profiles(&cli).await).await;
         result?;
 
         assert!(

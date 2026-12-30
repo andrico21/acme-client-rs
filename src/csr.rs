@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 
 use crate::cli::CertKeyAlgorithm;
 
@@ -32,7 +32,7 @@ fn csr_common_name(domains: &[String]) -> Option<&str> {
     domains
         .iter()
         .map(String::as_str)
-        .find(|name| name.len() <= 64 && name.parse::<std::net::IpAddr>().is_err())
+        .find(|name| name.len() <= 64 && name.parse::<core::net::IpAddr>().is_err())
 }
 
 /// Build a CSR over `domains` using the supplied `key_pair`.
@@ -93,7 +93,7 @@ pub(crate) fn pem_to_der(pem_data: &str) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn encrypt_private_key(key_pem: &str, password: &str) -> Result<String> {
-    use rand_core::Rng;
+    use rand_core::Rng as _;
 
     let parsed = pem::parse(key_pem).context("failed to parse private key PEM")?;
     let pk_info = pkcs8::PrivateKeyInfoRef::try_from(parsed.contents())
@@ -104,9 +104,9 @@ pub(crate) fn encrypt_private_key(key_pem: &str, password: &str) -> Result<Strin
     let scrypt_params = scrypt::Params::new(14, 8, 1)
         .map_err(|e| anyhow::anyhow!("invalid scrypt parameters: {e}"))?;
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
-    let mut salt = [0u8; 16];
+    let mut salt = [0_u8; 16];
     rng.fill_bytes(&mut salt);
-    let mut iv = [0u8; 16];
+    let mut iv = [0_u8; 16];
     rng.fill_bytes(&mut iv);
     let pbes2_params =
         pkcs8::pkcs5::pbes2::Parameters::generate_scrypt_aes256cbc(scrypt_params, &salt, iv)

@@ -21,7 +21,7 @@ pub(super) async fn place(
 ) -> Result<(Order, url::Url)> {
     info!(
         "Step {}: Placing order",
-        if ctx.pre_authorize { 3 } else { 2 }
+        if ctx.pre_authorize { 3_i32 } else { 2_i32 }
     );
 
     let profile_owned = ctx.profile.map(String::from);

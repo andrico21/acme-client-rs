@@ -5,7 +5,7 @@
 //! existing cert is still valid by ARI window or `--days` threshold.
 
 use anyhow::Result;
-use rand_core::Rng;
+use rand_core::Rng as _;
 use time::OffsetDateTime;
 
 use crate::cert_info::{cert_days_remaining, cert_san_identifiers, normalize_identifier};
@@ -49,7 +49,7 @@ pub(super) async fn check(ctx: &mut RunContext<'_>) -> Result<RenewalDecision> {
 // cancel-safe: reads existing certificate SANs only. Cancellation leaves no
 // filesystem, ACME server, or RunContext mutation behind.
 async fn check_domain_mismatch(ctx: &RunContext<'_>) -> Result<Option<RenewalDecision>> {
-    let requested: std::collections::BTreeSet<String> = ctx
+    let requested: alloc::collections::BTreeSet<String> = ctx
         .domains
         .iter()
         .map(|d| normalize_identifier(d))
@@ -74,7 +74,7 @@ async fn check_domain_mismatch(ctx: &RunContext<'_>) -> Result<Option<RenewalDec
         }
         Err(e) => {
             tracing::warn!(
-                "Could not read SANs from {}: {e} — skipping domain mismatch check",
+                "Could not read SANs from {}: {e} \u{2014} skipping domain mismatch check",
                 ctx.cert_output.display()
             );
             Ok(None)
@@ -84,8 +84,8 @@ async fn check_domain_mismatch(ctx: &RunContext<'_>) -> Result<Option<RenewalDec
 
 fn decide_domain_mismatch(
     ctx: &RunContext<'_>,
-    cert_sans: &std::collections::BTreeSet<String>,
-    requested: &std::collections::BTreeSet<String>,
+    cert_sans: &alloc::collections::BTreeSet<String>,
+    requested: &alloc::collections::BTreeSet<String>,
     added: &[&str],
     removed: &[&str],
 ) -> RenewalDecision {
@@ -363,7 +363,7 @@ fn parse_ari_window(
 
 /// Uniform random instant in `[start, end]` per RFC 9773 §4.2 step 2.
 /// `random_u64` is caller-supplied (`SysRng` in production) to keep this pure
-/// and unit-testable. Saturates on duration overflow (only possible for
+/// and unit-testable. Saturates on duration overflow (only possible for.
 /// >292-year windows — irrelevant for ARI, where windows span days).
 fn select_renewal_instant(
     start: OffsetDateTime,
@@ -702,7 +702,7 @@ mod tests {
         );
         assert!(
             ctx.ari_cert_id.is_some(),
-            "renewing links the replaced certificate (RFC 9773 §5)"
+            "renewing links the replaced certificate (RFC 9773 \u{a7}5)"
         );
         Ok(())
     }
@@ -723,7 +723,7 @@ mod tests {
     // `--silent` and `--output-format json` gate every `outln!` on this path.
     // Asserting the captured text is the only way to pin those guards.
 
-    type Sans = std::collections::BTreeSet<String>;
+    type Sans = alloc::collections::BTreeSet<String>;
 
     fn mismatch_output(flags: &[&str]) -> Result<(RenewalDecision, String)> {
         let t = TestCtx::new(flags)?;
@@ -779,7 +779,7 @@ mod tests {
         write_cert(&t.cert_path(), &["example.com"], remaining)?;
         let ctx = t.ctx()?;
         let (res, out) =
-            crate::output::capture_async(|| async { check_days_threshold(&ctx).await }).await;
+            crate::output::capture_async(async || check_days_threshold(&ctx).await).await;
         Ok((res?, out))
     }
 

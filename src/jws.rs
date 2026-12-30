@@ -1,4 +1,4 @@
-//! JWS (JSON Web Signature) implementation for ACME per RFC 8555 §6.2
+//! JWS (JSON Web Signature) implementation for ACME per RFC 8555 §6.2.
 //!
 //! All ACME requests with a non-empty body MUST use JWS Flattened JSON
 //! Serialization.  The protected header MUST include "alg", "nonce", "url",
@@ -11,11 +11,11 @@
 //! - RS256 (RSASSA-PKCS1-v1.5 + SHA-256) - used for both RSA-2048 and RSA-4096 keys
 //! - `EdDSA` (Ed25519)
 
-use anyhow::{Context, Result, bail};
-use base64::Engine;
+use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 
 use p256::ecdsa::SigningKey as P256SigningKey;
 use p384::ecdsa::SigningKey as P384SigningKey;
@@ -24,22 +24,22 @@ use p521::ecdsa::SigningKey as P521SigningKey;
 /// Supported account key algorithms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum KeyAlgorithm {
-    /// ECDSA P-256 + SHA-256 (default, RFC 8555 §6.2 mandatory)
+    /// ECDSA P-256 + SHA-256 (default, RFC 8555 §6.2 mandatory).
     Es256,
-    /// ECDSA P-384 + SHA-384
+    /// ECDSA P-384 + SHA-384.
     Es384,
-    /// ECDSA P-521 + SHA-512
+    /// ECDSA P-521 + SHA-512.
     Es512,
-    /// RSA 2048-bit + PKCS#1 v1.5 + SHA-256
+    /// RSA 2048-bit + PKCS#1 v1.5 + SHA-256.
     Rsa2048,
-    /// RSA 4096-bit + PKCS#1 v1.5 + SHA-256
+    /// RSA 4096-bit + PKCS#1 v1.5 + SHA-256.
     Rsa4096,
-    /// Ed25519 (`EdDSA`)
+    /// Ed25519 (`EdDSA`).
     Ed25519,
 }
 
-impl std::fmt::Display for KeyAlgorithm {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for KeyAlgorithm {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Es256 => write!(f, "ES256"),
             Self::Es384 => write!(f, "ES384"),
@@ -75,7 +75,11 @@ pub(crate) struct AccountKey {
 /// entry in Cargo.toml.
 ///
 const _: fn() = || {
-    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    const fn assert_zeroize_on_drop<T>()
+    where
+        T: zeroize::ZeroizeOnDrop,
+    {
+    }
     assert_zeroize_on_drop::<P256SigningKey>();
     assert_zeroize_on_drop::<P384SigningKey>();
     assert_zeroize_on_drop::<P521SigningKey>();
@@ -108,7 +112,7 @@ impl Serialize for ProtectedHeader<'_> {
     where
         S: serde::Serializer,
     {
-        use serde::ser::SerializeStruct;
+        use serde::ser::SerializeStruct as _;
         // Destructure so adding a field forces this impl to be updated.
         let Self {
             alg,
@@ -142,7 +146,7 @@ struct FlattenedJws {
 impl AccountKey {
     /// Generate a new random key pair for the given algorithm.
     pub(crate) fn generate(alg: KeyAlgorithm) -> Result<Self> {
-        use p521::elliptic_curve::Generate;
+        use p521::elliptic_curve::Generate as _;
         let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
         let inner = match alg {
             KeyAlgorithm::Es256 => KeyInner::Es256(P256SigningKey::generate_from_rng(&mut rng)),
@@ -198,7 +202,7 @@ impl AccountKey {
     }
 
     fn from_pkcs8_der_unencrypted(der: &[u8]) -> Result<Self> {
-        use p256::pkcs8::DecodePrivateKey;
+        use p256::pkcs8::DecodePrivateKey as _;
 
         if let Ok(sk) = p256::SecretKey::from_pkcs8_der(der) {
             return Ok(Self {
@@ -233,7 +237,7 @@ impl AccountKey {
     }
 
     fn from_pkcs8_pem_unencrypted(pem_data: &str) -> Result<Self> {
-        use p256::pkcs8::DecodePrivateKey;
+        use p256::pkcs8::DecodePrivateKey as _;
 
         if let Ok(sk) = p256::SecretKey::from_pkcs8_pem(pem_data) {
             return Ok(Self {
@@ -269,7 +273,7 @@ impl AccountKey {
 
     /// Export the account key as a PKCS#8 PEM string.
     pub(crate) fn to_pkcs8_pem(&self) -> Result<String> {
-        use p256::pkcs8::{EncodePrivateKey, LineEnding};
+        use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 
         match &self.inner {
             KeyInner::Es256(sk) => {
@@ -312,7 +316,7 @@ impl AccountKey {
     }
 
     /// JWS algorithm identifier (RFC 7518).
-    pub(crate) fn alg(&self) -> &'static str {
+    pub(crate) const fn alg(&self) -> &'static str {
         match &self.inner {
             KeyInner::Es256(_) => "ES256",
             KeyInner::Es384(_) => "ES384",
@@ -359,7 +363,7 @@ impl AccountKey {
                 })
             }
             KeyInner::Rs256(sk) => {
-                use rsa::traits::PublicKeyParts;
+                use rsa::traits::PublicKeyParts as _;
                 let inner: &rsa::PrivateKey = AsRef::<rsa::PrivateKey>::as_ref(&**sk);
                 serde_json::json!({
                     "kty": "RSA",
@@ -408,7 +412,7 @@ impl AccountKey {
                 format!(r#"{{"crv":"P-521","kty":"EC","x":"{x}","y":"{y}"}}"#)
             }
             KeyInner::Rs256(sk) => {
-                use rsa::traits::PublicKeyParts;
+                use rsa::traits::PublicKeyParts as _;
                 let inner: &rsa::PrivateKey = AsRef::<rsa::PrivateKey>::as_ref(&**sk);
                 let e = URL_SAFE_NO_PAD.encode(inner.e_bytes());
                 let n = URL_SAFE_NO_PAD.encode(inner.n_bytes());
@@ -534,8 +538,8 @@ impl AccountKey {
         hmac_key: &secrecy::SecretSlice<u8>,
         url: &str,
     ) -> Result<serde_json::Value> {
-        use hmac::{Hmac, KeyInit, Mac};
-        use secrecy::ExposeSecret;
+        use hmac::{Hmac, KeyInit as _, Mac as _};
+        use secrecy::ExposeSecret as _;
         type HmacSha256 = Hmac<Sha256>;
 
         let header = serde_json::json!({
@@ -588,9 +592,8 @@ impl AccountKey {
 #[allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use super::*;
-    use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use hmac::{Hmac, KeyInit, Mac};
+    use hmac::{Hmac, KeyInit as _, Mac as _};
     use secrecy::SecretSlice;
 
     type HmacSha256 = Hmac<Sha256>;

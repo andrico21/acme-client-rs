@@ -36,7 +36,7 @@ pub(crate) use order::{
 };
 pub(crate) use run_flow::cmd_run;
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 
 use crate::cli::{Cli, OutputFormat};
 use crate::dns_check::DnsChecker;
@@ -99,7 +99,7 @@ pub(super) fn parse_eab(
     kid: Option<&str>,
     hmac_key_b64: Option<&str>,
 ) -> Result<Option<(String, secrecy::SecretSlice<u8>)>> {
-    use base64::Engine;
+    use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     match (kid, hmac_key_b64) {
@@ -130,10 +130,13 @@ pub(super) use hooks::{
 /// DNS-based challenges. dns-persist-01 (the persistent-DNS draft) is also
 /// accepted because it publishes to the same zone. http-01 and tls-alpn-01
 /// must hit a literal hostname and cannot satisfy `*.example.com`.
-pub(super) fn check_wildcard_compatible<S: AsRef<str>>(
+pub(super) fn check_wildcard_compatible<S>(
     domains: &[S],
     challenge_type: &ChallengeType,
-) -> Result<()> {
+) -> Result<()>
+where
+    S: AsRef<str>,
+{
     let dns_based = matches!(
         challenge_type,
         ChallengeType::Dns01 | ChallengeType::DnsPersist01
@@ -174,9 +177,10 @@ pub(super) async fn wait_for_enter() -> Result<()> {
     anyhow::ensure!(
         !crate::output::stdout_dead(),
         "stdout closed, so the interactive prompt could not be shown; \
-         interactive challenge modes need a terminal — use --dns-hook or --dns-wait"
+         interactive challenge modes need a terminal \u{2014} use --dns-hook or --dns-wait"
     );
-    let _ = tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new())).await;
+    let _unused =
+        tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new())).await;
     Ok(())
 }
 

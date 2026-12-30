@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::parser::ValueSource;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value as JsonValue;
 
 use crate::cli::{Cli, OutputFormat};
@@ -68,7 +68,7 @@ impl RenderContext<'_> {
     fn cfg_acct(&self) -> Option<&crate::config::AccountConfig> {
         self.loaded_config.map(|c| &c.account)
     }
-    fn has_config(&self) -> bool {
+    const fn has_config(&self) -> bool {
         self.loaded_config.is_some()
     }
 
@@ -76,7 +76,7 @@ impl RenderContext<'_> {
     ///
     /// In the new model:
     ///   `config_mode`: CLI > config > default (env ignored except secrets)
-    ///   no config:   CLI > env > default
+    ///   no config:   CLI > env > default.
     fn global_source(&self, id: &str, has_config_val: bool) -> &'static str {
         match self.matches.value_source(id) {
             Some(ValueSource::CommandLine) => "cli",
@@ -92,7 +92,7 @@ impl RenderContext<'_> {
 
     /// Source resolver for a `[run]` or `[account]` config-only field.
     #[allow(clippy::unused_self)]
-    fn cfg_source(&self, has_val: bool) -> &'static str {
+    const fn cfg_source(&self, has_val: bool) -> &'static str {
         if has_val { "config" } else { "default" }
     }
 
@@ -187,7 +187,10 @@ fn build_ir(ctx: &RenderContext<'_>) -> Ir {
 }
 
 // Conversions from raw types to JSON values.
-fn jstr<S: Into<String>>(s: S) -> JsonValue {
+fn jstr<S>(s: S) -> JsonValue
+where
+    S: Into<String>,
+{
     JsonValue::String(s.into())
 }
 fn jopt_str(s: &Option<String>) -> JsonValue {

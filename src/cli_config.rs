@@ -26,7 +26,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 use tracing::info;
 
 use crate::cli::{CertKeyAlgorithm, Cli, Commands, OutputFormat, RunArgs};
@@ -64,7 +64,7 @@ pub(crate) fn apply_config(
 
 /// Returns true when the config-file value should replace the current Cli
 /// value: in both modes, config overrides env and default, and CLI always wins.
-fn should_apply_config(source: Option<clap::parser::ValueSource>) -> bool {
+const fn should_apply_config(source: Option<clap::parser::ValueSource>) -> bool {
     use clap::parser::ValueSource;
     !matches!(source, Some(ValueSource::CommandLine))
 }
@@ -503,7 +503,11 @@ fn apply_run_secrets(args: &mut RunArgs, cfg_run: &config::RunConfig) {
 }
 
 fn apply_order(cli: &mut Cli, matches: &clap::ArgMatches, config_mode: bool) {
-    let Commands::Order { profile, .. } = &mut cli.command else {
+    let Commands::Order {
+        profile,
+        domains: _,
+    } = &mut cli.command
+    else {
         return;
     };
     let Some((_, sub_matches)) = matches.subcommand() else {
@@ -524,7 +528,7 @@ fn apply_account(cli: &mut Cli, cfg_acct: &config::AccountConfig) {
         ref mut contact,
         ref mut eab_kid,
         ref mut eab_hmac_key,
-        ..
+        agree_tos: _,
     } = cli.command
     else {
         return;
@@ -806,13 +810,21 @@ domains = ["a.example.com"]
 
     #[test]
     fn l5_unknown_challenge_and_key_algorithm_are_errors() {
-        assert!(crate::types::ChallengeType::parse_strict("bogus-99").is_err());
-        assert!(crate::types::ChallengeType::parse_strict("http-01").is_ok());
         assert!(
-            <crate::cli::CertKeyAlgorithm as clap::ValueEnum>::from_str("rsa-9000", true).is_err()
+            crate::types::ChallengeType::parse_strict("bogus-99").is_err(),
+            "must fail"
         );
         assert!(
-            <crate::cli::CertKeyAlgorithm as clap::ValueEnum>::from_str("ec-p256", true).is_ok()
+            crate::types::ChallengeType::parse_strict("http-01").is_ok(),
+            "must succeed"
+        );
+        assert!(
+            <crate::cli::CertKeyAlgorithm as clap::ValueEnum>::from_str("rsa-9000", true).is_err(),
+            "must fail"
+        );
+        assert!(
+            <crate::cli::CertKeyAlgorithm as clap::ValueEnum>::from_str("ec-p256", true).is_ok(),
+            "must succeed"
         );
     }
 }

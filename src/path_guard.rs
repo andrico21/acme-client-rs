@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 
 /// System locations with the same meaning on every Linux distribution. An
 /// entry that does not exist is skipped.

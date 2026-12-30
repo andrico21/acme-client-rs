@@ -44,7 +44,7 @@ pub(super) async fn authorize(
 ) -> Result<()> {
     info!(
         "Step {}: Completing authorizations",
-        if ctx.pre_authorize { 4 } else { 3 }
+        if ctx.pre_authorize { 4_i32 } else { 3_i32 }
     );
 
     // DNS challenges with a hook benefit from parallel propagation waiting:

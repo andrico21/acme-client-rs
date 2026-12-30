@@ -8,7 +8,7 @@
 //! - Refuses to overwrite an existing file unless `force = true`. This
 //!   prevents accidental clobbering of an in-use account or private key.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context as _, Result, bail};
 use std::path::Path;
 
 /// Whether `write_secret_file` may overwrite an existing file at `path`.
@@ -71,7 +71,7 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwri
 
 /// Create the parent directory of `path` if it is missing, and return it with
 /// the file name.
-fn ensure_parent_dir(path: &Path) -> Result<(&Path, std::borrow::Cow<'_, str>)> {
+fn ensure_parent_dir(path: &Path) -> Result<(&Path, alloc::borrow::Cow<'_, str>)> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -143,7 +143,7 @@ fn write_unique_temp_file(
 ) -> Result<std::path::PathBuf> {
     let mut last_err: Option<std::io::Error> = None;
     for _ in 0..TEMP_NAME_RETRIES {
-        let tmp_name = format!(".{}.acme-tmp.{}", file_name, random_suffix());
+        let tmp_name = format!(".{file_name}.acme-tmp.{}", random_suffix());
         let tmp_path = parent.join(tmp_name);
         match write_temp_file(&tmp_path, contents) {
             Ok(()) => return Ok(tmp_path),
@@ -162,22 +162,21 @@ fn write_unique_temp_file(
     ))
     .with_context(|| {
         format!(
-            "failed to create unique temp file in {} after {} attempts",
-            parent.display(),
-            TEMP_NAME_RETRIES
+            "failed to create unique temp file in {} after {TEMP_NAME_RETRIES} attempts",
+            parent.display()
         )
     })
 }
 
 /// 16 lowercase-hex characters from 8 bytes of OS CSPRNG entropy.
 fn random_suffix() -> String {
-    use rand_core::Rng;
+    use rand_core::Rng as _;
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
-    let mut bytes = [0u8; 8];
+    let mut bytes = [0_u8; 8];
     rng.fill_bytes(&mut bytes);
     let mut s = String::with_capacity(16);
     for b in bytes {
-        use std::fmt::Write as _;
+        use core::fmt::Write as _;
         let _ = write!(s, "{b:02x}");
     }
     s
@@ -186,8 +185,8 @@ fn random_suffix() -> String {
 #[cfg(unix)]
 fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::fs::OpenOptions;
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
 
     let mut f = OpenOptions::new()
         .write(true)
@@ -224,7 +223,7 @@ pub(crate) fn warn_if_world_readable(path: &Path, kind: &str) {
     {
         if let Some(mode) = permissive_mode(path) {
             tracing::warn!(
-                "{} file {} has permissive mode {:o} (group/world accessible) — consider `chmod 600 {}`",
+                "{} file {} has permissive mode {:o} (group/world accessible) \u{2014} consider `chmod 600 {}`",
                 kind,
                 path.display(),
                 mode,
@@ -247,7 +246,7 @@ pub(crate) fn warn_if_world_readable(path: &Path, kind: &str) {
 pub(crate) async fn warn_if_world_readable_async(path: &Path, kind: &str) {
     let path = path.to_path_buf();
     let kind = kind.to_owned();
-    let _ = tokio::task::spawn_blocking(move || warn_if_world_readable(&path, &kind)).await;
+    let _unused = tokio::task::spawn_blocking(move || warn_if_world_readable(&path, &kind)).await;
 }
 
 /// Async `Path::exists()`, keeping the blocking `stat(2)` off a runtime worker.
@@ -262,7 +261,7 @@ pub(crate) async fn path_exists(path: &Path) -> bool {
 /// symlink is flagged via its own `0o777` mode instead of statting the target.
 #[cfg(unix)]
 fn permissive_mode(path: &Path) -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::MetadataExt as _;
     let meta = std::fs::symlink_metadata(path).ok()?;
     let mode = meta.mode() & 0o777;
     (mode & 0o077 != 0).then_some(mode)
@@ -291,7 +290,7 @@ fn fsync_dir(_dir: &Path) -> std::io::Result<()> {
 pub(crate) fn ensure_secret_perms(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .with_context(|| format!("failed to chmod 0600 on {}", path.display()))?;
     }
@@ -306,11 +305,11 @@ pub(crate) fn ensure_secret_perms(path: &Path) -> Result<()> {
 #[allow(clippy::panic)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::Read as _;
 
     fn tmpdir(tag: &str) -> Result<std::path::PathBuf> {
-        let p = std::env::temp_dir().join(format!("acme-fs-secure-{}-{}", std::process::id(), tag));
-        let _ = std::fs::remove_dir_all(&p);
+        let p = std::env::temp_dir().join(format!("acme-fs-secure-{}-{tag}", std::process::id()));
+        let _unused = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p)?;
         Ok(p)
     }
@@ -325,7 +324,7 @@ mod tests {
         assert_eq!(s, "hello");
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::PermissionsExt as _;
             let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
@@ -389,7 +388,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn l4_symlink_metadata_used() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
         let dir = tmpdir("l4_symlink_metadata")?;
         let target = dir.join("secret");
         std::fs::write(&target, b"x")?;
@@ -423,7 +422,7 @@ mod tests {
         let path = dir.join("k.pem");
         write_secret_file(&path, b"secret", Overwrite::Forbid)?;
         let leftover: Vec<_> = std::fs::read_dir(&dir)?
-            .filter_map(std::result::Result::ok)
+            .filter_map(core::result::Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.contains("acme-tmp"))
             .collect();
@@ -437,7 +436,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn w17_ensure_secret_perms_tightens_0644_to_0600() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
         let dir = tmpdir("w17_ensure_perms")?;
         let path = dir.join("reused.key");
         std::fs::write(&path, b"PEM")?;

@@ -5,7 +5,7 @@
 //! (semaphore-limited), then responds to challenges serially to preserve
 //! the ACME nonce chain.
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 use tracing::info;
 
 use crate::client::AcmeClient;
@@ -260,7 +260,7 @@ async fn wait_for_propagation(
             info!("Waiting up to {timeout_secs}s for DNS TXT propagation...");
         }
 
-        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(
+        let semaphore = alloc::sync::Arc::new(tokio::sync::Semaphore::new(
             ctx.dns_propagation_concurrency.get(),
         ));
         let mut set: tokio::task::JoinSet<Result<(crate::types::DnsName, bool)>> =
@@ -269,15 +269,15 @@ async fn wait_for_propagation(
             let name = p.txt_name.clone();
             let value = p.txt_value.clone();
             let domain = p.domain.clone();
-            let sem = std::sync::Arc::clone(&semaphore);
-            let checker = std::sync::Arc::clone(ctx.dns_checker().await?);
+            let sem = alloc::sync::Arc::clone(&semaphore);
+            let checker = alloc::sync::Arc::clone(ctx.dns_checker().await?);
             set.spawn(async move {
                 let _permit = sem
                     .acquire()
                     .await
                     .map_err(|_| anyhow::anyhow!("DNS propagation semaphore closed"))?;
                 let deadline =
-                    std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+                    std::time::Instant::now() + core::time::Duration::from_secs(timeout_secs);
                 while std::time::Instant::now() < deadline {
                     match dns_txt_check(&checker, &name, &value).await {
                         Ok(true) => return Ok((domain, true)),
@@ -404,16 +404,15 @@ async fn poll_one_authorization_until_valid(
     domain: &crate::types::DnsName,
 ) -> Result<()> {
     let poll_deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(ctx.challenge_timeout);
-    let mut retry_after: Option<std::time::Duration> = None;
+        std::time::Instant::now() + core::time::Duration::from_secs(ctx.challenge_timeout);
+    let mut retry_after: Option<core::time::Duration> = None;
     loop {
         let remaining = poll_deadline
             .checked_duration_since(std::time::Instant::now())
             .filter(|r| !r.is_zero());
         let Some(remaining) = remaining else {
             anyhow::bail!(
-                "authorization for {} did not complete within {}s",
-                domain,
+                "authorization for {domain} did not complete within {}s",
                 ctx.challenge_timeout
             );
         };
@@ -454,8 +453,7 @@ async fn poll_one_authorization_until_valid(
                     .and_then(|c| c.error.as_ref())
                     .map_or_default(|e| format!(": {e}"));
                 anyhow::bail!(
-                    "authorization failed for {} (status: {}){detail}",
-                    domain,
+                    "authorization failed for {domain} (status: {}){detail}",
                     a.status
                 );
             }

@@ -8,7 +8,7 @@
 //! file path and/or a background server task). All provisioners return
 //! `ProvisionResult` for uniformity.
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 use tracing::info;
 
 use crate::client::AcmeClient;
@@ -48,9 +48,8 @@ pub(super) async fn provision_http01(
     let mut result = ProvisionResult::default();
 
     let validation_url = format!(
-        "http://{}/.well-known/acme-challenge/{}",
-        authz.identifier.value_str(),
-        token
+        "http://{}/.well-known/acme-challenge/{token}",
+        authz.identifier.value_str()
     );
     info!("ACME server will validate via: {validation_url}");
 
@@ -77,7 +76,7 @@ pub(super) async fn provision_http01(
         // Standalone mode: bind a TCP server
         if ctx.http_port != 80 {
             tracing::warn!(
-                "HTTP-01 validation (RFC 8555 §8.3) always targets port 80.\n  \
+                "HTTP-01 validation (RFC 8555 \u{a7}8.3) always targets port 80.\n  \
                  Your server is listening on port {}.\n  \
                  Ensure traffic to port 80 is forwarded to port {}, \
                  or use --challenge-dir with an existing web server.",
@@ -303,7 +302,7 @@ async fn wait_for_dns_propagation(
     timeout_secs: u64,
 ) -> Result<()> {
     info!("Waiting up to {timeout_secs}s for DNS TXT propagation...");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    let deadline = std::time::Instant::now() + core::time::Duration::from_secs(timeout_secs);
     while std::time::Instant::now() < deadline {
         if super::super::super::dns_txt_check(ctx.dns_checker().await?, txt_name, txt_value).await?
         {

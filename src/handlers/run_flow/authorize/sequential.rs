@@ -4,7 +4,7 @@
 //! then poll the authorization to a terminal state with appropriate teardown
 //! (HTTP server task abort, challenge file removal).
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 
 use crate::client::AcmeClient;
 use crate::outln;
@@ -109,8 +109,8 @@ async fn poll_authorization_until_valid(
 ) -> Result<()> {
     // Poll authorization until terminal (max ctx.challenge_timeout)
     let poll_deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(ctx.challenge_timeout);
-    let mut retry_after: Option<std::time::Duration> = None;
+        std::time::Instant::now() + core::time::Duration::from_secs(ctx.challenge_timeout);
+    let mut retry_after: Option<core::time::Duration> = None;
     loop {
         let remaining = poll_deadline
             .checked_duration_since(std::time::Instant::now())
@@ -118,8 +118,7 @@ async fn poll_authorization_until_valid(
         let Some(remaining) = remaining else {
             cleanup_provision_result(cleanup);
             anyhow::bail!(
-                "authorization for {} did not complete within {}s",
-                domain_display,
+                "authorization for {domain_display} did not complete within {}s",
                 ctx.challenge_timeout
             );
         };
@@ -163,8 +162,7 @@ async fn poll_authorization_until_valid(
                     .and_then(|c| c.error.as_ref())
                     .map_or_default(|e| format!(": {e}"));
                 anyhow::bail!(
-                    "authorization failed for {} (status: {}){detail}",
-                    domain_display,
+                    "authorization failed for {domain_display} (status: {}){detail}",
                     a.status
                 );
             }

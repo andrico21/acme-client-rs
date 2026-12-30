@@ -5,10 +5,10 @@
 //! protocol tests and the renewal-decision tests drive the same implementation
 //! instead of maintaining two.
 
-use anyhow::{Context, Result, anyhow, bail};
-use std::sync::Arc;
+use alloc::sync::Arc;
+use anyhow::{Context as _, Result, anyhow, bail};
 use std::sync::Mutex;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
 #[derive(Debug, Clone)]
@@ -28,7 +28,7 @@ pub(crate) struct Route {
 }
 
 fn build_response(route: &Route, nonce: &str) -> Vec<u8> {
-    use std::fmt::Write as _;
+    use core::fmt::Write as _;
     let mut headers = String::new();
     headers.push_str(route.status_line);
     headers.push_str("\r\n");
@@ -58,7 +58,7 @@ pub(crate) fn spawn_mock(
     let captured: Arc<Mutex<Vec<CapturedRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_clone = Arc::clone(&captured);
     let routes = Arc::new(routes);
-    let nonce_counter = Arc::new(Mutex::new(0u64));
+    let nonce_counter = Arc::new(Mutex::new(0_u64));
 
     tokio::spawn(async move {
         loop {
@@ -72,7 +72,7 @@ pub(crate) fn spawn_mock(
                 // Fire-and-forget: any I/O failure simply drops the
                 // connection. The test will fail loudly via missing
                 // captured requests if the mock can't talk.
-                let _ = handle_connection(socket, &captured, &routes, &nonce_counter).await;
+                let _unused = handle_connection(socket, &captured, &routes, &nonce_counter).await;
             });
         }
     });
@@ -94,7 +94,7 @@ async fn handle_connection(
     // Read until we have full headers (\r\n\r\n), then body by Content-Length.
     let mut buf = Vec::with_capacity(4096);
     let header_end = loop {
-        let mut chunk = [0u8; 1024];
+        let mut chunk = [0_u8; 1024];
         let n = socket.read(&mut chunk).await?;
         if n == 0 {
             bail!("client closed before headers");
@@ -111,7 +111,7 @@ async fn handle_connection(
     let header_slice = buf
         .get(..header_end.saturating_sub(4))
         .ok_or_else(|| anyhow!("header range"))?;
-    let header_text = std::str::from_utf8(header_slice).context("headers not UTF-8")?;
+    let header_text = core::str::from_utf8(header_slice).context("headers not UTF-8")?;
     let mut lines = header_text.split("\r\n");
     let request_line = lines.next().ok_or_else(|| anyhow!("no request line"))?;
     let mut parts = request_line.split_whitespace();
@@ -130,7 +130,7 @@ async fn handle_connection(
     let body_slice = buf.get(header_end..).ok_or_else(|| anyhow!("body range"))?;
     let mut body = body_slice.to_vec();
     while body.len() < content_length {
-        let mut chunk = [0u8; 4096];
+        let mut chunk = [0_u8; 4096];
         let n = socket.read(&mut chunk).await?;
         if n == 0 {
             break;
