@@ -30,18 +30,18 @@ pub(crate) async fn cmd_order(
 ) -> Result<()> {
     let mut client = build_client(cli).await?;
     // Validate profile against advertised list (draft-ietf-acme-profiles-01 §4)
-    if let Some(p) = &profile
+    if let Some(name) = &profile
         && let Some(available) = client.available_profiles()
-        && !available.contains_key(p)
+        && !available.contains_key(name)
     {
         tracing::warn!(
-            "Profile {p:?} is not advertised by the server (available: {})",
+            "Profile {name:?} is not advertised by the server (available: {})",
             super::advertised_profile_names(available)
         );
     }
     let ids: Vec<Identifier> = domains
         .iter()
-        .map(|d| Identifier::from_str_auto(d))
+        .map(|domain| Identifier::from_str_auto(domain))
         .collect::<Result<Vec<_>>>()?;
     let (order, order_url) = client.new_order(ids, profile).await?;
     super::emit_result(
@@ -59,8 +59,8 @@ pub(crate) async fn cmd_order(
         || {
             outln!("Order URL:    {order_url}");
             outln!("Status:       {}", order.status);
-            if let Some(p) = &order.profile {
-                outln!("Profile:      {}", untrusted_inline(p));
+            if let Some(name) = &order.profile {
+                outln!("Profile:      {}", untrusted_inline(name));
             }
             outln!("Finalize URL: {}", order.finalize);
             for url in &order.authorizations {
@@ -90,7 +90,7 @@ pub(crate) async fn cmd_list_profiles(cli: &Cli) -> Result<()> {
         anyhow::bail!("ACME directory request failed: {}", untrusted_block(&body));
     }
     let dir: Directory = resp.json().await.context("failed to parse directory")?;
-    let profiles = dir.meta.as_ref().and_then(|m| m.profiles.as_ref());
+    let profiles = dir.meta.as_ref().and_then(|meta| meta.profiles.as_ref());
     match profiles {
         Some(advertised) => super::emit_result(
             cli,
@@ -155,8 +155,8 @@ pub(crate) async fn cmd_get_authz(cli: &Cli, url: &str) -> Result<()> {
             outln!("Status:     {}", authz.status);
             for ch in &authz.challenges {
                 outln!("  {} [{}] url={}", ch.challenge_type, ch.status, ch.url);
-                if let Some(t) = &ch.token {
-                    outln!("    token: {t}");
+                if let Some(token) = &ch.token {
+                    outln!("    token: {token}");
                 }
             }
         },
@@ -214,7 +214,7 @@ pub(crate) async fn cmd_finalize(
         .with_context(|| format!("not a valid URL: {finalize_url}"))?;
     let normalized: Vec<String> = domains
         .iter()
-        .map(|d| Identifier::from_str_auto(d).map(|id| id.value_str().into_owned()))
+        .map(|domain| Identifier::from_str_auto(domain).map(|id| id.value_str().into_owned()))
         .collect::<Result<Vec<_>>>()?;
     let mut client = build_client(cli).await?;
     let domains_for_csr = normalized.clone();
@@ -418,7 +418,8 @@ mod tests {
         result?;
 
         assert!(
-            !out.bytes().any(|b| (b < 0x20 && b != b'\n') || b == 0x7f),
+            !out.bytes()
+                .any(|byte| (byte < 0x20 && byte != b'\n') || byte == 0x7f),
             "no terminal-steering byte may reach stdout: {out:?}"
         );
         assert!(out.contains("SPOOFED"), "printable text survives: {out:?}");

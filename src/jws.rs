@@ -128,15 +128,15 @@ impl Serialize for ProtectedHeader<'_> {
             url,
         } = self;
         // Key order matches the previous derive output: alg, (jwk|kid), nonce, url.
-        let mut s = serializer.serialize_struct("ProtectedHeader", 4)?;
-        s.serialize_field("alg", alg)?;
+        let mut state = serializer.serialize_struct("ProtectedHeader", 4)?;
+        state.serialize_field("alg", alg)?;
         match auth {
-            HeaderAuth::Jwk(jwk) => s.serialize_field("jwk", jwk)?,
-            HeaderAuth::Kid(kid) => s.serialize_field("kid", kid)?,
+            HeaderAuth::Jwk(jwk) => state.serialize_field("jwk", jwk)?,
+            HeaderAuth::Kid(kid) => state.serialize_field("kid", kid)?,
         }
-        s.serialize_field("nonce", nonce)?;
-        s.serialize_field("url", url)?;
-        s.end()
+        state.serialize_field("nonce", nonce)?;
+        state.serialize_field("url", url)?;
+        state.end()
     }
 }
 
@@ -198,7 +198,7 @@ impl AccountKey {
                 )
             })?;
             let enc = pkcs8::EncryptedPrivateKeyInfoRef::try_from(parsed.contents())
-                .map_err(|e| anyhow::anyhow!("failed to parse encrypted PKCS#8: {e}"))?;
+                .map_err(|error| anyhow::anyhow!("failed to parse encrypted PKCS#8: {error}"))?;
             let decrypted = enc.decrypt(secret.as_bytes()).map_err(|_reason| {
                 anyhow::anyhow!("failed to decrypt account key (wrong password?)")
             })?;
@@ -421,9 +421,9 @@ impl AccountKey {
             KeyInner::Rs256(sk) => {
                 use rsa::traits::PublicKeyParts as _;
                 let inner: &rsa::PrivateKey = AsRef::<rsa::PrivateKey>::as_ref(&**sk);
-                let e = URL_SAFE_NO_PAD.encode(inner.e_bytes());
+                let exponent = URL_SAFE_NO_PAD.encode(inner.e_bytes());
                 let n = URL_SAFE_NO_PAD.encode(inner.n_bytes());
-                format!(r#"{{"e":"{e}","kty":"RSA","n":"{n}"}}"#)
+                format!(r#"{{"e":"{exponent}","kty":"RSA","n":"{n}"}}"#)
             }
             KeyInner::Ed25519(sk) => {
                 let x = URL_SAFE_NO_PAD.encode(sk.verifying_key().to_bytes());

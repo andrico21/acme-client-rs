@@ -117,8 +117,9 @@ async fn poll_until_issued(
             if order.status == OrderStatus::Valid {
                 break;
             }
-            let sleep_for =
-                retry_after.map_or(default_sleep, |d| d.min(polling::ACME_RESOURCE_POLL_MAX));
+            let sleep_for = retry_after.map_or(default_sleep, |wait| {
+                wait.min(polling::ACME_RESOURCE_POLL_MAX)
+            });
             sleep(sleep_for).await;
         }
         Ok::<_, anyhow::Error>(order)
@@ -310,7 +311,9 @@ pub(super) async fn persist_pair(
     if let Some(pair) = old_pair {
         match restore_old_pair(ctx, pair, skip_key_write).await {
             Ok(()) => return Err(err.context("the old certificate and key were restored")),
-            Err(e) => tracing::warn!("Could not restore the old certificate and key: {e:#}"),
+            Err(error) => {
+                tracing::warn!("Could not restore the old certificate and key: {error:#}");
+            }
         }
     }
     Err(err.context(format!(
@@ -460,9 +463,9 @@ pub(super) async fn check_outputs(ctx: &RunContext<'_>) -> Result<()> {
 }
 
 // cancel-safe: read-only canonicalize lookups, no side effects.
-async fn paths_resolve_same(a: &Path, b: &Path) -> bool {
-    match (canonicalize(a).await, canonicalize(b).await) {
+async fn paths_resolve_same(first: &Path, second: &Path) -> bool {
+    match (canonicalize(first).await, canonicalize(second).await) {
         (Ok(ca), Ok(cb)) => ca == cb,
-        _ => a == b,
+        _ => first == second,
     }
 }

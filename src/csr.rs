@@ -101,23 +101,23 @@ pub(crate) fn encrypt_private_key(key_pem: &str, password: &str) -> Result<Strin
 
     let parsed = pem::parse(key_pem).context("failed to parse private key PEM")?;
     let pk_info = pkcs8::PrivateKeyInfoRef::try_from(parsed.contents())
-        .map_err(|e| anyhow::anyhow!("failed to parse PKCS#8 private key: {e}"))?;
+        .map_err(|error| anyhow::anyhow!("failed to parse PKCS#8 private key: {error}"))?;
 
     // Use log_n=14 (N=16384) for OpenSSL CLI compatibility.
     // Default log_n=17 (N=131072) requires ~128 MB which exceeds OpenSSL's 32 MB scrypt limit.
     let scrypt_params = scrypt::Params::new(14, 8, 1)
-        .map_err(|e| anyhow::anyhow!("invalid scrypt parameters: {e}"))?;
+        .map_err(|error| anyhow::anyhow!("invalid scrypt parameters: {error}"))?;
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
     let mut salt = [0_u8; 16];
     rng.fill_bytes(&mut salt);
     let mut iv = [0_u8; 16];
     rng.fill_bytes(&mut iv);
     let pbes2_params = Parameters::generate_scrypt_aes256cbc(scrypt_params, &salt, iv)
-        .map_err(|e| anyhow::anyhow!("failed to build PBES2 parameters: {e}"))?;
+        .map_err(|error| anyhow::anyhow!("failed to build PBES2 parameters: {error}"))?;
 
     let encrypted_doc = pk_info
         .encrypt_with_params(pbes2_params, password.as_bytes())
-        .map_err(|e| anyhow::anyhow!("failed to encrypt private key: {e}"))?;
+        .map_err(|error| anyhow::anyhow!("failed to encrypt private key: {error}"))?;
     Ok(pem::encode(&pem::Pem::new(
         "ENCRYPTED PRIVATE KEY",
         encrypted_doc.as_bytes().to_vec(),
@@ -179,10 +179,10 @@ mod tests {
     fn csr_names(domains: &[&str]) -> Result<(Vec<String>, usize)> {
         use x509_parser::prelude::*;
 
-        let owned: Vec<String> = domains.iter().map(|d| (*d).to_owned()).collect();
+        let owned: Vec<String> = domains.iter().map(|domain| (*domain).to_owned()).collect();
         let (der, _) = generate_csr(&owned, CertKeyAlgorithm::EcP384)?;
         let (_, csr) = X509CertificationRequest::from_der(&der)
-            .map_err(|e| anyhow::anyhow!("parse CSR: {e}"))?;
+            .map_err(|error| anyhow::anyhow!("parse CSR: {error}"))?;
         let common_names = csr
             .certification_request_info
             .subject
@@ -266,12 +266,12 @@ mod tests {
         ] {
             let (der, _) = generate_csr(&["example.com".to_owned()], alg)?;
             let (_, csr) = X509CertificationRequest::from_der(&der)
-                .map_err(|e| anyhow::anyhow!("parse CSR: {e}"))?;
+                .map_err(|error| anyhow::anyhow!("parse CSR: {error}"))?;
             let key_alg = &csr.certification_request_info.subject_pki.algorithm;
             let curve = key_alg
                 .parameters
                 .as_ref()
-                .and_then(|p| p.as_oid().ok())
+                .and_then(|parameter| parameter.as_oid().ok())
                 .map(|oid| oid.to_id_string());
             assert_eq!(key_alg.algorithm.to_id_string(), key_oid, "{alg}: key type");
             assert_eq!(curve.as_deref(), curve_oid, "{alg}: curve");

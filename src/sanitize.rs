@@ -48,11 +48,11 @@ pub(crate) const MAX_CERT_TEXT: usize = 1024 * 1024;
 /// CRLF-encoded PEM byte-identical (some CAs emit it, and `openssl` accepts
 /// both) while still neutralising a standalone `CR`, which is the character
 /// that actually overwrites the line just printed.
-fn passes_terminal_policy(c: char, next: Option<char>) -> bool {
-    match c {
+fn passes_terminal_policy(symbol: char, next: Option<char>) -> bool {
+    match symbol {
         '\n' | '\t' => true,
         '\r' => next == Some('\n'),
-        _ => !steers_terminal(c),
+        _ => !steers_terminal(symbol),
     }
 }
 
@@ -63,10 +63,10 @@ fn passes_terminal_policy(c: char, next: Option<char>) -> bool {
 /// terminal-escape injection. Debug-only: release enforces nothing here, since
 /// the fix belongs at the source sink.
 #[cfg(debug_assertions)]
-pub(crate) fn is_terminal_safe(s: &str) -> bool {
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if !passes_terminal_policy(c, chars.peek().copied()) {
+pub(crate) fn is_terminal_safe(text: &str) -> bool {
+    let mut chars = text.chars().peekable();
+    while let Some(symbol) = chars.next() {
+        if !passes_terminal_policy(symbol, chars.peek().copied()) {
             return false;
         }
     }
@@ -82,11 +82,11 @@ pub(crate) fn untrusted_certificate(cert: &str) -> String {
     let mut out = String::with_capacity(cert.len().min(MAX_CERT_TEXT));
     let mut chars = cert.chars().peekable();
     for _ in 0..MAX_CERT_TEXT {
-        let Some(c) = chars.next() else {
+        let Some(symbol) = chars.next() else {
             return out;
         };
-        out.push(if passes_terminal_policy(c, chars.peek().copied()) {
-            c
+        out.push(if passes_terminal_policy(symbol, chars.peek().copied()) {
+            symbol
         } else {
             REPLACEMENT
         });
@@ -118,15 +118,19 @@ enum Whitespace {
 /// leave a working escape-sequence path open. `U+2028` / `U+2029` are added
 /// because they are line/paragraph separators that some terminals and most log
 /// viewers honour.
-const fn steers_terminal(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+const fn steers_terminal(symbol: char) -> bool {
+    symbol.is_control() || matches!(symbol, '\u{2028}' | '\u{2029}')
 }
 
-fn scrub_char(c: char, whitespace: Whitespace) -> char {
-    if whitespace == Whitespace::Preserve && matches!(c, '\n' | '\t') {
-        return c;
+fn scrub_char(symbol: char, whitespace: Whitespace) -> char {
+    if whitespace == Whitespace::Preserve && matches!(symbol, '\n' | '\t') {
+        return symbol;
     }
-    if steers_terminal(c) { REPLACEMENT } else { c }
+    if steers_terminal(symbol) {
+        REPLACEMENT
+    } else {
+        symbol
+    }
 }
 
 fn append_truncation_note(out: &mut String, total_bytes: usize) {
@@ -141,17 +145,17 @@ fn append_truncation_note(out: &mut String, total_bytes: usize) {
 ///
 /// Use for any untrusted value rendered inside a single output line. Capping is
 /// by `char`, not byte, so the result is never a split UTF-8 sequence.
-pub(crate) fn untrusted_inline(s: &str) -> String {
-    let mut chars = s.chars();
+pub(crate) fn untrusted_inline(text: &str) -> String {
+    let mut chars = text.chars();
     let mut out: String = chars
         .by_ref()
         .take(MAX_UNTRUSTED_TEXT)
-        .map(|c| scrub_char(c, Whitespace::Scrub))
+        .map(|symbol| scrub_char(symbol, Whitespace::Scrub))
         .collect();
     // The iterator has been advanced exactly `MAX_UNTRUSTED_TEXT` times (or
     // fewer); anything left means we truncated.
     if chars.next().is_some() {
-        append_truncation_note(&mut out, s.len());
+        append_truncation_note(&mut out, text.len());
     }
     out
 }
@@ -167,7 +171,7 @@ pub(crate) fn untrusted_block(body: &[u8]) -> String {
     let lossy = String::from_utf8_lossy(slice);
     let mut out: String = lossy
         .chars()
-        .map(|c| scrub_char(c, Whitespace::Preserve))
+        .map(|symbol| scrub_char(symbol, Whitespace::Preserve))
         .collect();
     if body.len() > MAX_UNTRUSTED_TEXT {
         append_truncation_note(&mut out, body.len());
@@ -243,7 +247,7 @@ mod tests {
         // Exactly the payload that reached a real terminal in the audit repro.
         let out = untrusted_inline("\u{1b}[2J\u{1b}[31mSPOOFED\u{1b}[0m\rOVERWRITE\u{7}");
         assert!(
-            !out.bytes().any(|b| b < 0x20 || b == 0x7f),
+            !out.bytes().any(|byte| byte < 0x20 || byte == 0x7f),
             "no C0 control bytes may survive: {out:?}"
         );
         assert!(
@@ -268,8 +272,8 @@ mod tests {
 
     #[test]
     fn untrusted_inline_is_identity_for_printable_ascii() {
-        let s = "letsencrypt.org; accounturi=https://acme.example/acct/1 (tlsserver)";
-        assert_eq!(untrusted_inline(s), s);
+        let text = "letsencrypt.org; accounturi=https://acme.example/acct/1 (tlsserver)";
+        assert_eq!(untrusted_inline(text), text);
     }
 
     #[test]
@@ -279,7 +283,7 @@ mod tests {
         assert!(out.contains("truncated"));
         assert!(out.contains(&format!("{} bytes total", MAX_UNTRUSTED_TEXT + 500)));
         assert!(
-            out.chars().filter(|c| *c == 'A').count() == MAX_UNTRUSTED_TEXT,
+            out.chars().filter(|symbol| *symbol == 'A').count() == MAX_UNTRUSTED_TEXT,
             "exactly the cap is kept"
         );
     }
@@ -292,7 +296,7 @@ mod tests {
         let out = untrusted_inline(&long);
         assert!(out.contains("truncated"));
         assert_eq!(
-            out.chars().filter(|c| *c == '\u{e9}').count(),
+            out.chars().filter(|symbol| *symbol == '\u{e9}').count(),
             MAX_UNTRUSTED_TEXT
         );
     }
@@ -350,7 +354,7 @@ mod tests {
         let out = untrusted_certificate(hostile);
         assert!(
             !out.bytes()
-                .any(|b| (b < 0x20 && b != b'\n' && b != b'\t') || b == 0x7f),
+                .any(|byte| (byte < 0x20 && byte != b'\n' && byte != b'\t') || byte == 0x7f),
             "no steering bytes may survive: {out:?}"
         );
         assert!(out.contains("SPOOF"), "printable text preserved");
@@ -361,7 +365,10 @@ mod tests {
         let flood = "A".repeat(MAX_CERT_TEXT + 10);
         let out = untrusted_certificate(&flood);
         assert!(out.contains("truncated"));
-        assert_eq!(out.chars().filter(|c| *c == 'A').count(), MAX_CERT_TEXT);
+        assert_eq!(
+            out.chars().filter(|symbol| *symbol == 'A').count(),
+            MAX_CERT_TEXT
+        );
     }
 
     #[test]
@@ -388,7 +395,10 @@ mod tests {
         let over = "A".repeat(0x0010_0001);
         let out_2 = untrusted_certificate(&over);
         assert!(out_2.contains("truncated"));
-        assert_eq!(out_2.chars().filter(|c| *c == 'A').count(), 0x0010_0000);
+        assert_eq!(
+            out_2.chars().filter(|symbol| *symbol == 'A').count(),
+            0x0010_0000
+        );
     }
 
     #[test]
@@ -425,7 +435,7 @@ mod tests {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.0
                 .lock()
-                .map_err(|e| io::Error::other(e.to_string()))?
+                .map_err(|error| io::Error::other(error.to_string()))?
                 .extend_from_slice(buf);
             Ok(buf.len())
         }
@@ -493,7 +503,7 @@ mod tests {
         assert!(
             !rendered
                 .bytes()
-                .any(|b| (b < 0x20 && b != b' ') || b == 0x7f),
+                .any(|byte| (byte < 0x20 && byte != b' ') || byte == 0x7f),
             "no control bytes may survive into the error message: {rendered:?}"
         );
         assert!(
@@ -512,31 +522,31 @@ mod proptests {
     /// Arbitrary `String` including control characters, which the default `.*`
     /// regex strategy never produces.
     fn arb_string() -> impl Strategy<Value = String> {
-        collection::vec(any::<char>(), 0..200).prop_map(|v| v.into_iter().collect())
+        collection::vec(any::<char>(), 0..200).prop_map(|chars| chars.into_iter().collect())
     }
 
     proptest! {
         #[test]
-        fn inline_never_emits_a_terminal_steering_char(s in arb_string()) {
-            prop_assert!(!untrusted_inline(&s).chars().any(steers_terminal));
+        fn inline_never_emits_a_terminal_steering_char(text in arb_string()) {
+            prop_assert!(!untrusted_inline(&text).chars().any(steers_terminal));
         }
 
         #[test]
         fn block_keeps_only_newline_and_tab(bytes in collection::vec(any::<u8>(), 0..4096)) {
             let out = untrusted_block(&bytes);
             prop_assert!(
-                out.chars().all(|c| !steers_terminal(c) || c == '\n' || c == '\t')
+                out.chars().all(|symbol| !steers_terminal(symbol) || symbol == '\n' || symbol == '\t')
             );
         }
 
         #[test]
-        fn inline_is_identity_for_printable_ascii(s in "[ -~]{0,1024}") {
-            prop_assert_eq!(untrusted_inline(&s), s);
+        fn inline_is_identity_for_printable_ascii(text in "[ -~]{0,1024}") {
+            prop_assert_eq!(untrusted_inline(&text), text);
         }
 
         #[test]
-        fn inline_output_length_is_bounded(s in arb_string()) {
-            let out_2 = untrusted_inline(&s);
+        fn inline_output_length_is_bounded(text in arb_string()) {
+            let out_2 = untrusted_inline(&text);
             prop_assert!(out_2.chars().count() <= MAX_UNTRUSTED_TEXT + 64);
         }
     }

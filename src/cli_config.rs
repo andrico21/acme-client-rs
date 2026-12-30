@@ -88,8 +88,8 @@ fn config_or_env_reset<T>(
     if matches!(source, Some(ValueSource::CommandLine)) {
         return None;
     }
-    if let Some(v) = config_value {
-        return Some(v);
+    if let Some(value) = config_value {
+        return Some(value);
     }
     if config_mode && source == Some(ValueSource::EnvVariable) {
         return Some(default);
@@ -142,8 +142,8 @@ fn apply_global_identity(
     config_mode: bool,
 ) -> Result<()> {
     if should_apply_config(matches.value_source("directory")) {
-        if let Some(v) = &cfg.directory {
-            cli.directory.clone_from(v);
+        if let Some(value) = &cfg.directory {
+            cli.directory.clone_from(value);
         } else if config_mode && matches.value_source("directory") == Some(ValueSource::EnvVariable)
         {
             global::DIRECTORY_URL.clone_into(&mut cli.directory);
@@ -153,8 +153,8 @@ fn apply_global_identity(
     }
 
     if should_apply_config(matches.value_source("account_key")) {
-        if let Some(v) = &cfg.account_key {
-            cli.account_key.clone_from(v);
+        if let Some(value) = &cfg.account_key {
+            cli.account_key.clone_from(value);
         } else if config_mode
             && matches.value_source("account_key") == Some(ValueSource::EnvVariable)
         {
@@ -165,8 +165,8 @@ fn apply_global_identity(
     }
 
     if should_apply_config(matches.value_source("account_url")) {
-        if let Some(v) = &cfg.account_url {
-            cli.account_url = Some(v.clone());
+        if let Some(value) = &cfg.account_url {
+            cli.account_url = Some(value.clone());
         } else if config_mode
             && matches.value_source("account_url") == Some(ValueSource::EnvVariable)
         {
@@ -181,8 +181,8 @@ fn apply_global_identity(
     }
 
     if should_apply_config(matches.value_source("output_format")) {
-        if let Some(v) = &cfg.output_format {
-            cli.output_format = parse_output_format(v)?;
+        if let Some(value) = &cfg.output_format {
+            cli.output_format = parse_output_format(value)?;
         } else if config_mode
             && matches.value_source("output_format") == Some(ValueSource::EnvVariable)
         {
@@ -205,19 +205,19 @@ fn apply_global_safety_and_timeouts(
     // file is loaded, env `ACME_INSECURE` is dropped so it cannot silently
     // disable TLS verification. Explicit `--insecure` on the CLI always wins,
     // and an explicit `insecure = true` in the config file is honored.
-    if let Some(v) = config_or_env_reset(
+    if let Some(value) = config_or_env_reset(
         matches.value_source("insecure"),
         cfg.insecure,
         config_mode,
         false,
     ) {
-        cli.insecure = v;
+        cli.insecure = value;
     }
 
     // Global: connect_timeout
     if should_apply_config(matches.value_source("connect_timeout")) {
-        if let Some(v) = cfg.connect_timeout {
-            cli.connect_timeout = v;
+        if let Some(value) = cfg.connect_timeout {
+            cli.connect_timeout = value;
         } else if config_mode
             && matches.value_source("connect_timeout") == Some(ValueSource::EnvVariable)
         {
@@ -227,22 +227,22 @@ fn apply_global_safety_and_timeouts(
         }
     }
 
-    if let Some(v) = config_or_env_reset(
+    if let Some(value) = config_or_env_reset(
         matches.value_source("allow_private_network"),
         cfg.allow_private_network,
         config_mode,
         false,
     ) {
-        cli.allow_private_network = v;
+        cli.allow_private_network = value;
     }
 
-    if let Some(v) = config_or_env_reset(
+    if let Some(value) = config_or_env_reset(
         matches.value_source("unsafe_hooks"),
         cfg.unsafe_hooks,
         config_mode,
         false,
     ) {
-        cli.unsafe_hooks = v;
+        cli.unsafe_hooks = value;
     }
 }
 
@@ -253,31 +253,31 @@ fn apply_global_dns(
     config_mode: bool,
 ) -> Result<()> {
     let cfg_dns_mode = match cfg.dns_check_mode.as_ref() {
-        Some(s) => Some(
-            <DnsCheckMode as clap::ValueEnum>::from_str(s, true).map_err(|_reason| {
+        Some(mode_text) => Some(
+            <DnsCheckMode as clap::ValueEnum>::from_str(mode_text, true).map_err(|_reason| {
                 anyhow::anyhow!(
-                    "config: dns_check_mode must be one of: authoritative, cached, system (got {s:?})"
+                    "config: dns_check_mode must be one of: authoritative, cached, system (got {mode_text:?})"
                 )
             })?,
         ),
         None => None,
     };
-    if let Some(m) = config_or_env_reset(
+    if let Some(mode) = config_or_env_reset(
         matches.value_source("dns_check_mode"),
         cfg_dns_mode,
         config_mode,
         DnsCheckMode::Authoritative,
     ) {
-        cli.dns_check_mode = m;
+        cli.dns_check_mode = mode;
     }
 
-    if let Some(v) = config_or_env_reset(
+    if let Some(value) = config_or_env_reset(
         matches.value_source("dns_check_dnssec"),
         cfg.dns_check_dnssec,
         config_mode,
         false,
     ) {
-        cli.dns_check_dnssec = v;
+        cli.dns_check_dnssec = value;
     }
     Ok(())
 }
@@ -326,53 +326,53 @@ fn apply_run_subcommand_fields(
         }
 
         if should_apply_config(sub_matches.value_source("challenge_type"))
-            && let Some(v) = &cfg_run.challenge_type
+            && let Some(value) = &cfg_run.challenge_type
         {
-            drop(ChallengeType::parse_strict(v).context("config: invalid challenge_type")?);
-            args.challenge_type.clone_from(v);
+            drop(ChallengeType::parse_strict(value).context("config: invalid challenge_type")?);
+            args.challenge_type.clone_from(value);
         }
         if should_apply_config(sub_matches.value_source("http_port"))
-            && let Some(v) = cfg_run.http_port
+            && let Some(value) = cfg_run.http_port
         {
-            args.http_port = v;
+            args.http_port = value;
         }
         if should_apply_config(sub_matches.value_source("cert_output"))
-            && let Some(v) = &cfg_run.cert_output
+            && let Some(value) = &cfg_run.cert_output
         {
-            args.cert_output.clone_from(v);
+            args.cert_output.clone_from(value);
         }
         if should_apply_config(sub_matches.value_source("key_output"))
-            && let Some(v) = &cfg_run.key_output
+            && let Some(value) = &cfg_run.key_output
         {
-            args.key_output.clone_from(v);
+            args.key_output.clone_from(value);
         }
         if should_apply_config(sub_matches.value_source("cert_key_algorithm"))
-            && let Some(v) = &cfg_run.cert_key_algorithm
+            && let Some(value) = &cfg_run.cert_key_algorithm
         {
-            args.cert_key_algorithm = <CertKeyAlgorithm as clap::ValueEnum>::from_str(v, true)
+            args.cert_key_algorithm = <CertKeyAlgorithm as clap::ValueEnum>::from_str(value, true)
                 .map_err(|_reason| {
                     anyhow::anyhow!(
-                        "config: cert_key_algorithm must be one of: ec-p256, ec-p384, ed25519 (got {v:?})"
+                        "config: cert_key_algorithm must be one of: ec-p256, ec-p384, ed25519 (got {value:?})"
                     )
                 })?;
         }
         if should_apply_config(sub_matches.value_source("dns_propagation_concurrency"))
-            && let Some(v) = cfg_run.dns_propagation_concurrency
+            && let Some(value) = cfg_run.dns_propagation_concurrency
         {
-            args.dns_propagation_concurrency = v;
+            args.dns_propagation_concurrency = value;
         }
         if should_apply_config(sub_matches.value_source("challenge_timeout"))
-            && let Some(v) = cfg_run.challenge_timeout
+            && let Some(value) = cfg_run.challenge_timeout
         {
-            args.challenge_timeout = v;
+            args.challenge_timeout = value;
         }
-        if let Some(p) = config_or_env_reset(
+        if let Some(profile) = config_or_env_reset(
             sub_matches.value_source("profile"),
             cfg_run.profile.clone().map(Some),
             config_mode,
             None,
         ) {
-            args.profile = p;
+            args.profile = profile;
         }
     }
     Ok(())
@@ -380,8 +380,8 @@ fn apply_run_subcommand_fields(
 
 fn apply_run_optionals(args: &mut RunArgs, cfg_run: &config::RunConfig, config_mode: bool) {
     if args.domains.is_empty() {
-        if let Some(v) = &cfg_run.domains {
-            args.domains.clone_from(v);
+        if let Some(value) = &cfg_run.domains {
+            args.domains.clone_from(value);
         }
     } else if config_mode && cfg_run.domains.as_ref().is_none_or(Vec::is_empty) {
         info!(
@@ -445,13 +445,13 @@ fn apply_run_boolean_flags(
     if !args.print_cert && cfg_run.print_cert == Some(true) {
         args.print_cert = true;
     }
-    if let Some(v) = config_or_env_reset(
+    if let Some(value) = config_or_env_reset(
         sub_matches.value_source("generate_account_key_if_missing"),
         cfg_run.generate_account_key_if_missing,
         config_mode,
         false,
     ) {
-        args.generate_account_key_if_missing = v;
+        args.generate_account_key_if_missing = value;
     }
 }
 
@@ -467,21 +467,21 @@ fn apply_run_account_and_persistence(
     let parsed: Option<KeyAlgorithm> = cfg_run
         .account_key_algorithm
         .as_deref()
-        .map(|v| {
-            <KeyAlgorithm as clap::ValueEnum>::from_str(v, true).map_err(|_reason| {
+        .map(|value| {
+            <KeyAlgorithm as clap::ValueEnum>::from_str(value, true).map_err(|_reason| {
                 anyhow::anyhow!(
-                    "config: account_key_algorithm must be one of: es256, es384, es512, rsa2048, rsa4096, ed25519 (got {v:?})"
+                    "config: account_key_algorithm must be one of: es256, es384, es512, rsa2048, rsa4096, ed25519 (got {value:?})"
                 )
             })
         })
         .transpose()?;
-    if let Some(v) = config_or_env_reset(
+    if let Some(value) = config_or_env_reset(
         sub_matches.value_source("account_key_algorithm"),
         parsed,
         config_mode,
         KeyAlgorithm::Es256,
     ) {
-        args.account_key_algorithm = v;
+        args.account_key_algorithm = value;
     }
 
     if args.persist_policy.is_none() {
@@ -519,13 +519,13 @@ fn apply_order(cli: &mut Cli, matches: &clap::ArgMatches, config_mode: bool) {
     let Some((_, sub_matches)) = matches.subcommand() else {
         return;
     };
-    if let Some(p) = config_or_env_reset::<Option<String>>(
+    if let Some(configured) = config_or_env_reset::<Option<String>>(
         sub_matches.value_source("profile"),
         None,
         config_mode,
         None,
     ) {
-        *profile = p;
+        *profile = configured;
     }
 }
 
@@ -541,9 +541,9 @@ fn apply_account(cli: &mut Cli, cfg_acct: &config::AccountConfig) {
     };
 
     if contact.is_empty()
-        && let Some(v) = &cfg_acct.contact
+        && let Some(value) = &cfg_acct.contact
     {
-        contact.clone_from(v);
+        contact.clone_from(value);
     }
     if eab_kid.is_none() {
         eab_kid.clone_from(&cfg_acct.eab_kid);

@@ -40,8 +40,8 @@ fn build_response(route: &Route, nonce: &str) -> Vec<u8> {
     headers.push_str("\r\n");
     writeln!(headers, "Replay-Nonce: {nonce}\r").unwrap_or_default();
     headers.push_str("connection: close\r\n");
-    for (k, v) in &route.extra_headers {
-        writeln!(headers, "{k}: {v}\r").unwrap_or_default();
+    for (name, value) in &route.extra_headers {
+        writeln!(headers, "{name}: {value}\r").unwrap_or_default();
     }
     writeln!(headers, "content-length: {}\r", route.body.len()).unwrap_or_default();
     headers.push_str("\r\n");
@@ -127,10 +127,10 @@ async fn handle_connection(
 
     let mut content_length: usize = 0;
     for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
+        if let Some((name, value)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
         {
-            content_length = v.trim().parse().unwrap_or(0);
+            content_length = value.trim().parse().unwrap_or(0);
         }
     }
 
@@ -146,15 +146,16 @@ async fn handle_connection(
     }
     body.truncate(content_length);
 
-    let first_match = routes
-        .iter()
-        .find(|r| r.method.eq_ignore_ascii_case(&method) && path.starts_with(r.path_prefix));
+    let first_match = routes.iter().find(|candidate| {
+        candidate.method.eq_ignore_ascii_case(&method) && path.starts_with(candidate.path_prefix)
+    });
     let earlier_hits = {
         let mut lock = captured.lock().map_err(|_guard| anyhow!("poisoned"))?;
-        let earlier_hits = first_match.map_or(0, |r| {
+        let earlier_hits = first_match.map_or(0, |candidate| {
             lock.iter()
-                .filter(|c| {
-                    c.method.eq_ignore_ascii_case(r.method) && c.path.starts_with(r.path_prefix)
+                .filter(|seen| {
+                    seen.method.eq_ignore_ascii_case(candidate.method)
+                        && seen.path.starts_with(candidate.path_prefix)
                 })
                 .count()
         });
@@ -167,8 +168,10 @@ async fn handle_connection(
     };
     let sequence: Vec<&Route> = routes
         .iter()
-        .filter(|r| {
-            first_match.is_some_and(|f| r.method == f.method && r.path_prefix == f.path_prefix)
+        .filter(|candidate| {
+            first_match.is_some_and(|first| {
+                candidate.method == first.method && candidate.path_prefix == first.path_prefix
+            })
         })
         .collect();
     let route = sequence
@@ -176,14 +179,14 @@ async fn handle_connection(
         .or_else(|| sequence.last())
         .copied();
     let response = match route {
-        Some(r) => {
+        Some(candidate) => {
             let counter_value = {
                 let mut ctr = nonce_counter.lock().map_err(|_guard| anyhow!("poisoned"))?;
                 *ctr = ctr.saturating_add(1);
                 *ctr
             };
             let nonce = format!("nonce-{counter_value:08}");
-            build_response(r, &nonce)
+            build_response(candidate, &nonce)
         }
         None => {
             b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec()

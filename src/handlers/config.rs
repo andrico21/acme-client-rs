@@ -45,7 +45,7 @@ pub(crate) fn cmd_show_config(
         verbose,
         show_secrets,
         config_mode,
-        config_path: cli.config.as_ref().map(|p| p.display().to_string()),
+        config_path: cli.config.as_ref().map(|path| path.display().to_string()),
     };
     let ir = build_ir(&ctx);
     if cli.output_format == OutputFormat::Json {
@@ -70,13 +70,13 @@ struct RenderContext<'ctx> {
 
 impl RenderContext<'_> {
     fn cfg_g(&self) -> Option<&GlobalConfig> {
-        self.loaded_config.map(|c| &c.global)
+        self.loaded_config.map(|config| &config.global)
     }
     fn cfg_run(&self) -> Option<&RunConfig> {
-        self.loaded_config.map(|c| &c.run)
+        self.loaded_config.map(|config| &config.run)
     }
     fn cfg_acct(&self) -> Option<&AccountConfig> {
-        self.loaded_config.map(|c| &c.account)
+        self.loaded_config.map(|config| &config.account)
     }
     const fn has_config(&self) -> bool {
         self.loaded_config.is_some()
@@ -107,27 +107,27 @@ impl RenderContext<'_> {
 
     /// Render an optional secret, honoring `--show-secrets`.
     /// Returns `Some("[REDACTED]" | "<value>")` or `None`.
-    fn redact_secret(&self, v: Option<&SecretString>) -> Option<String> {
-        match v {
+    fn redact_secret(&self, secret: Option<&SecretString>) -> Option<String> {
+        match secret {
             Some(_) if !self.show_secrets => Some("[REDACTED]".to_owned()),
-            Some(s) => Some(s.expose_secret().to_owned()),
+            Some(shown) => Some(shown.expose_secret().to_owned()),
             None => None,
         }
     }
 
     /// Render an optional secret as a plain string for text output.
-    fn opt_secret_string(&self, v: Option<&SecretString>) -> String {
-        match v {
+    fn opt_secret_string(&self, secret: Option<&SecretString>) -> String {
+        match secret {
             Some(_) if !self.show_secrets => "[REDACTED]".to_owned(),
-            Some(s) => s.expose_secret().to_owned(),
+            Some(shown) => shown.expose_secret().to_owned(),
             None => "(not set)".to_owned(),
         }
     }
 
     /// `"  ({src})"` if verbose, else empty - used to annotate text output.
-    fn src_annot(&self, s: &str) -> String {
+    fn src_annot(&self, source: &str) -> String {
         if self.verbose {
-            format!("  ({s})")
+            format!("  ({source})")
         } else {
             String::new()
         }
@@ -135,23 +135,23 @@ impl RenderContext<'_> {
 }
 
 // Stateless display helpers (pure, no context needed).
-fn opt_str(v: Option<&str>) -> String {
-    v.unwrap_or("(not set)").to_owned()
+fn opt_str(value: Option<&str>) -> String {
+    value.unwrap_or("(not set)").to_owned()
 }
-fn opt_path(v: Option<&Path>) -> String {
-    v.map_or_else(|| "(not set)".to_owned(), |p| p.display().to_string())
+fn opt_path(value: Option<&Path>) -> String {
+    value.map_or_else(|| "(not set)".to_owned(), |path| path.display().to_string())
 }
-fn opt_u64(v: Option<u64>) -> String {
-    v.map_or_else(|| "(not set)".to_owned(), |n| n.to_string())
+fn opt_u64(value: Option<u64>) -> String {
+    value.map_or_else(|| "(not set)".to_owned(), |n| n.to_string())
 }
-fn opt_u32(v: Option<u32>) -> String {
-    v.map_or_else(|| "(not set)".to_owned(), |n| n.to_string())
+fn opt_u32(value: Option<u32>) -> String {
+    value.map_or_else(|| "(not set)".to_owned(), |n| n.to_string())
 }
-fn opt_u16(v: Option<u16>) -> String {
-    v.map_or_else(|| defaults::run::HTTP_PORT.to_string(), |n| n.to_string())
+fn opt_u16(value: Option<u16>) -> String {
+    value.map_or_else(|| defaults::run::HTTP_PORT.to_string(), |n| n.to_string())
 }
-fn opt_bool(v: Option<bool>) -> String {
-    v.unwrap_or(false).to_string()
+fn opt_bool(value: Option<bool>) -> String {
+    value.unwrap_or(false).to_string()
 }
 
 // ─── Intermediate representation ──────────────────────────────────────────────
@@ -189,29 +189,29 @@ struct Ir {
 fn build_ir(ctx: &RenderContext<'_>) -> Ir {
     Ir {
         global: build_global(ctx),
-        run: ctx.cfg_run().map(|r| build_run(ctx, r)),
-        account: ctx.cfg_acct().map(|a| build_account(ctx, a)),
+        run: ctx.cfg_run().map(|cfg_run| build_run(ctx, cfg_run)),
+        account: ctx.cfg_acct().map(|section| build_account(ctx, section)),
     }
 }
 
 // Conversions from raw types to JSON values.
-fn jstr<S>(s: S) -> JsonValue
+fn jstr<S>(text: S) -> JsonValue
 where
     S: Into<String>,
 {
-    JsonValue::String(s.into())
+    JsonValue::String(text.into())
 }
-fn jopt_str(s: Option<&str>) -> JsonValue {
-    s.map_or(JsonValue::Null, jstr)
+fn jopt_str(text: Option<&str>) -> JsonValue {
+    text.map_or(JsonValue::Null, jstr)
 }
-fn jopt_path(p: Option<&Path>) -> JsonValue {
-    p.map_or(JsonValue::Null, |v| jstr(v.display().to_string()))
+fn jopt_path(path: Option<&Path>) -> JsonValue {
+    path.map_or(JsonValue::Null, |given| jstr(given.display().to_string()))
 }
-fn jopt_u64(v: Option<u64>) -> JsonValue {
-    v.map_or(JsonValue::Null, |n| JsonValue::Number(n.into()))
+fn jopt_u64(value: Option<u64>) -> JsonValue {
+    value.map_or(JsonValue::Null, |n| JsonValue::Number(n.into()))
 }
-fn jopt_u32(v: Option<u32>) -> JsonValue {
-    v.map_or(JsonValue::Null, |n| JsonValue::Number(n.into()))
+fn jopt_u32(value: Option<u32>) -> JsonValue {
+    value.map_or(JsonValue::Null, |n| JsonValue::Number(n.into()))
 }
 
 // Per-field push! macro keeps each section table compact and readable.
@@ -244,10 +244,16 @@ fn global_push_identity(out: &mut Vec<FieldEntry>, ctx: &RenderContext<'_>) {
     let cfg_g = ctx.cfg_g();
     let src = |key: &'static str, has: bool| ctx.verbose.then(|| ctx.global_source(key, has));
 
-    let dir_has = cfg_g.and_then(|c| c.directory.as_ref()).is_some();
-    let key_has = cfg_g.and_then(|c| c.account_key.as_ref()).is_some();
-    let url_has = cfg_g.and_then(|c| c.account_url.as_ref()).is_some();
-    let fmt_has = cfg_g.and_then(|c| c.output_format.as_ref()).is_some();
+    let dir_has = cfg_g.and_then(|config| config.directory.as_ref()).is_some();
+    let key_has = cfg_g
+        .and_then(|config| config.account_key.as_ref())
+        .is_some();
+    let url_has = cfg_g
+        .and_then(|config| config.account_url.as_ref())
+        .is_some();
+    let fmt_has = cfg_g
+        .and_then(|config| config.output_format.as_ref())
+        .is_some();
 
     let dir = cli.directory.clone();
     let akey = cli.account_key.display().to_string();
@@ -301,12 +307,16 @@ fn global_push_network(out: &mut Vec<FieldEntry>, ctx: &RenderContext<'_>) {
     let cfg_g = ctx.cfg_g();
     let src = |key: &'static str, has: bool| ctx.verbose.then(|| ctx.global_source(key, has));
 
-    let ins_has = cfg_g.and_then(|c| c.insecure).is_some();
-    let ct_has = cfg_g.and_then(|c| c.connect_timeout).is_some();
-    let apn_has = cfg_g.and_then(|c| c.allow_private_network).is_some();
-    let dcm_has = cfg_g.and_then(|c| c.dns_check_mode.as_ref()).is_some();
-    let dnssec_has = cfg_g.and_then(|c| c.dns_check_dnssec).is_some();
-    let uh_has = cfg_g.and_then(|c| c.unsafe_hooks).is_some();
+    let ins_has = cfg_g.and_then(|config| config.insecure).is_some();
+    let ct_has = cfg_g.and_then(|config| config.connect_timeout).is_some();
+    let apn_has = cfg_g
+        .and_then(|config| config.allow_private_network)
+        .is_some();
+    let dcm_has = cfg_g
+        .and_then(|config| config.dns_check_mode.as_ref())
+        .is_some();
+    let dnssec_has = cfg_g.and_then(|config| config.dns_check_dnssec).is_some();
+    let uh_has = cfg_g.and_then(|config| config.unsafe_hooks).is_some();
 
     // Text mode renders Debug form ("Authoritative") — kept verbatim per byte-identity.
     let dcm_text = format!("{:?}", cli.dns_check_mode);
@@ -368,7 +378,7 @@ fn global_push_network(out: &mut Vec<FieldEntry>, ctx: &RenderContext<'_>) {
     );
 }
 
-fn build_run(ctx: &RenderContext<'_>, r: &RunConfig) -> Vec<FieldEntry> {
+fn build_run(ctx: &RenderContext<'_>, cfg_run: &RunConfig) -> Vec<FieldEntry> {
     let mut out = Vec::with_capacity(24);
     {
         // Per-format source rules:
@@ -395,10 +405,10 @@ fn build_run(ctx: &RenderContext<'_>, r: &RunConfig) -> Vec<FieldEntry> {
             });
         };
 
-        run_push_identifiers(&mut push, r);
-        run_push_challenge_settings(&mut push, r);
-        run_push_io_and_eab(&mut push, ctx, r);
-        run_push_misc(&mut push, r);
+        run_push_identifiers(&mut push, cfg_run);
+        run_push_challenge_settings(&mut push, cfg_run);
+        run_push_io_and_eab(&mut push, ctx, cfg_run);
+        run_push_misc(&mut push, cfg_run);
     }
     out
 }
@@ -406,27 +416,27 @@ fn build_run(ctx: &RenderContext<'_>, r: &RunConfig) -> Vec<FieldEntry> {
 type RunPush<'ctx> = dyn FnMut(&'static str, &'static str, JsonValue, String, bool) + 'ctx;
 
 /// Certificate subject fields, in render order.
-fn run_push_identifiers(push: &mut RunPush<'_>, r: &RunConfig) {
+fn run_push_identifiers(push: &mut RunPush<'_>, cfg_run: &RunConfig) {
     // Legacy serde-derive shape: None → `null` for JSON; the text emitter
     // still renders `[]` because it goes through Debug formatting on the
     // dereffed slice. Kept asymmetric on purpose for byte-identity.
     push(
         "domains",
         "  domains            = ",
-        r.domains.as_ref().map_or(JsonValue::Null, |v| {
-            JsonValue::Array(v.iter().map(|s| jstr(s.clone())).collect())
+        cfg_run.domains.as_ref().map_or(JsonValue::Null, |names| {
+            JsonValue::Array(names.iter().map(|name| jstr(name.clone())).collect())
         }),
-        format!("{:?}", r.domains.as_deref().unwrap_or(&[])),
-        r.domains.is_some(),
+        format!("{:?}", cfg_run.domains.as_deref().unwrap_or(&[])),
+        cfg_run.domains.is_some(),
     );
     push(
         "contact",
         "  contact            = ",
-        jopt_str(r.contact.as_deref()),
-        opt_str(r.contact.as_deref()),
-        r.contact.is_some(),
+        jopt_str(cfg_run.contact.as_deref()),
+        opt_str(cfg_run.contact.as_deref()),
+        cfg_run.contact.is_some(),
     );
-    let challenge_type = r
+    let challenge_type = cfg_run
         .challenge_type
         .as_deref()
         .unwrap_or(defaults::run::CHALLENGE_TYPE)
@@ -436,41 +446,41 @@ fn run_push_identifiers(push: &mut RunPush<'_>, r: &RunConfig) {
         "  challenge_type     = ",
         jstr(&challenge_type),
         challenge_type,
-        r.challenge_type.is_some(),
+        cfg_run.challenge_type.is_some(),
     );
 }
 
 /// Challenge transport and timing fields, in render order.
-fn run_push_challenge_settings(push: &mut RunPush<'_>, r: &RunConfig) {
+fn run_push_challenge_settings(push: &mut RunPush<'_>, cfg_run: &RunConfig) {
     push(
         "http_port",
         "  http_port          = ",
-        JsonValue::Number(r.http_port.unwrap_or(defaults::run::HTTP_PORT).into()),
-        opt_u16(r.http_port),
-        r.http_port.is_some(),
+        JsonValue::Number(cfg_run.http_port.unwrap_or(defaults::run::HTTP_PORT).into()),
+        opt_u16(cfg_run.http_port),
+        cfg_run.http_port.is_some(),
     );
     push(
         "challenge_dir",
         "  challenge_dir      = ",
-        jopt_path(r.challenge_dir.as_deref()),
-        opt_path(r.challenge_dir.as_deref()),
-        r.challenge_dir.is_some(),
+        jopt_path(cfg_run.challenge_dir.as_deref()),
+        opt_path(cfg_run.challenge_dir.as_deref()),
+        cfg_run.challenge_dir.is_some(),
     );
     push(
         "dns_hook",
         "  dns_hook           = ",
-        jopt_path(r.dns_hook.as_deref()),
-        opt_path(r.dns_hook.as_deref()),
-        r.dns_hook.is_some(),
+        jopt_path(cfg_run.dns_hook.as_deref()),
+        opt_path(cfg_run.dns_hook.as_deref()),
+        cfg_run.dns_hook.is_some(),
     );
     push(
         "dns_wait",
         "  dns_wait           = ",
-        jopt_u64(r.dns_wait),
-        opt_u64(r.dns_wait),
-        r.dns_wait.is_some(),
+        jopt_u64(cfg_run.dns_wait),
+        opt_u64(cfg_run.dns_wait),
+        cfg_run.dns_wait.is_some(),
     );
-    let dns_concurrency = r
+    let dns_concurrency = cfg_run
         .dns_propagation_concurrency
         .unwrap_or(defaults::run::DNS_PROPAGATION_CONCURRENCY);
     push(
@@ -478,12 +488,15 @@ fn run_push_challenge_settings(push: &mut RunPush<'_>, r: &RunConfig) {
         "  dns_propagation_concurrency = ",
         // Legacy: serializes the raw Option (so None → null), even though
         // the text emitter substitutes the default value when None.
-        r.dns_propagation_concurrency
-            .map_or(JsonValue::Null, |v| JsonValue::Number(v.get().into())),
+        cfg_run
+            .dns_propagation_concurrency
+            .map_or(JsonValue::Null, |value| {
+                JsonValue::Number(value.get().into())
+            }),
         dns_concurrency.to_string(),
-        r.dns_propagation_concurrency.is_some(),
+        cfg_run.dns_propagation_concurrency.is_some(),
     );
-    let challenge_timeout = r
+    let challenge_timeout = cfg_run
         .challenge_timeout
         .unwrap_or(defaults::run::CHALLENGE_TIMEOUT_SECS);
     push(
@@ -491,124 +504,124 @@ fn run_push_challenge_settings(push: &mut RunPush<'_>, r: &RunConfig) {
         "  challenge_timeout  = ",
         JsonValue::Number(challenge_timeout.into()),
         challenge_timeout.to_string(),
-        r.challenge_timeout.is_some(),
+        cfg_run.challenge_timeout.is_some(),
     );
 }
 
 /// Output paths, hooks and EAB credentials, in render order.
-fn run_push_io_and_eab(push: &mut RunPush<'_>, ctx: &RenderContext<'_>, r: &RunConfig) {
-    let cert_output = r.cert_output.as_ref().map_or_else(
+fn run_push_io_and_eab(push: &mut RunPush<'_>, ctx: &RenderContext<'_>, cfg_run: &RunConfig) {
+    let cert_output = cfg_run.cert_output.as_ref().map_or_else(
         || defaults::run::CERT_OUTPUT_FILE.to_owned(),
-        |p| p.display().to_string(),
+        |path| path.display().to_string(),
     );
     push(
         "cert_output",
         "  cert_output        = ",
         jstr(&cert_output),
         cert_output,
-        r.cert_output.is_some(),
+        cfg_run.cert_output.is_some(),
     );
-    let key_output = r.key_output.as_ref().map_or_else(
+    let key_output = cfg_run.key_output.as_ref().map_or_else(
         || defaults::run::KEY_OUTPUT_FILE.to_owned(),
-        |p| p.display().to_string(),
+        |path| path.display().to_string(),
     );
     push(
         "key_output",
         "  key_output         = ",
         jstr(&key_output),
         key_output,
-        r.key_output.is_some(),
+        cfg_run.key_output.is_some(),
     );
     push(
         "days",
         "  days               = ",
-        jopt_u32(r.days),
-        opt_u32(r.days),
-        r.days.is_some(),
+        jopt_u32(cfg_run.days),
+        opt_u32(cfg_run.days),
+        cfg_run.days.is_some(),
     );
     push(
         "key_password_file",
         "  key_password_file  = ",
-        jopt_path(r.key_password_file.as_deref()),
-        opt_path(r.key_password_file.as_deref()),
-        r.key_password_file.is_some(),
+        jopt_path(cfg_run.key_password_file.as_deref()),
+        opt_path(cfg_run.key_password_file.as_deref()),
+        cfg_run.key_password_file.is_some(),
     );
     push(
         "on_challenge_ready",
         "  on_challenge_ready = ",
-        jopt_path(r.on_challenge_ready.as_deref()),
-        opt_path(r.on_challenge_ready.as_deref()),
-        r.on_challenge_ready.is_some(),
+        jopt_path(cfg_run.on_challenge_ready.as_deref()),
+        opt_path(cfg_run.on_challenge_ready.as_deref()),
+        cfg_run.on_challenge_ready.is_some(),
     );
     push(
         "on_cert_issued",
         "  on_cert_issued     = ",
-        jopt_path(r.on_cert_issued.as_deref()),
-        opt_path(r.on_cert_issued.as_deref()),
-        r.on_cert_issued.is_some(),
+        jopt_path(cfg_run.on_cert_issued.as_deref()),
+        opt_path(cfg_run.on_cert_issued.as_deref()),
+        cfg_run.on_cert_issued.is_some(),
     );
     push(
         "eab_kid",
         "  eab_kid            = ",
-        jopt_str(r.eab_kid.as_deref()),
-        opt_str(r.eab_kid.as_deref()),
-        r.eab_kid.is_some(),
+        jopt_str(cfg_run.eab_kid.as_deref()),
+        opt_str(cfg_run.eab_kid.as_deref()),
+        cfg_run.eab_kid.is_some(),
     );
     push(
         "eab_hmac_key",
         "  eab_hmac_key       = ",
-        ctx.redact_secret(r.eab_hmac_key.as_ref())
+        ctx.redact_secret(cfg_run.eab_hmac_key.as_ref())
             .map_or(JsonValue::Null, JsonValue::String),
-        ctx.opt_secret_string(r.eab_hmac_key.as_ref()),
-        r.eab_hmac_key.is_some(),
+        ctx.opt_secret_string(cfg_run.eab_hmac_key.as_ref()),
+        cfg_run.eab_hmac_key.is_some(),
     );
 }
 
 /// Behaviour flags, persistence and algorithm selection, in render order.
-fn run_push_misc(push: &mut RunPush<'_>, r: &RunConfig) {
+fn run_push_misc(push: &mut RunPush<'_>, cfg_run: &RunConfig) {
     push(
         "pre_authorize",
         "  pre_authorize      = ",
-        JsonValue::Bool(r.pre_authorize.unwrap_or(false)),
-        opt_bool(r.pre_authorize),
-        r.pre_authorize.is_some(),
+        JsonValue::Bool(cfg_run.pre_authorize.unwrap_or(false)),
+        opt_bool(cfg_run.pre_authorize),
+        cfg_run.pre_authorize.is_some(),
     );
     push(
         "ari",
         "  ari                = ",
-        JsonValue::Bool(r.ari.unwrap_or(false)),
-        opt_bool(r.ari),
-        r.ari.is_some(),
+        JsonValue::Bool(cfg_run.ari.unwrap_or(false)),
+        opt_bool(cfg_run.ari),
+        cfg_run.ari.is_some(),
     );
     push(
         "reissue_on_mismatch",
         "  reissue_on_mismatch = ",
-        JsonValue::Bool(r.reissue_on_mismatch.unwrap_or(false)),
-        opt_bool(r.reissue_on_mismatch),
-        r.reissue_on_mismatch.is_some(),
+        JsonValue::Bool(cfg_run.reissue_on_mismatch.unwrap_or(false)),
+        opt_bool(cfg_run.reissue_on_mismatch),
+        cfg_run.reissue_on_mismatch.is_some(),
     );
     push(
         "print_cert",
         "  print_cert         = ",
-        JsonValue::Bool(r.print_cert.unwrap_or(false)),
-        opt_bool(r.print_cert),
-        r.print_cert.is_some(),
+        JsonValue::Bool(cfg_run.print_cert.unwrap_or(false)),
+        opt_bool(cfg_run.print_cert),
+        cfg_run.print_cert.is_some(),
     );
     push(
         "persist_policy",
         "  persist_policy     = ",
-        jopt_str(r.persist_policy.as_deref()),
-        opt_str(r.persist_policy.as_deref()),
-        r.persist_policy.is_some(),
+        jopt_str(cfg_run.persist_policy.as_deref()),
+        opt_str(cfg_run.persist_policy.as_deref()),
+        cfg_run.persist_policy.is_some(),
     );
     push(
         "persist_until",
         "  persist_until      = ",
-        jopt_u64(r.persist_until),
-        opt_u64(r.persist_until),
-        r.persist_until.is_some(),
+        jopt_u64(cfg_run.persist_until),
+        opt_u64(cfg_run.persist_until),
+        cfg_run.persist_until.is_some(),
     );
-    let cert_key_algorithm = r
+    let cert_key_algorithm = cfg_run
         .cert_key_algorithm
         .as_deref()
         .unwrap_or(defaults::run::CERT_KEY_ALGORITHM)
@@ -618,14 +631,14 @@ fn run_push_misc(push: &mut RunPush<'_>, r: &RunConfig) {
         "  cert_key_algorithm = ",
         jstr(&cert_key_algorithm),
         cert_key_algorithm,
-        r.cert_key_algorithm.is_some(),
+        cfg_run.cert_key_algorithm.is_some(),
     );
     push(
         "profile",
         "  profile            = ",
-        jopt_str(r.profile.as_deref()),
-        opt_str(r.profile.as_deref()),
-        r.profile.is_some(),
+        jopt_str(cfg_run.profile.as_deref()),
+        opt_str(cfg_run.profile.as_deref()),
+        cfg_run.profile.is_some(),
     );
 }
 
@@ -650,7 +663,7 @@ fn json_value_has_non_default(value: &JsonValue) -> bool {
         && *value != serde_json::json!(defaults::run::CERT_KEY_ALGORITHM)
 }
 
-fn build_account(ctx: &RenderContext<'_>, a: &AccountConfig) -> Vec<FieldEntry> {
+fn build_account(ctx: &RenderContext<'_>, account: &AccountConfig) -> Vec<FieldEntry> {
     let mut out = Vec::with_capacity(3);
     let mut push = |key: &'static str,
                     text_label: &'static str,
@@ -671,26 +684,34 @@ fn build_account(ctx: &RenderContext<'_>, a: &AccountConfig) -> Vec<FieldEntry> 
     push(
         "contact",
         "  contact      = ",
-        a.contact.as_ref().map_or(JsonValue::Null, |v| {
-            JsonValue::Array(v.iter().map(|s| jstr(s.clone())).collect())
-        }),
-        format!("{:?}", a.contact.as_deref().unwrap_or(&[])),
-        a.contact.is_some(),
+        account
+            .contact
+            .as_ref()
+            .map_or(JsonValue::Null, |contacts| {
+                JsonValue::Array(
+                    contacts
+                        .iter()
+                        .map(|contact| jstr(contact.clone()))
+                        .collect(),
+                )
+            }),
+        format!("{:?}", account.contact.as_deref().unwrap_or(&[])),
+        account.contact.is_some(),
     );
     push(
         "eab_kid",
         "  eab_kid      = ",
-        jopt_str(a.eab_kid.as_deref()),
-        opt_str(a.eab_kid.as_deref()),
-        a.eab_kid.is_some(),
+        jopt_str(account.eab_kid.as_deref()),
+        opt_str(account.eab_kid.as_deref()),
+        account.eab_kid.is_some(),
     );
     push(
         "eab_hmac_key",
         "  eab_hmac_key = ",
-        ctx.redact_secret(a.eab_hmac_key.as_ref())
+        ctx.redact_secret(account.eab_hmac_key.as_ref())
             .map_or(JsonValue::Null, JsonValue::String),
-        ctx.opt_secret_string(a.eab_hmac_key.as_ref()),
-        a.eab_hmac_key.is_some(),
+        ctx.opt_secret_string(account.eab_hmac_key.as_ref()),
+        account.eab_hmac_key.is_some(),
     );
 
     out
@@ -711,13 +732,13 @@ fn render_json(ctx: &RenderContext<'_>, ir: &Ir) -> Result<()> {
     // matches the legacy `set_source` ordering.
     let section = |entries: &[FieldEntry]| -> JsonValue {
         let mut sec = serde_json::Map::with_capacity(entries.len());
-        for e in entries {
+        for entry in entries {
             let mut field = serde_json::Map::with_capacity(2);
-            drop(field.insert("value".to_owned(), e.json_value.clone()));
-            if let Some(src) = e.json_source {
+            drop(field.insert("value".to_owned(), entry.json_value.clone()));
+            if let Some(src) = entry.json_source {
                 drop(field.insert("source".to_owned(), jstr(src)));
             }
-            drop(sec.insert(e.key.to_owned(), JsonValue::Object(field)));
+            drop(sec.insert(entry.key.to_owned(), JsonValue::Object(field)));
         }
         JsonValue::Object(sec)
     };
@@ -746,17 +767,19 @@ fn render_text(ctx: &RenderContext<'_>, ir: &Ir) {
         outln!("# Source annotations: (cli) (env) (config) (default)");
     }
     outln!();
-    if let Some(p) = &ctx.config_path {
-        outln!("Config file: {p}");
+    if let Some(path) = &ctx.config_path {
+        outln!("Config file: {path}");
     } else {
         outln!("Config file: (none)");
     }
     outln!();
 
     let emit_section = |entries: &[FieldEntry]| {
-        for e in entries {
-            let annot = e.text_source.map_or(String::new(), |s| ctx.src_annot(s));
-            outln!("{}{}{}", e.text_label, e.text_value, annot);
+        for entry in entries {
+            let annot = entry
+                .text_source
+                .map_or(String::new(), |source| ctx.src_annot(source));
+            outln!("{}{}{}", entry.text_label, entry.text_value, annot);
         }
     };
 
@@ -838,7 +861,7 @@ mod tests {
         let run = ir.run.expect("run section populated");
         let entry = run
             .iter()
-            .find(|e| e.key == "eab_hmac_key")
+            .find(|field| field.key == "eab_hmac_key")
             .expect("eab_hmac_key in run IR");
         assert_eq!(entry.text_value, "[REDACTED]");
         assert_eq!(
@@ -878,7 +901,7 @@ mod tests {
         let run = ir.run.expect("run section populated");
         let entry = run
             .iter()
-            .find(|e| e.key == "cert_key_algorithm")
+            .find(|field| field.key == "cert_key_algorithm")
             .expect("cert_key_algorithm in run IR");
         assert_eq!(entry.text_value, "ec-p384");
     }
@@ -908,7 +931,7 @@ mod tests {
         let run = ir.run.expect("run section populated");
         let entry = run
             .iter()
-            .find(|e| e.key == "contact")
+            .find(|field| field.key == "contact")
             .expect("contact in run IR");
         assert_eq!(entry.text_value, "(not set)");
     }
@@ -939,7 +962,7 @@ mod tests {
         let run = ir.run.expect("run section populated");
         let entry = run
             .iter()
-            .find(|e| e.key == "challenge_type")
+            .find(|field| field.key == "challenge_type")
             .expect("challenge_type in run IR");
         let label = entry
             .text_source
@@ -980,7 +1003,7 @@ mod tests {
         let run = ir.run.expect("run section populated");
         let entry = run
             .iter()
-            .find(|e| e.key == "days")
+            .find(|field| field.key == "days")
             .expect("days in run IR");
         assert_eq!(entry.json_source, Some("default"));
         assert_eq!(entry.text_source, Some("config"));

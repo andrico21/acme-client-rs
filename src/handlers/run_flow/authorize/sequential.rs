@@ -65,7 +65,7 @@ async fn authorize_one(
     let ch = authz
         .challenges
         .iter()
-        .find(|c| c.challenge_type == ctx.challenge_type)
+        .find(|offered| offered.challenge_type == ctx.challenge_type)
         .with_context(|| {
             format!(
                 "no {} challenge for {}",
@@ -123,21 +123,25 @@ async fn poll_authorization_until_valid(
             );
         };
         sleep(super::super::next_poll_delay(retry_after, remaining)).await;
-        let (a, next_retry_after) = client.get_authorization_with_retry_after(authz_url).await?;
+        let (authz, next_retry_after) =
+            client.get_authorization_with_retry_after(authz_url).await?;
         retry_after = next_retry_after;
         if !ctx.json && !ctx.silent {
-            outln!("  Authorization status: {}", a.status);
+            outln!("  Authorization status: {}", authz.status);
         }
 
         // Surface challenge-level errors early (only if terminal)
-        if let Some(ch) = a
+        if let Some(ch) = authz
             .challenges
             .iter()
-            .find(|c| c.challenge_type == ctx.challenge_type)
+            .find(|offered| offered.challenge_type == ctx.challenge_type)
         {
             if is_challenge_failed(ch) {
                 cleanup_provision_result(cleanup);
-                let detail = ch.error.as_ref().map_or_default(|e| format!(": {e}"));
+                let detail = ch
+                    .error
+                    .as_ref()
+                    .map_or_default(|error| format!(": {error}"));
                 anyhow::bail!("challenge validation failed for {domain_display}{detail}");
             }
             if let Some(err) = &ch.error {
@@ -148,7 +152,7 @@ async fn poll_authorization_until_valid(
             }
         }
 
-        match a.status {
+        match authz.status {
             AuthorizationStatus::Valid => break,
             AuthorizationStatus::Pending => {}
             AuthorizationStatus::Invalid
@@ -156,15 +160,15 @@ async fn poll_authorization_until_valid(
             | AuthorizationStatus::Expired
             | AuthorizationStatus::Revoked => {
                 cleanup_provision_result(cleanup);
-                let detail = a
+                let detail = authz
                     .challenges
                     .iter()
-                    .find(|c| c.challenge_type == ctx.challenge_type)
-                    .and_then(|c| c.error.as_ref())
-                    .map_or_default(|e| format!(": {e}"));
+                    .find(|offered| offered.challenge_type == ctx.challenge_type)
+                    .and_then(|offered| offered.error.as_ref())
+                    .map_or_default(|error| format!(": {error}"));
                 anyhow::bail!(
                     "authorization failed for {domain_display} (status: {}){detail}",
-                    a.status
+                    authz.status
                 );
             }
         }
@@ -181,8 +185,8 @@ fn cleanup_provision_result(cleanup: &mut ProvisionResult) {
     if let Some(handle) = cleanup.serve_task.take() {
         handle.abort();
     }
-    if let Some(f) = &cleanup.challenge_file {
-        http01::cleanup_challenge_file(f);
+    if let Some(file) = &cleanup.challenge_file {
+        http01::cleanup_challenge_file(file);
     }
     if let Some(handle) = cleanup.cleanup_handle.take() {
         handle.complete();

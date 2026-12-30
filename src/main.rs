@@ -61,7 +61,7 @@ async fn main() {
     // default provenance. Collapsing this to `Cli::parse()` would discard that
     // source metadata and silently break config-mode precedence.
     let matches = Cli::command().get_matches();
-    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
 
     // Load config (skip for generate-config)
     let (loaded_config, config_mode) = if matches!(cli.command, Commands::GenerateConfig) {

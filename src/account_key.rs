@@ -54,7 +54,7 @@ pub(crate) async fn resolve_account_key_password(
             .lines()
             .next()
             .map(|line| line.trim().to_owned())
-            .filter(|s| !s.is_empty());
+            .filter(|text| !text.is_empty());
         return Ok(pw.map(secrecy::SecretString::from));
     }
     Ok(None)

@@ -275,8 +275,8 @@ pub(crate) fn validate_all_hooks(
         match check_hook_path(path)? {
             HookCheck::Ok => {}
             HookCheck::Violations(vs) => {
-                for v in vs {
-                    all_violations.push(format!("[{label}] {v}"));
+                for violation in vs {
+                    all_violations.push(format!("[{label}] {violation}"));
                 }
             }
         }
@@ -285,8 +285,8 @@ pub(crate) fn validate_all_hooks(
         return Ok(());
     }
     if unsafe_hooks {
-        for v in &all_violations {
-            tracing::warn!("{v}");
+        for violation in &all_violations {
+            tracing::warn!("{violation}");
         }
         tracing::warn!(
             "continuing with --unsafe-hooks; the above privilege-escalation risks \
@@ -318,8 +318,8 @@ mod tests {
     use tempfile::tempdir;
 
     fn write_hook(path: &Path, mode: u32) -> Result<()> {
-        let mut f = File::create(path)?;
-        writeln!(f, "#!/bin/sh\necho ok")?;
+        let mut file = File::create(path)?;
+        writeln!(file, "#!/bin/sh\necho ok")?;
         set_permissions(path, Permissions::from_mode(mode))?;
         Ok(())
     }
@@ -329,7 +329,7 @@ mod tests {
         let res = check_hook_path(Path::new("relative-hook.sh"))?;
         match res {
             HookCheck::Violations(vs) => {
-                assert!(vs.iter().any(|v| v.contains("relative")));
+                assert!(vs.iter().any(|violation| violation.contains("relative")));
             }
             HookCheck::Ok => panic!("relative path should be rejected"),
         }
@@ -345,7 +345,10 @@ mod tests {
         let res = check_hook_path(&hook)?;
         match res {
             HookCheck::Violations(vs) => {
-                assert!(vs.iter().any(|v| v.contains("insecure permissions")));
+                assert!(
+                    vs.iter()
+                        .any(|violation| violation.contains("insecure permissions"))
+                );
             }
             HookCheck::Ok => panic!("world-writable file should be rejected"),
         }
@@ -361,7 +364,10 @@ mod tests {
         let res = check_hook_path(&hook)?;
         match res {
             HookCheck::Violations(vs) => {
-                assert!(vs.iter().any(|v| v.contains("insecure permissions")));
+                assert!(
+                    vs.iter()
+                        .any(|violation| violation.contains("insecure permissions"))
+                );
             }
             HookCheck::Ok => panic!("group-writable file should be rejected"),
         }
@@ -379,8 +385,8 @@ mod tests {
         match res {
             HookCheck::Violations(vs) => {
                 assert!(
-                    vs.iter()
-                        .any(|v| v.contains("above hook") && v.contains("insecure")),
+                    vs.iter().any(|violation| violation.contains("above hook")
+                        && violation.contains("insecure")),
                     "expected parent-dir violation, got {vs:?}",
                 );
             }
@@ -419,7 +425,8 @@ mod tests {
             HookCheck::Violations(vs) => {
                 let real_dir_display = real_dir.display().to_string();
                 assert!(
-                    vs.iter().any(|v| v.contains(&real_dir_display)),
+                    vs.iter()
+                        .any(|violation| violation.contains(&real_dir_display)),
                     "expected a violation naming the resolved ancestor {real_dir:?}, got {vs:?}",
                 );
             }
@@ -470,7 +477,8 @@ mod tests {
             HookCheck::Violations(vs) => {
                 let link_dir_display = link_dir.display().to_string();
                 assert!(
-                    vs.iter().any(|v| v.contains(&link_dir_display)),
+                    vs.iter()
+                        .any(|violation| violation.contains(&link_dir_display)),
                     "expected a violation naming the symlink's own lexical parent \
                      {link_dir:?}, got {vs:?}",
                 );

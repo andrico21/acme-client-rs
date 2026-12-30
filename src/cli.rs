@@ -858,12 +858,12 @@ mod tests {
         for (arg_id, expected) in global_expected {
             let arg = cmd
                 .get_arguments()
-                .find(|a| a.get_id() == *arg_id)
+                .find(|known| known.get_id() == *arg_id)
                 .unwrap_or_else(|| panic!("global arg `{arg_id}` missing"));
             let got: Vec<String> = arg
                 .get_default_values()
                 .iter()
-                .map(|v| v.to_string_lossy().into_owned())
+                .map(|value| value.to_string_lossy().into_owned())
                 .collect();
             assert_eq!(
                 got,
@@ -893,12 +893,12 @@ mod tests {
         for (arg_id, expected) in run_expected {
             let arg = run
                 .get_arguments()
-                .find(|a| a.get_id() == *arg_id)
+                .find(|known| known.get_id() == *arg_id)
                 .unwrap_or_else(|| panic!("run arg `{arg_id}` missing"));
             let got: Vec<String> = arg
                 .get_default_values()
                 .iter()
-                .map(|v| v.to_string_lossy().into_owned())
+                .map(|value| value.to_string_lossy().into_owned())
                 .collect();
             assert_eq!(
                 got,

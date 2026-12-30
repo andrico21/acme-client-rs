@@ -81,7 +81,7 @@ impl<'ctx> RunContext<'ctx> {
         let domains: Vec<String> = args
             .domains
             .iter()
-            .map(|d| Identifier::from_str_auto(d).map(|id| id.value_str().into_owned()))
+            .map(|domain| Identifier::from_str_auto(domain).map(|id| id.value_str().into_owned()))
             .collect::<Result<Vec<_>>>()?;
 
         let json = cli.output_format == OutputFormat::Json;

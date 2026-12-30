@@ -73,8 +73,8 @@ fn revalidate_hook(script: &Path, unsafe_hooks: bool) -> Result<()> {
         HookCheck::Ok => Ok(()),
         HookCheck::Violations(vs) => {
             if unsafe_hooks {
-                for v in &vs {
-                    tracing::warn!("{v}");
+                for violation in &vs {
+                    tracing::warn!("{violation}");
                 }
                 tracing::warn!(
                     "continuing with --unsafe-hooks; the above privilege-escalation \
@@ -215,8 +215,8 @@ pub(crate) async fn run_dns_hook_cleanup_logged(
 ) {
     let mut cmd = match new_async_hook_command(hook, unsafe_hooks) {
         Ok(cmd) => cmd,
-        Err(e) => {
-            tracing::warn!("DNS hook (cleanup) skipped: {e}");
+        Err(error) => {
+            tracing::warn!("DNS hook (cleanup) skipped: {error}");
             return;
         }
     };
@@ -226,8 +226,10 @@ pub(crate) async fn run_dns_hook_cleanup_logged(
         .env("ACME_TXT_VALUE", txt_value)
         .env("ACME_ACTION", "cleanup");
     match timeout(HOOK_TIMEOUT, cmd.status()).await {
-        Ok(Ok(s)) if !s.success() => tracing::warn!("DNS hook (cleanup) exited with {s}"),
-        Ok(Err(e)) => tracing::warn!("DNS hook (cleanup) failed: {e}"),
+        Ok(Ok(status)) if !status.success() => {
+            tracing::warn!("DNS hook (cleanup) exited with {status}");
+        }
+        Ok(Err(error)) => tracing::warn!("DNS hook (cleanup) failed: {error}"),
         Err(_) => tracing::warn!(
             "DNS hook (cleanup) timed out after {}s",
             HOOK_TIMEOUT.as_secs()

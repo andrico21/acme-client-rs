@@ -28,12 +28,12 @@ pub(super) async fn place(
 
     let profile_owned = ctx.profile.map(String::from);
     // Validate profile against advertised list (draft-ietf-acme-profiles-01 §4)
-    if let Some(p) = &profile_owned
+    if let Some(name) = &profile_owned
         && let Some(available) = client.available_profiles()
-        && !available.contains_key(p)
+        && !available.contains_key(name)
     {
         tracing::warn!(
-            "Profile {p:?} is not advertised by the server (available: {})",
+            "Profile {name:?} is not advertised by the server (available: {})",
             handlers::advertised_profile_names(available)
         );
     }
@@ -41,7 +41,7 @@ pub(super) async fn place(
     let ids: Vec<Identifier> = ctx
         .domains
         .iter()
-        .map(|d| Identifier::from_str_auto(d))
+        .map(|domain| Identifier::from_str_auto(domain))
         .collect::<Result<Vec<_>>>()?;
 
     let (order, order_url) = if let Some(cert_id) = ctx.ari_cert_id.take() {
@@ -66,8 +66,8 @@ pub(super) async fn place(
 
     if !ctx.json && !ctx.silent {
         outln!("Order URL:  {order_url}");
-        if let Some(p) = &order.profile {
-            outln!("Profile:    {}", sanitize::untrusted_inline(p));
+        if let Some(name) = &order.profile {
+            outln!("Profile:    {}", sanitize::untrusted_inline(name));
         }
         outln!("Order status: {}", order.status);
     }

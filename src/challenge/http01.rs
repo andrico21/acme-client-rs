@@ -69,13 +69,13 @@ pub(crate) fn write_challenge_file_blocking(file_path: &Path, auth: &str) -> Res
         let _: &mut OpenOptions = opts.mode(0o644);
         let _: &mut OpenOptions = opts.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut f = opts.open(file_path).with_context(|| {
+    let mut file = opts.open(file_path).with_context(|| {
         format!(
             "failed to open challenge file {} (refused to follow symlink?)",
             file_path.display()
         )
     })?;
-    f.write_all(auth.as_bytes())
+    file.write_all(auth.as_bytes())
         .with_context(|| format!("failed to write challenge file {}", file_path.display()))?;
     info!("HTTP-01: wrote challenge to {}", file_path.display());
     Ok(())
@@ -88,9 +88,12 @@ pub(crate) fn cleanup_challenge_file(path: &Path) {
     match fs::remove_file(path) {
         Ok(()) => info!("HTTP-01: cleaned up {}", path.display()),
         // Never written, or already removed — cleanup is idempotent by design.
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => {
-            tracing::warn!("failed to clean up challenge file {}: {e}", path.display());
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(
+                "failed to clean up challenge file {}: {error}",
+                path.display()
+            );
         }
     }
 }
@@ -104,7 +107,7 @@ pub(crate) fn cleanup_challenge_file(path: &Path) {
 pub(crate) async fn bind_or_suggest(port: u16) -> Result<TcpListener> {
     match TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => Ok(listener),
-        Err(e) if e.kind() == ErrorKind::AddrInUse => {
+        Err(error) if error.kind() == ErrorKind::AddrInUse => {
             bail!(
                 "port {port} is already in use (reverse proxy or other server?)\n\
                  \n\
@@ -114,7 +117,7 @@ pub(crate) async fn bind_or_suggest(port: u16) -> Result<TcpListener> {
                  acme-client-rs run example.com --challenge-dir /var/www/html"
             );
         }
-        Err(e) if e.kind() == ErrorKind::PermissionDenied && port < 1024 => {
+        Err(error) if error.kind() == ErrorKind::PermissionDenied && port < 1024 => {
             bail!(
                 "permission denied binding port {port} (privileged port, requires root or CAP_NET_BIND_SERVICE)\n\
                  \n\
@@ -128,7 +131,9 @@ pub(crate) async fn bind_or_suggest(port: u16) -> Result<TcpListener> {
                       acme-client-rs run example.com --challenge-dir /var/www/html"
             );
         }
-        Err(e) => Err(e).with_context(|| format!("failed to bind HTTP-01 server on port {port}")),
+        Err(error) => {
+            Err(error).with_context(|| format!("failed to bind HTTP-01 server on port {port}"))
+        }
     }
 }
 
@@ -236,8 +241,8 @@ pub(crate) async fn serve_one_connection(
     .await
     {
         Ok(Ok(n)) => n,
-        Ok(Err(e)) => {
-            tracing::debug!("HTTP-01: read from {addr} failed: {e}");
+        Ok(Err(error)) => {
+            tracing::debug!("HTTP-01: read from {addr} failed: {error}");
             return;
         }
         Err(_) => {
@@ -285,8 +290,8 @@ pub(crate) async fn serve_one_connection(
     .await;
     match write_res {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            tracing::debug!("HTTP-01: write to {addr} failed: {e}");
+        Ok(Err(error)) => {
+            tracing::debug!("HTTP-01: write to {addr} failed: {error}");
         }
         Err(_) => {
             tracing::debug!("HTTP-01: write to {addr} timed out");

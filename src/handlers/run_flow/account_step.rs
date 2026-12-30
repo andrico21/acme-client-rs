@@ -18,10 +18,13 @@ pub(super) async fn create_or_lookup(ctx: &mut RunContext<'_>) -> Result<AcmeCli
     tracing::info!("Step 1: Creating / looking up account");
 
     let mut client = match ctx.early_client.take() {
-        Some(c) => c,
+        Some(existing) => existing,
         None => build_client(ctx.cli).await?,
     };
-    let contact_list = ctx.contact.take().map(|c| vec![format!("mailto:{c}")]);
+    let contact_list = ctx
+        .contact
+        .take()
+        .map(|existing| vec![format!("mailto:{existing}")]);
     let eab = parse_eab(
         ctx.eab_kid,
         ctx.eab_hmac_key
