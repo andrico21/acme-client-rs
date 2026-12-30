@@ -45,6 +45,10 @@ fn build_response(route: &Route, nonce: &str) -> Vec<u8> {
 
 /// Serve `routes` on `listener`, matching by method + path-prefix.
 ///
+/// Several routes with the same method and prefix form a sequence: the first
+/// request gets the first one, the next request the second, and so on. The
+/// last one then repeats.
+///
 /// Returns the shared capture log so a test can assert on what was requested.
 pub(crate) fn spawn_mock(
     listener: TcpListener,
@@ -134,18 +138,32 @@ async fn handle_connection(
     }
     body.truncate(content_length);
 
-    {
+    let first_match = routes
+        .iter()
+        .find(|r| r.method.eq_ignore_ascii_case(&method) && path.starts_with(r.path_prefix));
+    let earlier_hits = {
         let mut lock = captured.lock().map_err(|_| anyhow!("poisoned"))?;
+        let earlier_hits = first_match.map_or(0, |r| {
+            lock.iter()
+                .filter(|c| {
+                    c.method.eq_ignore_ascii_case(r.method) && c.path.starts_with(r.path_prefix)
+                })
+                .count()
+        });
         lock.push(CapturedRequest {
             method: method.clone(),
             path: path.clone(),
             body: body.clone(),
         });
-    }
-
-    let route = routes
+        earlier_hits
+    };
+    let sequence: Vec<&Route> = routes
         .iter()
-        .find(|r| r.method.eq_ignore_ascii_case(&method) && path.starts_with(r.path_prefix));
+        .filter(|r| {
+            first_match.is_some_and(|f| r.method == f.method && r.path_prefix == f.path_prefix)
+        })
+        .collect();
+    let route = sequence.get(earlier_hits).or(sequence.last()).copied();
     let response = match route {
         Some(r) => {
             let counter_value = {
