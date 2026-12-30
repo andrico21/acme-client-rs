@@ -1,6 +1,6 @@
 [package]
 name = "acme-client-rs"
-version = "2.5.4"
+version = "2.5.5"
 edition = "2024"
 description = "Lightweight single-binary ACME (RFC 8555) client with ARI renewal"
 license = "Apache-2.0"
