@@ -13,7 +13,8 @@ use anyhow::{Context, Result};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-use super::cmd_run;
+use super::finalize::{Issued, persist_pair, recovery_command};
+use super::{RunContext, cmd_run};
 use crate::cli::{Cli, Commands};
 use crate::test_support::{CapturedRequest, Route, collect_captured, spawn_mock};
 
@@ -365,5 +366,97 @@ async fn output_checks_leave_no_files_behind() -> Result<()> {
         .collect::<Result<_>>()?;
     names.sort();
     assert_eq!(names, ["account.key", "cert.pem", "key.pem"]);
+    Ok(())
+}
+
+// ── A certificate that cannot be saved ──────────────────────────────────────
+
+const NEW_KEY: &str = "new key, not a real one\n";
+
+/// Fails like a full disk: the old content is gone, the new is incomplete.
+fn torn_write(path: &Path, _pem: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, "torn")?;
+    Err(std::io::Error::other("disk full"))
+}
+
+impl Flow {
+    /// Save a new pair with [`torn_write`] and return the error text.
+    async fn save_with_torn_write(&self) -> Result<String> {
+        let cli = <Cli as clap::Parser>::try_parse_from([
+            "acme-client-rs",
+            "run",
+            "--cert-output",
+            &self.path("cert.pem").display().to_string(),
+            "--key-output",
+            &self.path("key.pem").display().to_string(),
+            "example.com",
+        ])?;
+        let Commands::Run(args) = &cli.command else {
+            anyhow::bail!("not a `run` command");
+        };
+        let registry = crate::cleanup::CleanupRegistry::new();
+        let challenge = crate::types::ChallengeType::parse_strict(&args.challenge_type)?;
+        let mut ctx = RunContext::build(&cli, args, challenge, &registry)?;
+        ctx.replacing_existing = self.path("cert.pem").exists();
+        let issued = Issued {
+            pem: self.issued.clone(),
+            recovery: "RECOVERY COMMAND".to_owned(),
+        };
+        let key = zeroize::Zeroizing::new(NEW_KEY.as_bytes().to_vec());
+        Ok(error_of(
+            persist_pair(&ctx, key, &issued, torn_write).await.map(drop),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn failed_cert_write_restores_old_pair() -> Result<()> {
+    let flow = Flow::new().await?;
+    let old_cert = flow.write_old_pair()?;
+    let err = flow.save_with_torn_write().await?;
+    assert_eq!(flow.read("cert.pem")?, old_cert);
+    assert_eq!(flow.read("key.pem")?, OLD_KEY);
+    assert!(err.contains("disk full"), "{err}");
+    assert!(err.contains("were restored"), "{err}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn fresh_issue_failed_cert_write_keeps_key() -> Result<()> {
+    let flow = Flow::new().await?;
+    let err = flow.save_with_torn_write().await?;
+    assert_eq!(flow.read("key.pem")?, NEW_KEY);
+    assert!(err.contains("disk full"), "{err}");
+    assert!(err.contains("RECOVERY COMMAND"), "{err}");
+    Ok(())
+}
+
+#[test]
+fn recovery_command_is_complete_and_quoted() -> Result<()> {
+    let cli = <Cli as clap::Parser>::try_parse_from([
+        "acme-client-rs",
+        "--directory",
+        "https://ca.example/dir",
+        "--account-key",
+        "/etc/acme/it's.key",
+        "run",
+        "--cert-output",
+        "/etc/ssl/cert.pem",
+        "example.com",
+    ])?;
+    let Commands::Run(args) = &cli.command else {
+        anyhow::bail!("not a `run` command");
+    };
+    let registry = crate::cleanup::CleanupRegistry::new();
+    let challenge = crate::types::ChallengeType::parse_strict(&args.challenge_type)?;
+    let ctx = RunContext::build(&cli, args, challenge, &registry)?;
+    assert_eq!(
+        recovery_command(
+            &ctx,
+            Some("https://ca.example/acct/1"),
+            "https://ca.example/cert/1;$(id)"
+        ),
+        r"acme-client-rs --directory 'https://ca.example/dir' --account-key '/etc/acme/it'\''s.key' --account-url 'https://ca.example/acct/1' download-cert --output '/etc/ssl/cert.pem' 'https://ca.example/cert/1;$(id)'"
+    );
     Ok(())
 }

@@ -36,10 +36,10 @@ pub(super) async fn finalize(
     let cert = download_certificate(ctx, client, order).await?;
     let password = resolve_key_password(ctx).await?;
     let (key_bytes, key_encrypted) = encode_key_bytes(key_pem, password).await?;
-    let skip_key_write = persist_private_key(ctx, key_bytes).await?;
+    let skip_key_write =
+        persist_pair(ctx, key_bytes, &cert, |path, pem| std::fs::write(path, pem)).await?;
     report_key_saved(ctx, skip_key_write, key_encrypted);
-    persist_certificate(ctx, &cert).await?;
-    report_certificate(ctx, &cert, key_encrypted);
+    report_certificate(ctx, &cert.pem, key_encrypted);
     run_cert_issued_hook(ctx, key_encrypted).await?;
 
     Ok(())
@@ -123,13 +123,46 @@ async fn poll_until_issued(
     Ok(order)
 }
 
+/// The issued certificate, and the command that downloads it again.
+pub(super) struct Issued {
+    pub(super) pem: String,
+    pub(super) recovery: String,
+}
+
+/// Quote `value` for a POSIX shell. The certificate URL comes from the server.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+/// The `download-cert` command for a certificate that could not be saved.
+pub(super) fn recovery_command(
+    ctx: &RunContext<'_>,
+    account_url: Option<&str>,
+    cert_url: &str,
+) -> String {
+    let mut command = format!(
+        "acme-client-rs --directory {} --account-key {}",
+        shell_quote(&ctx.cli.directory),
+        shell_quote(&ctx.cli.account_key.display().to_string()),
+    );
+    if let Some(url) = account_url {
+        command.push_str(" --account-url ");
+        command.push_str(&shell_quote(url));
+    }
+    command.push_str(" download-cert --output ");
+    command.push_str(&shell_quote(&ctx.cert_output.display().to_string()));
+    command.push(' ');
+    command.push_str(&shell_quote(cert_url));
+    command
+}
+
 // NOT cancel-safe: runs after finalize POST; dropping before disk persistence
 // can lose the issued certificate for this run.
 async fn download_certificate(
     ctx: &RunContext<'_>,
     client: &mut AcmeClient,
     order: Order,
-) -> Result<String> {
+) -> Result<Issued> {
     info!(
         "Step {}: Downloading certificate",
         if ctx.pre_authorize { 7 } else { 6 }
@@ -137,7 +170,10 @@ async fn download_certificate(
     let cert_url = order
         .certificate
         .context("order is valid but has no certificate URL")?;
-    client.download_certificate(&cert_url).await
+    Ok(Issued {
+        pem: client.download_certificate(&cert_url).await?,
+        recovery: recovery_command(ctx, client.account_url(), cert_url.as_str()),
+    })
 }
 
 // cancel-safe: only consumes an in-memory CLI password synchronously or reads
@@ -242,13 +278,102 @@ fn report_key_saved(ctx: &RunContext<'_>, skip_key_write: bool, key_encrypted: b
     }
 }
 
+/// How the certificate file is written. Tests pass one that fails.
+type CertWriter = fn(&std::path::Path, &[u8]) -> std::io::Result<()>;
+
+/// Write the key, then the certificate. Returns whether the key file was kept
+/// as it is (`--reuse-key`).
+///
+/// The order matters: after a crash between the two, the old certificate is
+/// still due and the next run repairs the pair. The other way round, a fresh
+/// certificate without its key would make later runs skip.
+// NOT cancel-safe: dropping between the two writes leaves a mismatched pair.
+pub(super) async fn persist_pair(
+    ctx: &RunContext<'_>,
+    key_bytes: zeroize::Zeroizing<Vec<u8>>,
+    cert: &Issued,
+    write_cert: CertWriter,
+) -> Result<bool> {
+    let old_pair = read_old_pair(ctx).await?;
+    let skip_key_write = persist_private_key(ctx, key_bytes).await?;
+    let Err(err) = persist_certificate(ctx, &cert.pem, write_cert).await else {
+        return Ok(skip_key_write);
+    };
+    if let Some(old_pair) = old_pair {
+        match restore_old_pair(ctx, old_pair, skip_key_write).await {
+            Ok(()) => return Err(err.context("the old certificate and key were restored")),
+            Err(e) => tracing::warn!("Could not restore the old certificate and key: {e:#}"),
+        }
+    }
+    Err(err.context(format!(
+        "the certificate was issued but could not be saved. Its private key is in {}. \
+         Fix the problem, then download the certificate with this command, adding any \
+         other global options you normally use:\n  {}\n",
+        ctx.key_output.display(),
+        cert.recovery
+    )))
+}
+
+struct OldPair {
+    cert: Vec<u8>,
+    key: zeroize::Zeroizing<Vec<u8>>,
+}
+
+/// The certificate and key on disk, or `None` unless both are regular files.
+// cancel-safe: only reads.
+async fn read_old_pair(ctx: &RunContext<'_>) -> Result<Option<OldPair>> {
+    let cert_path = ctx.cert_output.to_path_buf();
+    let key_path = ctx.key_output.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if !cert_path.is_file() || !key_path.is_file() {
+            return None;
+        }
+        Some(OldPair {
+            cert: std::fs::read(&cert_path).ok()?,
+            key: zeroize::Zeroizing::new(std::fs::read(&key_path).ok()?),
+        })
+    })
+    .await
+    .context("old certificate read task panicked")
+}
+
+/// Put the old pair back. The certificate goes first: if even that fails, the
+/// new key must stay, because only it fits the certificate the CA issued.
+// NOT cancel-safe: dropping between the two writes leaves a mismatched pair.
+async fn restore_old_pair(
+    ctx: &RunContext<'_>,
+    old_pair: OldPair,
+    key_unchanged: bool,
+) -> Result<()> {
+    let cert_path = ctx.cert_output.to_path_buf();
+    let key_path = ctx.key_output.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        std::fs::write(&cert_path, &old_pair.cert)
+            .with_context(|| format!("failed to write {}", cert_path.display()))?;
+        if key_unchanged {
+            return Ok(());
+        }
+        crate::fs_secure::write_secret_file(
+            &key_path,
+            &old_pair.key,
+            crate::fs_secure::Overwrite::Allow,
+        )
+    })
+    .await
+    .context("restore task panicked")?
+}
+
 // NOT cancel-safe: writes the issued certificate to disk; dropping may leave
 // certificate persistence incomplete after successful issuance.
-async fn persist_certificate(ctx: &RunContext<'_>, cert: &str) -> Result<()> {
+async fn persist_certificate(
+    ctx: &RunContext<'_>,
+    cert: &str,
+    write_cert: CertWriter,
+) -> Result<()> {
     let cert_output_owned = ctx.cert_output.to_path_buf();
     let cert_bytes = cert.as_bytes().to_vec();
     let cert_display = ctx.cert_output.display().to_string();
-    tokio::task::spawn_blocking(move || std::fs::write(&cert_output_owned, &cert_bytes))
+    tokio::task::spawn_blocking(move || write_cert(&cert_output_owned, &cert_bytes))
         .await
         .context("certificate write task panicked")?
         .with_context(|| format!("failed to write certificate to {cert_display}"))?;
