@@ -22,7 +22,8 @@
 //! cancel still cleans up — de-registration is opt-in and failure-safe.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use crate::challenge;
 use crate::defaults;

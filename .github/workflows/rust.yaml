@@ -26,7 +26,7 @@ jobs:
       # after run 33062052502 had succeeded on the same commit range.
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
-          toolchain: stable
+          toolchain: 1.101.0
 
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
@@ -111,7 +111,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
-          toolchain: stable
+          toolchain: 1.101.0
           components: rustfmt, clippy
 
       - name: Check formatting
@@ -119,6 +119,10 @@ jobs:
 
       - name: Clippy (deny warnings)
         run: cargo clippy --all-targets --all-features -- -D warnings
+
+      # `cfg(debug_assertions)` code differs in the release build.
+      - name: Clippy of the release build (deny warnings)
+        run: cargo clippy --release -- -D warnings
 
       - name: Test-script output-safety lint
         run: bash tests/lint-output-safety.sh
@@ -175,7 +179,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
-          toolchain: stable
+          toolchain: 1.101.0
 
       - name: aws-lc is not in the dependency tree
         run: |
@@ -240,8 +244,8 @@ jobs:
             docker.io/messense/rust-musl-cross@sha256:dd494898259cf6981f9832bfd4437ddfc8393605164b3c242e4efe8a6bc30dfb \
             sh -ec '
               export RUSTUP_HOME=/tmp/rustup
-              rustup toolchain install stable --profile minimal
-              rustup default stable
+              rustup toolchain install 1.101.0 --profile minimal
+              rustup default 1.101.0
               rustup target add armv7-unknown-linux-musleabihf
               cargo build --verbose --target armv7-unknown-linux-musleabihf
             '
@@ -254,7 +258,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-29
         with:
-          toolchain: stable
+          toolchain: 1.101.0
 
       - name: Build
         env:

@@ -1,0 +1,3 @@
+# Warnings are errors, also outside CI (RUST_GUIDELINES.md, section 7).
+[build]
+warnings = "deny"

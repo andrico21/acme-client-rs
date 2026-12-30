@@ -80,8 +80,8 @@ RUN case "$TARGETARCH" in \
              RUST_TARGET=armv7-unknown-linux-musleabihf; \
              HARDENING="-C target-feature=+crt-static -C link-args=-Wl,-z,relro,-z,now,-z,noexecstack"; \
              export RUSTUP_HOME=/tmp/rustup; \
-             rustup toolchain install stable --profile minimal; \
-             rustup default stable; \
+             rustup toolchain install 1.101.0 --profile minimal; \
+             rustup default 1.101.0; \
              rustup target add "$RUST_TARGET" ;; \
       *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac \

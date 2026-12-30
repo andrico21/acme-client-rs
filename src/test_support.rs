@@ -6,7 +6,8 @@
 //! instead of maintaining two.
 
 use anyhow::{Context, Result, anyhow, bail};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
