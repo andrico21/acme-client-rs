@@ -27,6 +27,7 @@ use super::key_safety_tests::assert_ca_not_contacted;
 #[cfg(target_os = "linux")]
 use super::save::overwrite;
 use crate::csr::encrypt_private_key;
+use crate::fs_secure;
 
 /// The backup of `key.pem`.
 fn backup_of(flow: &Flow) -> PathBuf {
@@ -135,7 +136,8 @@ async fn kill_while_saving(flow: &Flow, cert_bytes: Option<usize>) -> Result<()>
 
 #[tokio::test]
 async fn run_killed_between_the_two_files_is_repaired_by_the_next_run() -> Result<()> {
-    for password in [None, Some("hunter2")] {
+    let random = fs_secure::random_suffix();
+    for password in [None, Some(random.as_str())] {
         let flow = Flow::new().await?;
         let (old_cert, plain_key) = flow.write_old_pair()?;
         let old_key = match password {
@@ -396,7 +398,7 @@ fn read_files(flow: &Flow) -> Files {
 fn unclear_states() -> Result<Vec<Files>> {
     let (cert, key) = new_pair()?;
     let other = || new_pair().map(|pair| pair.1);
-    let locked = encrypt_private_key(&key, "hunter2")?;
+    let locked = encrypt_private_key(&key, &fs_secure::random_suffix())?;
     let complete_junk = "placeholder\n".to_owned();
     Ok(vec![
         [Some(cert.clone()), Some(other()?), Some(other()?)],
@@ -477,9 +479,10 @@ async fn backup_that_is_a_link_stops_the_run() -> Result<()> {
 async fn encrypted_backup_needs_the_key_password() -> Result<()> {
     let flow = Flow::new().await?;
     let (_, plain_key) = flow.write_old_pair()?;
-    let locked = encrypt_private_key(&plain_key, "hunter2")?;
+    let password = fs_secure::random_suffix();
+    let locked = encrypt_private_key(&plain_key, &password)?;
     fs::write(backup_of(&flow), &locked)?;
-    let new_key = encrypt_private_key(&new_pair()?.1, "hunter2")?;
+    let new_key = encrypt_private_key(&new_pair()?.1, &password)?;
     fs::write(flow.path("key.pem"), &new_key)?;
     for extra in [vec![], vec!["--key-password", "wrong"]] {
         let err = error_of(flow.run(&extra).await);
@@ -488,7 +491,7 @@ async fn encrypted_backup_needs_the_key_password() -> Result<()> {
         assert_eq!(fs::read_to_string(backup_of(&flow))?, locked);
         assert_ca_not_contacted(&flow)?;
     }
-    flow.run(&["--days", "30", "--key-password", "hunter2"])
+    flow.run(&["--days", "30", "--key-password", &password])
         .await?;
     assert_eq!(flow.read("key.pem")?, locked);
     assert!(!backup_of(&flow).exists(), "the backup was moved back");
