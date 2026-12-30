@@ -1,0 +1,280 @@
+//! Refuse to write into system locations.
+//!
+//! Protects against a mistyped path or a wrong configuration, above all when
+//! the client runs as root. It is not a sandbox: a path can change between
+//! this check and the write, and reading is never restricted.
+//!
+//! There is no override, so the list holds only names that are fixed by the
+//! kernel, the Filesystem Hierarchy Standard, the C library or OpenSSH.
+//! Do not add paths that differ between distributions, such as cron or systemd
+//! directories, or `/usr/lib`, where applications keep their own data.
+
+use std::path::Path;
+
+use anyhow::Result;
+
+/// System locations with the same meaning on every Linux distribution. An
+/// entry that does not exist is skipped.
+#[cfg(target_os = "linux")]
+const SYSTEM_PATHS: [&str; 9] = [
+    "/dev",
+    "/boot",
+    "/bin",
+    "/sbin",
+    "/usr/bin",
+    "/usr/sbin",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/shadow",
+];
+
+/// Ordinary shared memory, although it is below `/dev`.
+#[cfg(target_os = "linux")]
+const SHARED_MEMORY: &str = "/dev/shm";
+
+/// The same limit as the kernel's.
+#[cfg(target_os = "linux")]
+const MAX_SYMLINKS: u32 = 40;
+
+/// Fail if `path` is in a system location. Does nothing except on Linux.
+///
+/// `path` may be a file or a directory and does not have to exist.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn check_blocking(path: &Path) -> Result<()> {
+    let _ = path;
+    Ok(())
+}
+
+/// Fail if `path` is in a system location. Does nothing except on Linux.
+///
+/// `path` may be a file or a directory and does not have to exist.
+#[cfg(target_os = "linux")]
+pub(crate) fn check_blocking(path: &Path) -> Result<()> {
+    use anyhow::Context;
+
+    let refuse = |reason: &str| {
+        anyhow::bail!(
+            "refusing to write to {}: {reason}; choose another path",
+            path.display()
+        )
+    };
+    let absolute = std::path::absolute(path)
+        .with_context(|| format!("invalid output path {:?}", path.display()))?;
+    let real = resolve(&absolute, MAX_SYMLINKS)?;
+
+    if let Some(name) = system_filesystem(&real) {
+        return refuse(&format!("it is on a system filesystem ({name})"));
+    }
+    if [&absolute, &real]
+        .iter()
+        .any(|p| p.components().any(|c| c.as_os_str() == ".ssh"))
+    {
+        return refuse("it is in an SSH directory");
+    }
+    if is_below(&real, SHARED_MEMORY) {
+        return Ok(());
+    }
+    match SYSTEM_PATHS.iter().find(|entry| is_below(&real, entry)) {
+        Some(entry) => refuse(&format!("{entry} is a system location")),
+        None => Ok(()),
+    }
+}
+
+/// Whether `real` is `entry` or below it. `entry` is resolved too, because
+/// `/bin` is a directory on some distributions and a link to `/usr/bin` on
+/// others.
+#[cfg(target_os = "linux")]
+fn is_below(real: &Path, entry: &str) -> bool {
+    std::fs::canonicalize(entry).is_ok_and(|entry| real.starts_with(entry))
+}
+
+/// Where a write to `path` would end up. Unlike `canonicalize`, this works if
+/// the file or its directories do not exist yet, and follows a symlink whose
+/// target does not exist.
+#[cfg(target_os = "linux")]
+fn resolve(path: &Path, symlinks_left: u32) -> Result<std::path::PathBuf> {
+    use std::path::Component;
+
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return Ok(real);
+    }
+    let (Some(parent), Some(last)) = (path.parent(), path.components().next_back()) else {
+        return Ok(path.to_path_buf());
+    };
+    if last == Component::ParentDir {
+        let mut real = resolve(parent, symlinks_left)?;
+        real.pop();
+        return Ok(real);
+    }
+    if let Ok(target) = std::fs::read_link(path) {
+        anyhow::ensure!(
+            symlinks_left > 0,
+            "too many levels of symbolic links in {}",
+            path.display()
+        );
+        return resolve(&parent.join(target), symlinks_left - 1);
+    }
+    Ok(resolve(parent, symlinks_left)?.join(last))
+}
+
+/// The name of the kernel filesystem that holds `real`, or its nearest
+/// existing parent. `tmpfs` is not one of them: people keep keys in `/run`.
+#[cfg(target_os = "linux")]
+fn system_filesystem(real: &Path) -> Option<&'static str> {
+    use nix::sys::statfs::{
+        BPF_FS_MAGIC, CGROUP_SUPER_MAGIC, CGROUP2_SUPER_MAGIC, DEBUGFS_MAGIC, DEVPTS_SUPER_MAGIC,
+        PROC_SUPER_MAGIC, SECURITYFS_MAGIC, SELINUX_MAGIC, SYSFS_MAGIC, TRACEFS_MAGIC, statfs,
+    };
+
+    let existing = real.ancestors().find(|p| p.exists())?;
+    let kind = statfs(existing).ok()?.filesystem_type();
+    [
+        (PROC_SUPER_MAGIC, "proc"),
+        (SYSFS_MAGIC, "sysfs"),
+        (CGROUP_SUPER_MAGIC, "cgroup"),
+        (CGROUP2_SUPER_MAGIC, "cgroup2"),
+        (DEVPTS_SUPER_MAGIC, "devpts"),
+        (DEBUGFS_MAGIC, "debugfs"),
+        (TRACEFS_MAGIC, "tracefs"),
+        (SECURITYFS_MAGIC, "securityfs"),
+        (BPF_FS_MAGIC, "bpf"),
+        (SELINUX_MAGIC, "selinuxfs"),
+    ]
+    .into_iter()
+    .find_map(|(magic, name)| (magic == kind).then_some(name))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #![expect(clippy::expect_used, reason = "a test fails by panicking")]
+
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn assert_refused(path: impl AsRef<Path>) {
+        let path = path.as_ref();
+        let err = check_blocking(path).expect_err(&format!("{} must be refused", path.display()));
+        assert!(
+            err.to_string().starts_with("refusing to write to"),
+            "{err:#}"
+        );
+    }
+
+    fn assert_allowed(path: impl AsRef<Path>) {
+        let path = path.as_ref();
+        let result = check_blocking(path);
+        assert!(
+            result.is_ok(),
+            "{} must be allowed: {result:?}",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn system_filesystems_are_refused_by_type() {
+        for path in [
+            "/proc/x.pem",
+            "/proc/sys/x.pem",
+            "/sys/x.pem",
+            "/dev/pts/x.pem",
+        ] {
+            assert_refused(path);
+        }
+    }
+
+    /// The given path does not mention `/proc`.
+    #[test]
+    fn filesystem_type_is_checked_behind_a_symlink() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        symlink("/proc", tmp.path().join("innocent"))?;
+        assert_refused(tmp.path().join("innocent/x.pem"));
+        Ok(())
+    }
+
+    #[test]
+    fn system_paths_are_refused() {
+        for path in [
+            "/dev/x.pem",
+            "/dev/null",
+            "/bin/x.pem",
+            "/sbin/x.pem",
+            "/usr/bin/x.pem",
+            "/usr/sbin/new/dir/x.pem",
+            "/usr/bin",
+            "/etc/passwd",
+            "/etc/group",
+            "/etc/shadow",
+        ] {
+            assert_refused(path);
+        }
+        // Not every container image has /boot.
+        if Path::new("/boot").exists() {
+            assert_refused("/boot/x.pem");
+        }
+    }
+
+    #[test]
+    fn usual_locations_are_allowed() {
+        for path in [
+            "cert.pem",
+            "/etc/ssl/certs/x.pem",
+            "/etc/ssl/private/x.key",
+            "/etc/acme/account.key",
+            "/etc/passwd.pem",
+            "/usr/binary/x.pem",
+            "/usr/lib/app/x.pem",
+            "/usr/local/etc/x.pem",
+            "/usr/share/nginx/html",
+            "/var/www/html",
+            "/run/acme/x.pem",
+            "/dev/shm/x.pem",
+            "/opt/etc/x.pem",
+            "/no/such/dir/x.pem",
+        ] {
+            assert_allowed(path);
+        }
+    }
+
+    #[test]
+    fn symlinks_are_followed() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let link = |target: &str, name: &str| symlink(target, tmp.path().join(name));
+        link("/usr/bin", "dir")?;
+        link("/etc/passwd", "file")?;
+        // Its target does not exist, but writing would create it.
+        link("/usr/bin/no-such-file", "dangling")?;
+        link("dangling", "chain")?;
+        link("loop", "loop")?;
+        for name in ["dir/x.pem", "file", "dangling", "chain"] {
+            assert_refused(tmp.path().join(name));
+        }
+        assert!(check_blocking(&tmp.path().join("loop")).is_err());
+
+        std::fs::create_dir(tmp.path().join("real"))?;
+        link("real", "good")?;
+        assert_allowed(tmp.path().join("good/x.pem"));
+        Ok(())
+    }
+
+    #[test]
+    fn parent_components_are_resolved() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let up = "../".repeat(tmp.path().components().count() + 2);
+        // `missing` would be created before the file is written.
+        assert_refused(tmp.path().join("missing").join(&up).join("usr/bin/x.pem"));
+        assert_refused(tmp.path().join(&up).join("etc/passwd"));
+        assert_allowed(tmp.path().join("missing/../x.pem"));
+        Ok(())
+    }
+
+    #[test]
+    fn ssh_directories_are_refused() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        assert_refused(tmp.path().join(".ssh/id_ed25519"));
+        std::fs::create_dir(tmp.path().join(".ssh"))?;
+        symlink(".ssh", tmp.path().join("keys"))?;
+        assert_refused(tmp.path().join("keys/x.pem"));
+        assert_allowed(tmp.path().join("my.ssh/x.pem"));
+        Ok(())
+    }
+}

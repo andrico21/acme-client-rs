@@ -24,6 +24,7 @@ pub(crate) enum Overwrite {
 /// out of scope for this client; the atomic-rename + no-overwrite checks
 /// still apply).
 pub(crate) fn write_secret_file(path: &Path, contents: &[u8], overwrite: Overwrite) -> Result<()> {
+    crate::path_guard::check_blocking(path)?;
     if overwrite == Overwrite::Forbid {
         match std::fs::symlink_metadata(path) {
             Ok(_) => bail!(
@@ -98,6 +99,7 @@ fn check_can_create(path: &Path) -> Result<()> {
 /// Check that [`write_secret_file`] with [`Overwrite::Allow`] could write
 /// `path`, without changing it.
 pub(crate) fn check_secret_target(path: &Path) -> Result<()> {
+    crate::path_guard::check_blocking(path)?;
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
             bail!(
@@ -114,6 +116,7 @@ pub(crate) fn check_secret_target(path: &Path) -> Result<()> {
 
 /// Check that `std::fs::write` could write `path`, without changing it.
 pub(crate) fn check_plain_target(path: &Path) -> Result<()> {
+    crate::path_guard::check_blocking(path)?;
     match std::fs::metadata(path) {
         Ok(meta) if meta.is_dir() => bail!("{} is a directory", path.display()),
         Ok(meta) if meta.is_file() => std::fs::OpenOptions::new()
@@ -327,6 +330,21 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn system_locations_are_refused() {
+        // Not even root can create a file here if the check is missing.
+        let path = Path::new("/proc/acme-test.pem");
+        for result in [
+            write_secret_file(path, b"x", Overwrite::Allow),
+            check_secret_target(path),
+            check_plain_target(path),
+        ] {
+            let err = result.map_or_else(|e| format!("{e:#}"), |()| "no error".to_owned());
+            assert!(err.contains("refusing to write to"), "{err}");
+        }
     }
 
     #[test]

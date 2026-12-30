@@ -20,6 +20,7 @@ mod hook_check;
 mod jws;
 #[macro_use]
 mod output;
+mod path_guard;
 mod run_dispatch;
 mod sanitize;
 #[cfg(test)]
