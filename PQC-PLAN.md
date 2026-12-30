@@ -1,6 +1,6 @@
 # Post-quantum support: implementation plan
 
-For the implementing agent. Revision 7, 2026-12-29. Revision 6 passed adversarial review; revision 7 adds the universal guidelines, the guideline check and the path guard to section 0, and was not reviewed again. Baseline commit `0d6cf54`, version 2.5.4. The [ran] results used the same dependency versions as that `Cargo.lock`, which was compared.
+For the implementing agent. Revision 8, 2026-12-30. Revision 6 passed adversarial review. Revision 7 added the universal guidelines and the path guard to section 0; revision 8 marks phase 0 as done and lists what changed in the code since. Neither was reviewed again. The [ran] results are from commit `0d6cf54`, version 2.5.4.
 This replaces earlier revisions and merges the Deepseek readiness note after checking it (section 1a). Ignore older advice to use rcgen's `aws_lc_rs` feature.
 
 **Evidence labels.** [ran] = executed in a throwaway copy. [source] = read in code or a spec. [open] = not established; the plan says how to settle it. Anything labelled [ran] was a prototype: write production code from this plan, with the repo's strict lints.
@@ -10,7 +10,8 @@ This replaces earlier revisions and merges the Deepseek readiness note after che
 - Read `AGENTS.md` first, then the universal Rust guidelines that `RUST_GUIDELINES.md` points to (https://github.com/andrico21/rust-guidelines): the core and both overlays. They apply to all new code. Where a code sample in this plan differs from them, the guidelines win. One branch and PR per phase. Commit, push and tag only when the user asks.
 - Clippy denies `unwrap`, `expect`, `panic`, slice indexing and wildcard enum arms. Print with `outln!`. Pass CA-supplied text through `sanitize`. Annotate each async fn `// cancel-safe:` or `// NOT cancel-safe:` as existing code does.
 - `Cargo.toml` holds the complete lint profile of the guidelines. Do not change the lint tables. Use `#[expect(lint, reason = "...")]` on the narrowest item, never `#[allow]`.
-- Apply [`PQC-PHASE-0.md`](PQC-PHASE-0.md) and [`PATH-GUARD.md`](PATH-GUARD.md) before phase 1. From then on, every path the client writes to goes through `path_guard`, including the new files of phase 3.
+- Every path the client writes to goes through `path_guard`, including the new files of phase 3.
+- Start from 2.5.5 or later, and read "What changed since this plan was written" in phase 0 first.
 - Write the failing test first for every item marked **regression**.
 - Never print or log private keys or seeds.
 - Before phase 3, recheck the MTC draft revision, Boulder PR #9215 (properties and landmark certificates; #9126 was closed as its duplicate) and the Let's Encrypt staging announcement (community.letsencrypt.org/t/254759).
@@ -25,7 +26,7 @@ tests/lint-output-safety.sh && python3 tests/lint-docs.py
 bash tests/test-podman.sh
 cargo clippy --release -- -D warnings
 ```
-Also update README.md, README.RUS.md, README-IMAGE.md, PARAMETER-FLOW.md, TESTING.md, `acme-client-rs.toml.example` and CHANGELOG.md where behaviour changes. New integration tests start at TC-89; TC-103 belongs to the path guard.
+Also update README.md, README.RUS.md, README-IMAGE.md, PARAMETER-FLOW.md, TESTING.md, `acme-client-rs.toml.example` and CHANGELOG.md where behaviour changes. New integration tests use TC-91 to TC-102; all other numbers up to TC-109 are taken.
 
 ## 1. Decisions
 
@@ -58,17 +59,17 @@ Made in this plan, with reasons:
 
 ## 1a. Where the code stands today
 
-The Deepseek note and this review agree on the current state. Each row was rechecked against `0d6cf54`.
+The Deepseek note and this review agree on the current state. Each row was rechecked against `0d6cf54` (2.5.4). Phase 0 has since fixed 0a and 0d.
 
 | Area | State | Correction to the Deepseek note |
 |---|---|---|
-| Certificate keys | `ec-p256`, `ec-p384`, `ed25519` only; `ec-p256` gives P-384 in 2.5.4 (0d) | None |
+| Certificate keys | `ec-p256`, `ec-p384`, `ed25519` only; `ec-p256` gave P-384 in 2.5.4 (0d) | None |
 | `--reuse-key` | Whatever rcgen can load, including RSA, but not ML-DSA. Phase 2 must keep that | It does not mention RSA |
 | Account keys | ES256, ES384, ES512, RSA 2048/4096, Ed25519 only | None |
 | CLI, config, docs | No post-quantum references | None |
 | TLS key exchange | X25519MLKEM768 offered first, classical fallback | Not on MIPS: the `ring` provider has no ML-KEM or ML-DSA [source] |
 | TLS server certificates | ML-DSA-44/65/87 verified | Confirmed by a live handshake [ran]. Not with `--insecure`, and not on MIPS |
-| No custom `CryptoProvider` | True | This is also why the MIPS dependency set panics (0a) |
+| No custom `CryptoProvider` | True for 2.5.4 | This is also why the MIPS binaries crashed (0a) |
 
 Two of its conclusions are **not** adopted:
 
@@ -81,7 +82,7 @@ It does not cover MTCs, profiles, renewal or the phase 0 bugs.
 
 | Phase | Delivers | Needs |
 |---|---|---|
-| 0 | Fixes for five existing bugs, P-384 default | none |
+| 0 | **Done in 2.5.5.** Fixes for five existing bugs, P-384 default | none |
 | 1 | PEM parsing by label, profile warnings | none |
 | 2 | ML-DSA core and certificate keys | 0 |
 | 3 | MTC download, properties, landmark certificates, renewal | 1, 2 |
@@ -92,103 +93,31 @@ Let's Encrypt aims for early February 2027 with no firm date. Phases 0 to 3 are 
 
 ---
 
-## Phase 0: existing bugs that block this work
+## Phase 0: done in 2.5.5
 
-### 0a. The MIPS dependency set panics on first network use
+Do not implement anything here. `CHANGELOG.md` describes the fixes; this is what the later phases build on.
 
-`release-mips.yaml` switches reqwest to `rustls-no-provider`, but nothing in `src/` installs a provider. A host build with those same dependencies panics with "No rustls crypto provider is configured"; `--version` still works. [ran] Not run on MIPS hardware, but the cause is not architecture-specific, so assume the current MIPS releases are affected.
-
-**Change**
-- `Cargo.toml` [ran]:
-  ```toml
-  [features]
-  default    = ["tls-aws-lc"]
-  tls-aws-lc = ["reqwest/rustls", "rustls/aws_lc_rs", "hickory-resolver/dnssec-aws-lc-rs"]
-  tls-ring   = ["rustls/ring", "hickory-resolver/dnssec-ring"]
-  ```
-  Base dependencies: reqwest with `rustls-no-provider,http2,json`; hickory with `tokio,system-config`; `rustls = { version = "0.23", default-features = false, features = ["std","tls12"] }`.
-- In `build_http_client` (`src/client/http_transport.rs`, the only `reqwest::Client::builder()` in `src/`), first call `install_default()` on the aws-lc provider if `tls-aws-lc` is on, else on ring. Ignore its error: it means a provider is already installed. No new module. With neither feature, use `compile_error!`.
-- With both features on (`--all-features` in CI), aws-lc wins. This compiles. [ran]
-- `release-mips.yaml`: delete the Python patch step, build with `--no-default-features --features tls-ring`, keep the pinned nightly, and update the header comment. The `tag` input can check out tags that have no `tls-ring` feature: add a step that fails with "tag predates tls-ring; MIPS rebuild not supported". Rebuilding them with the old patch would only produce binaries with this panic.
-
-| Test | Kind | Pass condition |
+| # | Result | Where |
 |---|---|---|
-| Both MIPS builds | manual, once the branch is pushed with the user's approval | `gh workflow run release-mips.yaml --ref <branch>` passes. Repeat in phase 2. A run without a tag publishes nothing |
-| Whole unit suite with `--no-default-features --features tls-ring` | new CI job | Passes (prototype: 250 passed [ran]) |
-| Pebble suite with that binary, `ACME_TEST_RING=1` | same CI job | Issues a certificate. **Regression** |
-| `aws-lc` absent from the ring dependency tree | same CI job | `cargo tree --no-default-features --features tls-ring -i aws-lc-rs` fails with "did not match any packages" (exit 101) [ran] |
+| 0a | The features `tls-aws-lc` (default) and `tls-ring` select the TLS provider. The MIPS releases and the CI job `test-tls-ring` use `tls-ring` | `Cargo.toml`, `src/client/http_transport.rs` |
+| 0b | A renewal replaces the key without `--force`. Both output paths are checked before ordering (`check_outputs`). Key and certificate are saved together (`persist_pair`), and the old pair is restored on failure. After `alreadyReplaced`, the client orders once more without `replaces` | `src/handlers/run_flow/` |
+| 0c | `csr_common_name` picks the first DNS name of at most 64 bytes, otherwise there is no CN | `src/csr.rs` |
+| 0d | `ec-p256` creates P-256 keys again. Never use `KeyPair::generate()` for a certificate key | `src/csr.rs` |
+| 0e | A directory without `revokeCert` is accepted | `src/types.rs` |
+| 0f | The default certificate key is P-384 (D1) | `src/defaults/run.rs` |
 
-### 0b. Renewal without `--force` orders a certificate, then discards it
+### What changed since this plan was written
 
-`persist_private_key` refuses to overwrite the key unless `--force` is set, and runs after issuance. The README cron example has no `--force`. Reproduced: the CA issued a second certificate, the client exited with an error, and the old certificate stayed. [ran] Repeated runs would use up rate limits. The comment in `preflight::run` shows overwriting on renewal was intended.
+Phases 1 to 5 were written for 2.5.4. Where they differ from the code, the code is right.
 
-**Change:** in `run`, allow the overwrite when `cert_output` already existed at the start and the decision is `Renew` or `Reissue`. Record this in `RunContext` (for example `replacing_existing: bool`). Fresh issuance and `finalize` keep the refusal.
-
-More changes, so that a failed write neither breaks the pair on disk nor wastes a certificate on every run:
-- Before `newOrder`, when this run will write a key: refuse a symlinked key path (`write_secret_file` does, but only after issuance); refuse a path that resolves to the account key (`paths_resolve_same`); and create and remove a temporary file in the key's directory. A key that is itself a bind-mounted file cannot be replaced by rename; document it as unsupported without `--reuse-key`.
-- Before `newOrder`, check that `--cert-output` can be written: open an existing file for writing without truncating it; for a new file, create and remove a temporary file in its directory. For both outputs, create a missing parent directory first, as `write_secret_file` does today.
-- Keep today's write order: key, then `cert.pem` in place. A crash between them leaves the old, still due certificate, so the next run repairs the pair. The reverse order would leave a fresh certificate that later runs skip. Before writing, keep the old key (in `Zeroizing`) and old certificate in memory. If the certificate write fails and there was an old pair, write both back. If there was none, keep the new key and print the full recovery command: `download-cert` with the certificate URL, `--directory`, `--account-key`, `--account-url`, and `--output` set to the `--cert-output` path. Return the error either way.
-- **Recover from `alreadyReplaced`.** With `--ari`, the order names the old certificate in `replaces`. Once the CA has issued or is processing a replacement, it answers later orders with HTTP 409 `alreadyReplaced` (RFC 9773 §5; Boulder does this [source]). The client does not handle it, so after a lost certificate every `--ari` run fails until the old one expires, also after upgrading to this fix. In `order_step::place`, if `new_order_replacing` fails with that error type, warn and order **once** more without `replaces`. Return any other error as today. Detect the type in `src/client/acme.rs` before `ensure_success`, which flattens it to text; `lookup_account` shows the pattern. Add an `AlreadyReplaced` variant to `AcmeErrorType`. The retry loses the ARI rate-limit exemption.
-
-The README's `--force` row and the comment in `preflight::run` must describe the new overwrite rule. Do not require the existing key to match the old certificate: after a crash it does not, and the next run must still repair the pair.
-
-Extend `test_support.rs` here so a `Route` can return a sequence of responses.
-
-| Test | Kind | Pass condition |
-|---|---|---|
-| `renewal_overwrites_existing_key_without_force` | mock | Key file replaced; certificate file equals the served one. **Regression** (the mock cannot sign the client's random key, so TC-89 checks the match) |
-| `symlinked_key_refused_before_order` | mock | Error; no `newOrder` |
-| `unwritable_cert_output_refused_before_order` | mock | `--cert-output` is a directory: error, no `newOrder` |
-| `failed_cert_write_restores_old_pair` | unit | Write step called with a failing writer: old key and certificate back on disk |
-| `fresh_issue_failed_cert_write_keeps_key` | unit | New key kept; error contains the recovery command |
-| `already_replaced_retries_without_replaces` | mock | 409, then a second `newOrder` without `replaces` issues; a second 409 or another error is returned. **Regression** |
-| `unwritable_key_dir_refused_before_order` | mock | Parent of `--key-output` is a file: error, no `newOrder` |
-| `missing_output_dir_is_created` | mock | Both outputs in a new directory: issues, as today |
-| `account_key_as_key_output_refused` | mock | Error, no `newOrder`; account key unchanged |
-| `fresh_issue_still_refuses_existing_key` | mock | Error before any `newOrder` |
-| TC-89 | Pebble | Issue, then `--days 9999` without `--force`: serial changes, key matches certificate |
-
-### 0c. An IP address in the common name
-
-`build_csr_with_keypair` copies the first name into the CN. Boulder rejects any CSR with an IP address there. [source]
-
-**Change:** one shared helper `csr_common_name(domains) -> Option<&str>`: the first DNS name of at most 64 bytes, otherwise no CN. Use it for rcgen and, in phase 2, ML-DSA. The CN otherwise keeps today's value.
-
-| Test | Kind | Pass condition |
-|---|---|---|
-| `csr_ip_only_has_empty_subject` | unit | No CN; IP in SAN. **Regression** |
-| `csr_ip_then_dns_uses_dns_cn` | unit | CN is the DNS name |
-| `csr_long_first_name_skipped` | unit | No CN over 64 bytes |
-| TC-90 | Pebble | IP-only order issues (empty subject accepted for an ML-DSA CSR [ran]) |
-
-### 0d. `ec-p256` produces P-384 keys in 2.5.4
-
-`generate_csr` maps `EcP256` to `rcgen::KeyPair::generate()`. rcgen 0.14.12 changed that default to P-384; 0.14.10, used by 2.5.3, gave P-256. [ran] So in 2.5.4 both the documented default and an explicit `ec-p256` give P-384. This is a one-line fix. Release it together with 0f: on its own it would move default users from P-384 back to P-256, and 0f would move them again.
-
-**Change:** `EcP256 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)`. Never use `generate()`. Name 2.5.4 as affected in the changelog.
-
-| Test | Kind | Pass condition |
-|---|---|---|
-| `cert_key_curve_matches_option` | unit | The CSR's public key is P-256, P-384 or Ed25519 as requested. **Regression** |
-
-### 0e. A directory without `revokeCert` is refused
-
-`Directory.revoke_cert` is a required field, so the client fails with "missing field `revokeCert`" on the public MTC test server used in 3f. [ran]
-
-**Change:** make it `Option<Url>`. Only `revoke-cert` needs it, and reports clearly when it is missing.
-
-| Test | Kind | Pass condition |
-|---|---|---|
-| `directory_without_revoke_cert` | mock | `run` works; `revoke-cert` gives a clear error. **Regression** |
-
-### 0f. P-384 default (D1)
-
-A separate small PR. Change `defaults::run::CERT_KEY_ALGORITHM`; the CLI and config display both read it. Then fix the tests and documents that name `ec-p256` as the default. Record it in the changelog as a behaviour change: some old devices support only P-256. For 2.5.4 users the key type does not change, because of 0d.
-
-| Test | Kind | Pass condition |
-|---|---|---|
-| `default_cert_key_is_p384` | unit | CLI and config display agree |
-| `explicit_p256_still_works` | unit | P-256 CSR (needs 0d) |
+- **Reading certificates:** `public_key::read_first_certificate` already does what `leaf_der` in step 1a of phase 1 was meant to do, in all five functions, and `pem_to_der` is gone. Do not add `leaf_der`; only its tests with a properties block in front are missing.
+- **Saving:** write the extra files of phase 3 only after `persist_pair` has succeeded. They must never trigger a restore of the old pair.
+- **Landmark step (3d):** it runs before `check_outputs`, so it must check its own paths with the path guard, which has no override.
+- **Lock and leftovers:** `run` holds a lock from before the order until both files are saved, and keeps the new key once the CSR was sent. Encrypt a new ML-DSA key before it is first written, as for the other types.
+- **`--reuse-key`** refuses the account key, so the ML-DSA tests need a separate key file.
+- **Mock server:** repeated routes are served in sequence, and `flow_tests.rs` runs whole flows, also with a chosen certificate reply (`Flow::with_download`). Recording request headers and delaying a reply are missing.
+- **Lints:** private items need documentation, and a duplicate crate version fails Clippy and `cargo deny`. The 12 packages of phase 2 add none. [ran]
+- **Layout:** there are no `mod.rs` files. Declare modules in `src/main.rs` or `src/handlers/run_flow.rs`.
 
 ---
 
@@ -497,7 +426,7 @@ acme-client-rs --directory https://localhost:18443/dir --insecure --require-pq-t
 | Item | How to settle it |
 |---|---|
 | Let's Encrypt's production MTC profile name, lifetime and key policy | Check the production directory at launch. Staging offers `mtcshortlived`: 6 days, ML-DSA-44 keys only [source] |
-| MIPS binary at runtime | Run a phase 0 build on a device or in emulation |
+| Real MIPS device | The 2.5.5 builds of both byte orders work under qemu-user [ran]. Try one on a device, and repeat both in phase 2 |
 | Renewal hints for MTCs | Watch for an ARI update; 3e is a stopgap |
 | `ml-dsa` audit status | Recheck before release |
 | MIPS binary size | Compare before and after phase 2 |
