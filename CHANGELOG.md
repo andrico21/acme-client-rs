@@ -94,8 +94,8 @@ are documented only in git history and GitHub releases.
   - If `run` was killed, the next run repairs the files and renews without
     `--force`.
   - If a second run starts while the first one saves the same files, it stops
-    and changes nothing. This needs file locks, so it does not work on Windows
-    and on some network filesystems.
+    and changes nothing. Where file locks are not supported, such as on Windows
+    and some network filesystems, it continues without this protection.
   - A first issuance has no old pair. If saving fails, the new key is kept and
     the error shows how to get the certificate. If it was killed, the next run
     can need `--force`.

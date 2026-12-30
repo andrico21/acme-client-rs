@@ -6,13 +6,14 @@
 
 use core::fmt::Write as _;
 use core::str;
-use std::fs::{self, TryLockError};
+use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use sha2::{Digest as _, Sha256};
 
+use super::run_lock::{self, RunLock};
 use crate::fs_secure;
 use crate::public_key::{self, PublicKey};
 
@@ -37,11 +38,16 @@ enum Backup {
     CutOff,
 }
 
-/// Where the backup of the private key at `key` is kept: next to it, under a
-/// short name that is different for every key file in the directory.
+/// Where the backup of the private key at `key` is kept.
 pub(super) fn path_for(key: &Path) -> PathBuf {
+    hidden_path(key, "old")
+}
+
+/// The path of a hidden file next to `key`. Its name is short and different
+/// for every `purpose` and every key file in the directory.
+pub(super) fn hidden_path(key: &Path, purpose: &str) -> PathBuf {
     let digest = Sha256::digest(key.file_name().unwrap_or_default().as_encoded_bytes());
-    let mut name = ".acme-old.".to_owned();
+    let mut name = format!(".acme-{purpose}.");
     for byte in digest.iter().take(8) {
         write!(name, "{byte:02x}").unwrap_or_default();
     }
@@ -53,42 +59,13 @@ pub(super) fn exists(key: &Path) -> bool {
     fs::symlink_metadata(path_for(key)).is_ok()
 }
 
-/// Lock the old private key `file`, so that a second run does not take the
-/// backup of a running one for a leftover. The lock ends when the returned
-/// file is closed, also if the process is killed.
-///
-/// Returns `None` if the file cannot be locked: not every filesystem supports
-/// it, and on Windows a lock would keep other programs from reading the key.
-///
-/// # Errors
-///
-/// Fails if another run holds the lock.
-fn lock(file: &Path) -> Result<Option<fs::File>> {
-    let is_file = fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file());
-    if cfg!(windows) || !is_file {
-        return Ok(None);
-    }
-    let Ok(handle) = fs::File::open(file) else {
-        return Ok(None);
-    };
-    match handle.try_lock() {
-        Ok(()) => Ok(Some(handle)),
-        Err(TryLockError::Error(_)) => Ok(None),
-        Err(TryLockError::WouldBlock) => bail!(
-            "another run is saving a certificate and its key right now, and it uses {}; try \
-             again when it is finished",
-            file.display()
-        ),
-    }
-}
-
 /// The old key while a run saves the new files.
 #[derive(Debug)]
 pub(super) struct OldKey {
     /// Whether this run made the backup.
     is_backed_up: bool,
     /// Keeps other runs away from the backup.
-    _lock: Option<fs::File>,
+    _lock: Option<RunLock>,
 }
 
 impl OldKey {
@@ -108,10 +85,8 @@ impl OldKey {
 /// saving its files.
 pub(super) fn create(key: &Path) -> Result<OldKey> {
     let backup = path_for(key);
-    let has_backup = exists(key);
-    // The lock belongs to the file, so it stays when the name changes.
-    let lock = lock(if has_backup { &backup } else { key })?;
-    if has_backup || fs::symlink_metadata(key).is_err() {
+    let lock = run_lock::acquire(key)?;
+    if exists(key) || fs::symlink_metadata(key).is_err() {
         return Ok(OldKey {
             is_backed_up: false,
             _lock: lock,
@@ -188,7 +163,7 @@ pub(super) fn settle(
     force: bool,
 ) -> Result<LastRun> {
     let backup = path_for(key);
-    let _lock = lock(&backup)?;
+    let _lock = run_lock::acquire(key)?;
     match explain(&backup, key, cert, password) {
         Ok(Backup::CutOff) => {
             tracing::warn!(
