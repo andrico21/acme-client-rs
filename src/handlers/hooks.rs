@@ -11,8 +11,8 @@
 //! stripped before spawn so user-supplied scripts never see credentials
 //! they did not ask for.
 //!
-//! Cleanup variants come in two failure modes. See each fn's doc-comment
-//! for when to pick which.
+//! The DNS cleanup variant logs each failure and names the TXT record that
+//! may still exist.
 
 use std::path::Path;
 use std::process;
@@ -220,7 +220,7 @@ pub(crate) async fn run_hook(
 /// it does not exit within [`HOOK_TIMEOUT`] (300 seconds) — or if the hook
 /// does not exit successfully (non-zero exit code or signal).
 // NOT cancel-safe: dropping after spawn may leak DNS record if hook had
-// already mutated remote state. Pair with run_dns_hook_cleanup_* on error.
+// already mutated remote state. Pair with run_dns_hook_cleanup_logged on error.
 pub(crate) async fn run_dns_hook_create(
     hook: &Path,
     domain: &DnsName,
@@ -247,7 +247,7 @@ pub(crate) async fn run_dns_hook_create(
 }
 
 /// Invoke a DNS hook to delete a previously-created DNS-01 TXT record,
-/// logging any failure as a warning.
+/// logging any failure as a warning that names the record that may remain.
 ///
 /// Errors are intentionally non-fatal:
 /// callers are usually already on an error path (challenge timed out,
@@ -262,52 +262,33 @@ pub(crate) async fn run_dns_hook_cleanup_logged(
     txt_value: &str,
     unsafe_hooks: bool,
 ) {
-    let mut cmd = match new_async_hook_command(hook, unsafe_hooks) {
-        Ok(cmd) => cmd,
-        Err(error) => {
-            tracing::warn!("DNS hook (cleanup) skipped: {error}");
-            return;
+    let failure = match new_async_hook_command(hook, unsafe_hooks) {
+        Ok(mut cmd) => {
+            let _: &mut Command = cmd
+                .env("ACME_DOMAIN", domain.as_str())
+                .env("ACME_TXT_NAME", txt_name.as_str())
+                .env("ACME_TXT_VALUE", txt_value)
+                .env("ACME_ACTION", "cleanup");
+            match timeout(HOOK_TIMEOUT, cmd.status()).await {
+                Ok(Ok(status)) if status.success() => None,
+                Ok(Ok(status)) => Some(format!("DNS hook (cleanup) exited with {status}")),
+                Ok(Err(error)) => Some(format!("DNS hook (cleanup) failed: {error}")),
+                Err(_) => Some(format!(
+                    "DNS hook (cleanup) timed out after {}s",
+                    HOOK_TIMEOUT.as_secs()
+                )),
+            }
         }
+        Err(error) => Some(format!("DNS hook (cleanup) skipped: {error}")),
     };
-    let _: &mut Command = cmd
-        .env("ACME_DOMAIN", domain.as_str())
-        .env("ACME_TXT_NAME", txt_name.as_str())
-        .env("ACME_TXT_VALUE", txt_value)
-        .env("ACME_ACTION", "cleanup");
-    match timeout(HOOK_TIMEOUT, cmd.status()).await {
-        Ok(Ok(status)) if !status.success() => {
-            tracing::warn!("DNS hook (cleanup) exited with {status}");
-        }
-        Ok(Err(error)) => tracing::warn!("DNS hook (cleanup) failed: {error}"),
-        Err(_) => tracing::warn!(
-            "DNS hook (cleanup) timed out after {}s",
-            HOOK_TIMEOUT.as_secs()
-        ),
-        Ok(_) => {}
+    if let Some(message) = failure {
+        tracing::warn!(
+            "{message}. The record {} with value {} may still exist; check it at your DNS \
+             provider and delete it if it does.",
+            txt_name.as_str(),
+            txt_value,
+        );
     }
-}
-
-/// Best-effort DNS cleanup hook that does not log.
-///
-/// For parallel-DNS rollback paths, where a failure is followed by
-/// `anyhow::bail!` anyway. Use [`run_dns_hook_cleanup_logged`] elsewhere.
-// NOT cancel-safe: drop leaves orphaned child; DNS record may persist.
-pub(crate) async fn run_dns_hook_cleanup_silent(
-    hook: &Path,
-    domain: &DnsName,
-    txt_name: &DnsName,
-    txt_value: &str,
-    unsafe_hooks: bool,
-) {
-    let Ok(mut cmd) = new_async_hook_command(hook, unsafe_hooks) else {
-        return;
-    };
-    let _: &mut Command = cmd
-        .env("ACME_DOMAIN", domain.as_str())
-        .env("ACME_TXT_NAME", txt_name.as_str())
-        .env("ACME_TXT_VALUE", txt_value)
-        .env("ACME_ACTION", "cleanup");
-    let _unused = timeout(HOOK_TIMEOUT, cmd.status()).await;
 }
 
 #[cfg(test)]

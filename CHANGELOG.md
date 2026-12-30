@@ -29,6 +29,9 @@ are documented only in git history and GitHub releases.
 
 ### Fixed
 
+- **A failing DNS cleanup hook was not reported** when validation failed, a
+  later record could not be created, or the run was interrupted. The client now
+  warns and names the TXT record that may still exist.
 - Commands that load an unencrypted account key with a password now warn that
   the key is NOT encrypted and the password is ignored, and show how to
   encrypt it in place without changing the account:

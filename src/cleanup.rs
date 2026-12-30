@@ -23,6 +23,7 @@
 
 use crate::handlers::hooks;
 use alloc::sync::Arc;
+use anyhow::{Context as _, bail, ensure};
 use core::mem;
 use core::time::Duration;
 use std::path::PathBuf;
@@ -145,9 +146,10 @@ impl CleanupRegistry {
         self.lock_recover().actions.len()
     }
 
-    /// Synchronously execute every registered action. Errors are swallowed —
-    /// cleanup is best-effort by design (the original record may already be
-    /// gone, the hook may exit non-zero, etc.).
+    /// Synchronously execute every registered action. Failures are logged and
+    /// do not stop the remaining actions — cleanup is best-effort by design
+    /// (the original record may already be gone, the hook may exit non-zero,
+    /// etc.).
     ///
     /// `unsafe_hooks` mirrors the CLI/config flag of the same name and is
     /// threaded through rather than stored on [`CleanupAction`]: it is
@@ -164,11 +166,12 @@ impl CleanupRegistry {
     }
 }
 
-/// Executes one cleanup action synchronously, swallowing errors rather than
+/// Executes one cleanup action synchronously, logging errors rather than
 /// returning them.
 ///
-/// File-removal, hook-validation, spawn, wait, and timeout failures are logged;
-/// a hook's non-zero exit status is ignored.
+/// File-removal, hook-validation, spawn, wait, timeout, and non-zero-exit
+/// failures are logged. A failing DNS cleanup hook warning names the TXT record
+/// that may still exist.
 ///
 /// `unsafe_hooks` is passed to [`hooks::new_sync_hook_command`] for DNS record cleanup.
 fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
@@ -203,7 +206,16 @@ fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
                 .env("ACME_TXT_NAME", txt_name.as_str())
                 .env("ACME_TXT_VALUE", txt_value)
                 .env("ACME_ACTION", "cleanup");
-            run_hook_bounded(&mut cmd, defaults::hooks::HOOK_TIMEOUT);
+            if let Err(error) = run_hook_bounded(&mut cmd, defaults::hooks::HOOK_TIMEOUT) {
+                tracing::warn!(
+                    "DNS cleanup hook {} failed for {}: {error:#}. The record {} with value {} \
+                     may still exist; check it at your DNS provider and delete it if it does.",
+                    hook.display(),
+                    domain.as_str(),
+                    txt_name.as_str(),
+                    txt_value,
+                );
+            }
         }
         CleanupAction::ServerTask(handle) => {
             handle.abort();
@@ -213,38 +225,34 @@ fn run_one(action: &CleanupAction, unsafe_hooks: bool) {
 
 /// Spawn `cmd` and wait at most `timeout` for it to exit.
 ///
-/// If the deadline
-/// passes, kill the child and reap it; if spawn or wait fails, log and
-/// continue. Synchronous by design: it runs from the registry drain, which
-/// happens either outside the runtime after a Ctrl-C or on a runtime thread
-/// from the top-level error path. In the latter case it blocks that thread
-/// for the duration of the hook, which is acceptable at process exit.
-fn run_hook_bounded(cmd: &mut Command, timeout: Duration) {
-    let mut child = match cmd.spawn() {
-        Ok(spawned) => spawned,
-        Err(error) => {
-            tracing::warn!("cleanup hook failed to spawn: {error}");
-            return;
-        }
-    };
+/// If the deadline passes, kill the child and reap it. Synchronous by design:
+/// it runs from the registry drain, which happens either outside the runtime
+/// after a Ctrl-C or on a runtime thread from the top-level error path. In the
+/// latter case it blocks that thread for the duration of the hook, which is
+/// acceptable at process exit.
+///
+/// # Errors
+///
+/// Fails if the hook cannot be started, waiting for it fails, it exits with a
+/// non-success status, or it does not exit within `timeout`.
+fn run_hook_bounded(cmd: &mut Command, timeout: Duration) -> anyhow::Result<()> {
+    let mut child = cmd.spawn().context("failed to start cleanup hook")?;
     let started = Instant::now();
     loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) => {
-                if started.elapsed() >= timeout {
-                    tracing::warn!("cleanup hook exceeded timeout {timeout:?}; killing child");
-                    drop(child.kill());
-                    drop(child.wait());
-                    return;
-                }
-                thread::sleep(Duration::from_millis(100));
+        let Some(status) = child
+            .try_wait()
+            .context("failed to wait for cleanup hook")?
+        else {
+            if started.elapsed() >= timeout {
+                drop(child.kill());
+                drop(child.wait());
+                bail!("cleanup hook timed out after {timeout:?}");
             }
-            Err(error) => {
-                tracing::warn!("cleanup hook wait failed: {error}");
-                return;
-            }
-        }
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        ensure!(status.success(), "cleanup hook exited with {status}");
+        return Ok(());
     }
 }
 
@@ -263,11 +271,15 @@ mod tests {
     )]
 
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::test_support::CapturedLog;
     use core::panic::AssertUnwindSafe;
     use std::fs;
     use std::fs::File;
     use std::io::Write as _;
     use std::panic::catch_unwind;
+    #[cfg(target_os = "linux")]
+    use tracing::subscriber;
 
     #[test]
     fn run_all_sync_removes_http_challenge_file() -> anyhow::Result<()> {
@@ -442,11 +454,49 @@ mod tests {
         let start = Instant::now();
         let mut cmd = Command::new("sleep");
         let _: &mut Command = cmd.arg("60");
-        run_hook_bounded(&mut cmd, Duration::from_secs(1));
+        let err = run_hook_bounded(&mut cmd, Duration::from_secs(1))
+            .expect_err("a hung hook must be an error");
+        assert!(format!("{err:#}").contains("timed out"), "{err:#}");
         let elapsed = start.elapsed();
         assert!(
             elapsed < Duration::from_secs(5),
             "hung hook must be killed at the deadline, took {elapsed:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_hook_bounded_reports_a_failing_hook() {
+        let err = run_hook_bounded(&mut Command::new("false"), Duration::from_secs(5))
+            .expect_err("a non-zero exit must be an error");
+        assert!(format!("{err:#}").contains("exit status: 1"), "{err:#}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_hook_bounded_accepts_a_successful_hook() -> anyhow::Result<()> {
+        run_hook_bounded(&mut Command::new("true"), Duration::from_secs(5))
+    }
+
+    /// The record name alone is ambiguous: `example.com` and `*.example.com`
+    /// share it, so the warning must show the value too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failing_cleanup_hook_names_the_record_once() -> anyhow::Result<()> {
+        let registry = CleanupRegistry::new();
+        let _handle = registry.register(CleanupAction::DnsRecord {
+            hook: PathBuf::from("/bin/false"),
+            domain: DnsName::parse("example.com")?,
+            txt_name: DnsName::parse_record_name("_acme-challenge.example.com")?,
+            txt_value: "the-txt-value".to_owned(),
+        });
+        let log = CapturedLog::default();
+        subscriber::with_default(log.subscriber(), || registry.run_all_sync(true));
+        let warnings = log.lines_with("exit status: 1")?;
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let warning = warnings.first().expect("one warning");
+        assert!(warning.contains("_acme-challenge.example.com"), "{warning}");
+        assert!(warning.contains("the-txt-value"), "{warning}");
+        Ok(())
     }
 }

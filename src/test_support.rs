@@ -12,6 +12,12 @@
 use alloc::sync::Arc;
 use anyhow::{Context as _, Result, anyhow, bail};
 use core::str;
+#[cfg(unix)]
+use std::io;
+#[cfg(unix)]
+use std::path::Path;
+#[cfg(unix)]
+use std::process::Command;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -204,4 +210,61 @@ pub(crate) fn collect_captured(
         .lock()
         .map_err(|_guard| anyhow!("poisoned"))?
         .clone())
+}
+
+/// The log lines that a test produces on its own thread.
+#[cfg(unix)]
+#[derive(Clone, Default)]
+pub(crate) struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+#[cfg(unix)]
+impl CapturedLog {
+    pub(crate) fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + use<> {
+        let log = self.clone();
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || log.clone())
+            .finish()
+    }
+
+    /// The logged lines that contain `needle`.
+    pub(crate) fn lines_with(&self, needle: &str) -> Result<Vec<String>> {
+        let bytes = self.0.lock().map_err(|_guard| anyhow!("poisoned"))?;
+        Ok(str::from_utf8(&bytes)?
+            .lines()
+            .filter(|line| line.contains(needle))
+            .map(str::to_owned)
+            .collect())
+    }
+}
+
+#[cfg(unix)]
+impl io::Write for CapturedLog {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_guard| io::Error::other("poisoned"))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Write an executable hook script.
+///
+/// A child process writes it. If this process did, a test that forks at the
+/// same moment could keep the file open, and running it would fail with
+/// "Text file busy".
+#[cfg(unix)]
+pub(crate) fn write_hook(path: &Path, script: &str) -> Result<()> {
+    let status = Command::new("sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .arg(script)
+        .status()?;
+    anyhow::ensure!(status.success(), "could not write the hook: {status}");
+    Ok(())
 }
