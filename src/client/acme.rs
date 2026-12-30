@@ -307,7 +307,6 @@ impl AcmeClient {
             ("newNonce", directory.new_nonce.as_str()),
             ("newAccount", directory.new_account.as_str()),
             ("newOrder", directory.new_order.as_str()),
-            ("revokeCert", directory.revoke_cert.as_str()),
             ("keyChange", directory.key_change.as_str()),
         ] {
             validate_acme_url(url, tls, network)
@@ -316,6 +315,10 @@ impl AcmeClient {
         if let Some(u) = directory.new_authz.as_ref() {
             validate_acme_url(u.as_str(), tls, network)
                 .with_context(|| "ACME directory advertises invalid newAuthz URL".to_owned())?;
+        }
+        if let Some(u) = directory.revoke_cert.as_ref() {
+            validate_acme_url(u.as_str(), tls, network)
+                .with_context(|| "ACME directory advertises invalid revokeCert URL".to_owned())?;
         }
         if let Some(u) = directory.renewal_info.as_ref() {
             validate_acme_url(u.as_str(), tls, network)
@@ -741,6 +744,10 @@ impl AcmeClient {
         cert_der: &[u8],
         reason: Option<u8>,
     ) -> Result<()> {
+        let revoke_url = self.directory.revoke_cert.as_ref().context(
+            "this ACME server does not offer certificate revocation \
+             (its directory has no revokeCert URL)",
+        )?;
         info!("Revoking certificate");
         let payload = serde_json::to_string(&RevokeCertRequest {
             certificate: URL_SAFE_NO_PAD.encode(cert_der),
@@ -748,11 +755,7 @@ impl AcmeClient {
         })?;
         let resp = self
             .transport
-            .signed_request(
-                &self.directory.revoke_cert,
-                &self.directory.new_nonce,
-                &payload,
-            )
+            .signed_request(revoke_url, &self.directory.new_nonce, &payload)
             .await?;
         resp.ensure_success()?;
         Ok(())
@@ -964,6 +967,44 @@ mod regression_tests {
                 body: br#"{"status":"valid"}"#.to_vec(),
             },
         ]
+    }
+
+    /// Some CAs offer no revocation, so their directory has no `revokeCert`.
+    #[tokio::test]
+    async fn directory_without_revoke_cert() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let mut routes = account_routes(port, false);
+        let mut directory: serde_json::Value =
+            serde_json::from_slice(&directory_json(port, false))?;
+        directory
+            .as_object_mut()
+            .ok_or_else(|| anyhow!("directory is an object"))?
+            .remove("revokeCert");
+        routes
+            .first_mut()
+            .ok_or_else(|| anyhow!("directory route"))?
+            .body = serde_json::to_vec(&directory)?;
+        let captured = spawn_mock(listener, routes);
+
+        let mut client = build_client(port).await?;
+        client.create_account(None, true, None).await?;
+        let requests_before = collect_captured(&captured)?.len();
+        let err = client
+            .revoke_certificate(b"any", None)
+            .await
+            .err()
+            .ok_or_else(|| anyhow!("revocation must fail"))?;
+        assert!(
+            format!("{err:#}").contains("does not offer certificate revocation"),
+            "{err:#}"
+        );
+        assert_eq!(
+            collect_captured(&captured)?.len(),
+            requests_before,
+            "no request may be sent"
+        );
+        Ok(())
     }
 
     // ── T1 ──────────────────────────────────────────────────────────────
