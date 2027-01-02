@@ -1,7 +1,7 @@
 //! Synchronous URL + identifier validators applied at every ingress
 //! (CLI args, server-returned URLs in Directory/Order/Authorization).
 //!
-//! See module-level SSRF documentation in `client/mod.rs` for how this
+//! See module-level SSRF documentation in `client.rs` for how this
 //! layer composes with the connect-time `SsrfSafeResolver`.
 
 use anyhow::{Context as _, Result, bail};

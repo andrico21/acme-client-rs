@@ -551,9 +551,6 @@ fn apply_run_account_and_persistence(
     cfg_run: &config::RunConfig,
     config_mode: bool,
 ) -> Result<()> {
-    // NB: this file imports only `anyhow::{Context, Result}` (:29) and does
-    // not import `KeyAlgorithm` or the `ValueEnum` trait — hence the
-    // fully-qualified paths.
     let parsed: Option<KeyAlgorithm> = cfg_run
         .account_key_algorithm
         .as_deref()
