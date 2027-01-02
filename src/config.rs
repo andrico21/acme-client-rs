@@ -147,8 +147,15 @@ impl Config {
         let content = fs::read_to_string(path)
             .await
             .with_context(|| format!("failed to read config file: {}", path.display()))?;
-        let config: Self = toml::from_str(&content)
-            .with_context(|| format!("failed to parse config file: {}", path.display()))?;
+        let config: Self = toml::from_str(&content).map_err(|error| {
+            let place = error.span().map_or_else(String::new, |span| {
+                format!(" at line {}", line_of(&content, span.start))
+            });
+            anyhow::anyhow!(
+                "failed to parse config file {}{place}; check the syntax, the key names and the types of the values there",
+                path.display()
+            )
+        })?;
         Ok(config)
     }
 
@@ -161,6 +168,13 @@ impl Config {
     }
 }
 
+/// The 1-based line number of byte `offset` in `text`.
+fn line_of(text: &str, offset: usize) -> usize {
+    text.get(..offset)
+        .map_or(0, |head| head.matches('\n').count())
+        .saturating_add(1)
+}
+
 // ── Self-documented template ────────────────────────────────────────────────
 
 /// Return a fully commented TOML config template.
@@ -171,10 +185,42 @@ pub(crate) const fn generate_template() -> &'static str {
 #[cfg(test)]
 mod tests {
     #![expect(
+        clippy::missing_errors_doc,
         clippy::missing_panics_doc,
+        clippy::panic_in_result_fn,
         reason = "a test fails by panicking and has no published docs"
     )]
     use super::*;
+    use anyhow::bail;
+    use std::fs::write;
+
+    /// A broken line that holds a secret is not echoed.
+    #[tokio::test]
+    async fn parse_error_hides_a_broken_secret_line() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        write(&path, "[run]\neab_hmac_key = \"SECRETVALUE123\n")?;
+        let Err(error) = Config::load(&path).await else {
+            bail!("a broken config was loaded");
+        };
+        let text = format!("{error:#}");
+        assert!(!text.contains("SECRETVALUE123"), "{text}");
+        assert!(text.contains("line 2"), "{text}");
+        Ok(())
+    }
+
+    /// A value of the wrong type is not echoed.
+    #[tokio::test]
+    async fn type_error_hides_the_value() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        write(&path, "[global]\ninsecure = \"SECRETVALUE123\"\n")?;
+        let Err(error) = Config::load(&path).await else {
+            bail!("a wrong type was loaded");
+        };
+        assert!(!format!("{error:#}").contains("SECRETVALUE123"));
+        Ok(())
+    }
 
     /// SEC-07 regression: Debug-formatting a populated config must NOT leak
     /// the EAB HMAC secret. `SecretString` redacts itself in Debug output.
