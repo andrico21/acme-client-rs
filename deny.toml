@@ -1,7 +1,13 @@
 # https://embarkstudios.github.io/cargo-deny/
 
+[graph]
+all-features = true
+
 [advisories]
 version = 2
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
 
 [licenses]
 version = 2
