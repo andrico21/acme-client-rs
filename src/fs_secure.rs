@@ -667,14 +667,17 @@ const fn fsync_dir(_dir: &Path) -> io::Result<()> {
 /// this client took ownership of it, so we must enforce the secret-file
 /// mode every run, not only when we write.
 ///
+/// A symlink is left alone with a warning, so the mode of its target is never
+/// changed.
+///
 /// On non-Unix platforms this is a documented no-op (Windows ACLs are
 /// out of scope for this client, mirroring `write_secret_file`).
 ///
 /// # Errors
 ///
-/// On Unix, fails if `fs::set_permissions` cannot set mode `0o600` on `path`
-/// (for example, the file does not exist or belongs to another user). On
-/// non-Unix, never fails.
+/// On Unix, fails if `path` cannot be statted or opened, or if its mode cannot
+/// be set to `0o600` (for example, the file does not exist or belongs to
+/// another user). On non-Unix, never fails.
 #[cfg_attr(
     not(unix),
     expect(
@@ -687,7 +690,19 @@ pub(crate) fn ensure_secret_perms(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, Permissions::from_mode(0o600))
+        let is_link = fs::symlink_metadata(path)
+            .with_context(|| format!("failed to stat {}", path.display()))?
+            .file_type()
+            .is_symlink();
+        if is_link {
+            tracing::warn!(
+                "{} is a symlink; not changing the mode of its target",
+                path.display()
+            );
+            return Ok(());
+        }
+        open_nofollow_read(path)
+            .and_then(|file| file.set_permissions(Permissions::from_mode(0o600)))
             .with_context(|| format!("failed to chmod 0600 on {}", path.display()))?;
     }
     #[cfg(not(unix))]
@@ -935,6 +950,24 @@ mod tests {
             0o600,
             "ensure_secret_perms must chmod to 0600"
         );
+        Ok(())
+    }
+
+    /// A symlinked key is allowed, and the mode of its target stays.
+    #[cfg(unix)]
+    #[test]
+    fn secret_perms_leave_a_symlink_target_alone() -> Result<()> {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let dir = tmpdir("perms_symlink")?;
+        let target = dir.join("target");
+        fs::write(&target, b"PEM")?;
+        fs::set_permissions(&target, Permissions::from_mode(0o644))?;
+        let link = dir.join("link");
+        symlink(&target, &link)?;
+        ensure_secret_perms(&link)?;
+        assert_eq!(fs::metadata(&target)?.permissions().mode() & 0o777, 0o644);
+        fs::remove_dir_all(&dir)?;
         Ok(())
     }
 }
