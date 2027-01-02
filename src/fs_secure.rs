@@ -132,8 +132,26 @@ pub(crate) fn install(tmp_path: &Path, path: &Path) -> Result<()> {
     fsync_dir(parent).with_context(|| format!("failed to fsync directory {}", parent.display()))
 }
 
+/// Open `path` for reading. Refuses a symlink as the last component, and does
+/// not block on a FIFO.
+///
+/// # Errors
+///
+/// Fails if `path` cannot be opened or is a symlink.
+#[cfg(unix)]
+fn open_nofollow_read(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
 /// Copy the secret file `from` to the new file `to`, with the same owner and
 /// mode, and flush it to disk.
+///
+/// On Unix the source is read and the copy's owner and mode are set through
+/// open handles, so a path swapped during the copy is not followed.
 ///
 /// # Errors
 ///
@@ -145,8 +163,9 @@ pub(crate) fn copy_secret_file(from: &Path, to: &Path) -> Result<()> {
     if !meta.is_file() {
         bail!("{} is not a regular file", from.display());
     }
-    let content = zeroize::Zeroizing::new(fs::read(from)?);
-    let result = write_temp_file(to, &content).and_then(|()| copy_owner_and_mode(&meta, to));
+    let (handle_meta, content) = read_secret(from, meta)?;
+    let result =
+        write_temp_file(to, &content).and_then(|file| copy_owner_and_mode(&handle_meta, &file));
     if let Err(error) = &result
         && error.kind() != ErrorKind::AlreadyExists
     {
@@ -155,24 +174,58 @@ pub(crate) fn copy_secret_file(from: &Path, to: &Path) -> Result<()> {
     result.with_context(|| format!("failed to copy {} to {}", from.display(), to.display()))
 }
 
-/// Give `path` the owner and mode in `meta`. Changes only what is different,
-/// because some filesystems refuse any change.
+/// Read the regular file `path`, whose metadata by path is `meta`. On Unix
+/// the file is opened once and the metadata and bytes come from that handle,
+/// so a path swapped after the check is not followed.
+///
+/// # Errors
+///
+/// Fails if the file cannot be opened or read, or is no longer a regular file.
+#[cfg(unix)]
+fn read_secret(
+    path: &Path,
+    _meta: fs::Metadata,
+) -> Result<(fs::Metadata, zeroize::Zeroizing<Vec<u8>>)> {
+    let mut file = open_nofollow_read(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
+    let mut content = zeroize::Zeroizing::new(Vec::new());
+    let _: u64 = io::copy(&mut file, &mut *content)?;
+    Ok((meta, content))
+}
+
+/// Read the file `path`, whose metadata is `meta`.
+///
+/// # Errors
+///
+/// Fails if the file cannot be read.
+#[cfg(not(unix))]
+fn read_secret(
+    path: &Path,
+    meta: fs::Metadata,
+) -> Result<(fs::Metadata, zeroize::Zeroizing<Vec<u8>>)> {
+    Ok((meta, zeroize::Zeroizing::new(fs::read(path)?)))
+}
+
+/// Give the open file the owner and mode in `meta`. Changes only what is
+/// different, because some filesystems refuse any change.
 ///
 /// # Errors
 ///
 /// Fails if one of them cannot be changed.
 #[cfg(unix)]
-fn copy_owner_and_mode(meta: &fs::Metadata, path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{MetadataExt as _, lchown};
-
-    let current = fs::symlink_metadata(path)?;
+fn copy_owner_and_mode(meta: &fs::Metadata, file: &fs::File) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt as _, fchown};
+    let current = file.metadata()?;
     if (current.uid(), current.gid()) != (meta.uid(), meta.gid()) {
-        lchown(path, Some(meta.uid()), Some(meta.gid()))?;
+        fchown(file, Some(meta.uid()), Some(meta.gid()))?;
     }
     if current.mode() != meta.mode() {
-        fs::set_permissions(path, meta.permissions())?;
+        file.set_permissions(meta.permissions())?;
     }
-    Ok(())
+    sync(file)
 }
 
 /// Does nothing: other systems have no Unix owner and mode.
@@ -185,7 +238,7 @@ fn copy_owner_and_mode(meta: &fs::Metadata, path: &Path) -> io::Result<()> {
     clippy::unnecessary_wraps,
     reason = "the same signature as the Unix version"
 )]
-const fn copy_owner_and_mode(_meta: &fs::Metadata, _path: &Path) -> io::Result<()> {
+const fn copy_owner_and_mode(_meta: &fs::Metadata, _file: &fs::File) -> io::Result<()> {
     Ok(())
 }
 
@@ -412,7 +465,7 @@ fn write_unique_temp_file(parent: &Path, contents: &[u8]) -> Result<PathBuf> {
     let mut last_err: Option<io::Error> = None;
     for _ in 0..TEMP_NAME_RETRIES {
         let tmp_path = parent.join(format!(".acme-tmp.{}", random_suffix()));
-        match write_temp_file(&tmp_path, contents) {
+        match write_temp_file(&tmp_path, contents).map(drop) {
             Ok(()) => return Ok(tmp_path),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
                 last_err = Some(error);
@@ -478,14 +531,14 @@ pub(crate) fn sync(file: &fs::File) -> io::Result<()> {
 
 /// Creates a new file at `tmp_path` requesting mode `0o600`, without
 /// following symlinks (`O_NOFOLLOW`), writes `contents`, and flushes it with
-/// [`sync`].
+/// [`sync`]. Returns the open file.
 ///
 /// # Errors
 ///
 /// Fails if `tmp_path` already exists or is a symlink, if the file cannot be
 /// created or opened, or if writing `contents` or [`sync`] fails.
 #[cfg(unix)]
-fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
+fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<fs::File> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
 
@@ -496,23 +549,26 @@ fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(tmp_path)?;
     file.write_all(contents)?;
-    sync(&file)
+    sync(&file)?;
+    Ok(file)
 }
 
 /// Write a new file and flush it to disk; other systems have no Unix file mode.
+/// Returns the open file.
 ///
 /// # Errors
 ///
 /// Fails if `tmp_path` already exists or cannot be written.
 #[cfg(not(unix))]
-fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<()> {
+fn write_temp_file(tmp_path: &Path, contents: &[u8]) -> io::Result<fs::File> {
     use std::io::Write as _;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(tmp_path)?;
     file.write_all(contents)?;
-    sync(&file)
+    sync(&file)?;
+    Ok(file)
 }
 
 /// Warn (via `tracing::warn!`) if `path` is group- or world-readable on Unix.
@@ -801,6 +857,36 @@ mod tests {
         symlink(&from, dir.join("link"))?;
         assert!(copy_secret_file(&dir.join("link"), &to).is_err(), "a link");
         assert!(!to.exists(), "no copy");
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    /// A path swapped for a link after the copy is created does not move the
+    /// chmod to the target of the link.
+    #[cfg(unix)]
+    #[test]
+    fn owner_and_mode_go_to_the_open_file_not_the_path() -> Result<()> {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let dir = tmpdir("open_file")?;
+        let victim = dir.join("victim");
+        fs::write(&victim, "v")?;
+        fs::set_permissions(&victim, Permissions::from_mode(0o644))?;
+
+        let copy = dir.join("copy");
+        let file = write_temp_file(&copy, b"k")?;
+        let moved = dir.join("moved");
+        fs::rename(&copy, &moved)?;
+        symlink(&victim, &copy)?;
+
+        let source = dir.join("source");
+        fs::write(&source, "s")?;
+        fs::set_permissions(&source, Permissions::from_mode(0o640))?;
+        let meta = fs::metadata(&source)?;
+        copy_owner_and_mode(&meta, &file)?;
+
+        assert_eq!(fs::metadata(&victim)?.permissions().mode() & 0o777, 0o644);
+        assert_eq!(fs::metadata(&moved)?.permissions().mode() & 0o777, 0o640);
         fs::remove_dir_all(&dir)?;
         Ok(())
     }
