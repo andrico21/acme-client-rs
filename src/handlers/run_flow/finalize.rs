@@ -75,7 +75,13 @@ pub(super) async fn finalize(
     let (key_bytes, key_encrypted) = encode_key_bytes(key_pem, password).await?;
     let mut new_key = save::stage_key(ctx, key_file, key_bytes).await?;
     let manual = finish_by_hand(ctx, client.account_url(), order_url, new_key.path());
-    if !new_key.protect(ctx, format!("The CSR may have been sent already. {manual}")) {
+    let notice = format!(
+        "The CSR may have been sent already. {manual}\n\
+         If the run was already saving the files, the private key may be at {} instead. \
+         Do not delete that file.",
+        ctx.key_output.display()
+    );
+    if !new_key.protect(ctx, notice) {
         // Ctrl-C has deleted the key and is about to end the program.
         return pending().await;
     }

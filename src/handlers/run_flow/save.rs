@@ -150,13 +150,15 @@ pub(super) async fn persist_pair(
         key: ctx.key_output.to_path_buf(),
         cert: ctx.cert_output.to_path_buf(),
         key_file,
-        new_key: new_key.keep(),
+        new_key: new_key.path().map(Path::to_path_buf),
         issued: cert.clone(),
         write_cert,
     };
-    task::spawn_blocking(move || save.run())
+    let result = task::spawn_blocking(move || save.run())
         .await
-        .context("save task panicked")?
+        .context("save task panicked");
+    drop(new_key.keep());
+    result?
 }
 
 /// Everything needed to save one certificate and its key.
