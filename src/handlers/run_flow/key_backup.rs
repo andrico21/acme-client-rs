@@ -80,7 +80,8 @@ pub(super) fn exists(key: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// Fails if the key cannot be kept. Nothing is changed then.
+/// Fails if the key cannot be kept, or if `key` cannot be statted for a reason
+/// other than absence. Nothing is changed then.
 ///
 /// # Panics
 ///
@@ -90,8 +91,12 @@ pub(super) fn create(key: &Path) -> Result<bool> {
     if exists(key) {
         return keep_current(key, &backup, &replaced_path(key)).map(|()| false);
     }
-    if fs::symlink_metadata(key).is_err() {
-        return Ok(false);
+    match fs::symlink_metadata(key) {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to stat {}", key.display()));
+        }
     }
     // A second name for the same file has the same owner and mode, and there
     // is a key at every moment. Not every filesystem allows it.

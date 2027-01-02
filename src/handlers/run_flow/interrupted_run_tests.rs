@@ -827,3 +827,17 @@ async fn nothing_is_deleted_if_the_old_pair_cannot_be_restored() -> Result<()> {
     assert!(is_pair(&flow.read("cert.pem")?, &new_key)?, "a pair");
     Ok(())
 }
+
+/// A key whose path cannot be statted is an error, not "no key".
+#[cfg(unix)]
+#[tokio::test]
+async fn backup_fails_if_the_key_cannot_be_statted() -> Result<()> {
+    let flow = Flow::new().await?;
+    let plain = flow.path("plain");
+    fs::write(&plain, "x")?;
+    assert!(
+        key_backup::create(&plain.join("key.pem")).is_err(),
+        "ENOTDIR"
+    );
+    Ok(())
+}

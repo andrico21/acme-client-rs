@@ -216,9 +216,18 @@ impl Save {
 
     /// The content of the certificate file, if there is a complete one.
     fn old_cert(&self) -> Option<Vec<u8>> {
-        fs::read(&self.cert)
-            .ok()
-            .filter(|content| !public_key::is_cut_off(content))
+        match fs::read(&self.cert) {
+            Ok(bytes) => Some(bytes).filter(|pem| !public_key::is_cut_off(pem)),
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        "cannot read the old certificate {}, so it cannot be restored: {error}",
+                        self.cert.display()
+                    );
+                }
+                None
+            }
+        }
     }
 
     /// Write the new certificate to a temporary file next to the real one. If
