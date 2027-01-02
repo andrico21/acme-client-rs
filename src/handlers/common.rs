@@ -88,6 +88,7 @@ pub(crate) fn parse_eab(
         (Some(id), Some(key_b64)) => {
             let key_bytes = URL_SAFE_NO_PAD
                 .decode(key_b64)
+                .ok()
                 .context("--eab-hmac-key is not valid base64url")?;
             Ok(Some((id.to_owned(), secrecy::SecretSlice::from(key_bytes))))
         }
@@ -257,5 +258,17 @@ mod tests {
             "CA-advertised names must be scrubbed: {rendered:?}"
         );
         assert!(rendered.contains("tlsserver"), "printable text survives");
+    }
+
+    /// A bad EAB key's error does not echo its characters.
+    #[test]
+    fn eab_base64_error_hides_key_characters() -> Result<()> {
+        let Err(err) = parse_eab(Some("k"), Some("ab$cd")) else {
+            anyhow::bail!("a bad key was accepted");
+        };
+        let text = format!("{err:#}");
+        assert!(!text.contains('$'), "{text}");
+        assert!(!text.contains("36"), "{text}");
+        Ok(())
     }
 }
