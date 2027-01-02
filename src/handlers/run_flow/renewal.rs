@@ -635,6 +635,7 @@ mod tests {
     // ── Renew / skip decision ───────────────────────────────────────────
 
     use crate::cli::{Cli, Commands, RunArgs};
+    use crate::test_support::parse_cli;
 
     /// Owns everything `RunContext` borrows, so a context can be handed out
     /// with `ctx(&self)`.
@@ -673,7 +674,7 @@ mod tests {
             ];
             argv.extend(extra.iter().map(|arg| (*arg).to_owned()));
             argv.push("example.com".to_owned());
-            let cli = <Cli as clap::Parser>::try_parse_from(argv)?;
+            let cli = parse_cli(argv)?;
             Ok(Self {
                 cli,
                 registry: CleanupRegistry::new(),

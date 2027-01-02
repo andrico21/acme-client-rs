@@ -400,7 +400,7 @@ pub(crate) async fn handle_key_rollover(
 mod tests {
     use super::handle_simple_command;
     use crate::account_key::load_account_key_with_password;
-    use crate::cli::Cli;
+    use crate::test_support::parse_cli;
     use anyhow::{Context as _, Result};
     use std::fs;
 
@@ -410,7 +410,7 @@ mod tests {
         let key_path = tmp.path().join("account.key");
         let password_file = tmp.path().join("password.txt");
         fs::write(&password_file, "\n")?;
-        let cli = <Cli as clap::Parser>::try_parse_from([
+        let cli = parse_cli([
             "acme-client-rs",
             "--silent",
             "--account-key",
@@ -441,7 +441,7 @@ mod tests {
         let key_path = tmp.path().join("account.key");
         let password_file = tmp.path().join("password.txt");
         fs::write(&password_file, "hunter2\n")?;
-        let cli = <Cli as clap::Parser>::try_parse_from([
+        let cli = parse_cli([
             "acme-client-rs",
             "--silent",
             "--account-key",

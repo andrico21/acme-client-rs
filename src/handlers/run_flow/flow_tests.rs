@@ -35,7 +35,9 @@ use crate::public_key::first_certificate;
 use crate::run_dispatch::handle_simple_command;
 #[cfg(unix)]
 use crate::test_support::{CapturedLog, write_hook};
-use crate::test_support::{CapturedRequest, Route, collect_captured, hook_dir, spawn_mock_with};
+use crate::test_support::{
+    CapturedRequest, Route, collect_captured, hook_dir, parse_cli, spawn_mock_with,
+};
 use rcgen::{KeyPair, PublicKeyData, SignatureAlgorithm};
 #[cfg(unix)]
 use tracing::subscriber;
@@ -426,7 +428,7 @@ impl Flow {
             &account_key,
         ];
         command_line.extend(args);
-        Ok(<Cli as clap::Parser>::try_parse_from(command_line)?)
+        Ok(parse_cli(command_line)?)
     }
 
     /// Any command except `run` and `show-config`.
@@ -491,7 +493,7 @@ pub(super) async fn save_to(
     key: &str,
     writer: fn(&Path, &[u8]) -> io::Result<()>,
 ) -> Result<()> {
-    let cli = <Cli as clap::Parser>::try_parse_from([
+    let cli = parse_cli([
         "acme-client-rs",
         "run",
         "--cert-output",
@@ -687,7 +689,7 @@ async fn key_rollover_refuses_blank_new_key_password_file_before_contacting_ca()
     fs::write(&password_file, "\n")?;
     let directory = format!("{}/directory", flow.base);
     let account_key = flow.path("account.key").display().to_string();
-    let cli = <Cli as clap::Parser>::try_parse_from([
+    let cli = parse_cli([
         "acme-client-rs",
         "--insecure",
         "--silent",
@@ -831,7 +833,7 @@ async fn fresh_issue_failed_cert_write_keeps_key() -> Result<()> {
 
 #[test]
 fn recovery_command_is_complete_and_quoted() -> Result<()> {
-    let cli = <Cli as clap::Parser>::try_parse_from([
+    let cli = parse_cli([
         "acme-client-rs",
         "--directory",
         "https://ca.example/dir",
@@ -951,7 +953,7 @@ async fn download_cert_refuses_system_locations() -> Result<()> {
     let flow = Flow::new().await?;
     let directory = format!("{}/directory", flow.base);
     let account_key = flow.path("account.key").display().to_string();
-    let cli = <Cli as clap::Parser>::try_parse_from([
+    let cli = parse_cli([
         "acme-client-rs",
         "--insecure",
         "--silent",

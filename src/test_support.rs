@@ -9,9 +9,12 @@
     reason = "a test fails by panicking and has no published docs"
 )]
 
+use crate::cli::Cli;
 use alloc::sync::Arc;
 use anyhow::{Context as _, Result, anyhow, bail};
+use clap::{CommandFactory as _, FromArgMatches as _};
 use core::str;
+use std::ffi::OsString;
 #[cfg(unix)]
 use std::io;
 #[cfg(unix)]
@@ -341,4 +344,25 @@ pub(crate) fn write_hook(path: &Path, script: &str) -> Result<()> {
         .status()?;
     anyhow::ensure!(status.success(), "could not write the hook: {status}");
     Ok(())
+}
+
+/// Parse a command line like the binary does, but ignore `ACME_*`
+/// environment variables, so the caller's shell cannot change a test.
+///
+/// # Errors
+///
+/// Fails like `Cli::try_parse_from`.
+pub(crate) fn parse_cli<I, T>(args: I) -> Result<Cli, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    /// Remove the environment variable from every argument, recursively.
+    fn strip(command: clap::Command) -> clap::Command {
+        command
+            .mut_args(|arg| arg.env(None::<&'static str>))
+            .mut_subcommands(strip)
+    }
+    let matches = strip(Cli::command()).try_get_matches_from(args)?;
+    Cli::from_arg_matches(&matches)
 }
