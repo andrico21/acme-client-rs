@@ -10,7 +10,7 @@ use core::time::Duration;
 use std::fs;
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use tokio::time::sleep;
 
 use super::flow_tests::{Flow, error_of, is_pair, new_pair};
@@ -49,13 +49,18 @@ impl Pause {
     }
 
     /// Wait until the run has started the hook.
-    async fn wait_until_reached(&self) {
+    ///
+    /// # Errors
+    ///
+    /// Fails if the hook was not started within 30 s.
+    async fn wait_until_reached(&self) -> Result<()> {
         for _ in 0_u32..600 {
             if self.reached.exists() {
-                return;
+                return Ok(());
             }
             sleep(Duration::from_millis(50)).await;
         }
+        bail!("the hook was not reached within 30 s")
     }
 }
 
@@ -72,7 +77,7 @@ async fn overlap(
     let args = [&["--challenge-type", "dns-01", "--dns-hook", &hook], extra].concat();
     let (cert_path, key_path) = (flow.path(cert), flow.path("key.pem"));
     let (first, other) = tokio::join!(flow.run_to(&cert_path, &key_path, &args), async {
-        pause.wait_until_reached().await;
+        pause.wait_until_reached().await?;
         let result = second.await;
         fs::write(&pause.go, "")?;
         anyhow::Ok(result)
@@ -368,7 +373,7 @@ async fn lock_is_released_before_the_cert_issued_hook() -> Result<()> {
     let hook = pause.script.display().to_string();
     let args = ["--on-cert-issued", &hook];
     let (first, lock) = tokio::join!(flow.run(&args), async {
-        pause.wait_until_reached().await;
+        pause.wait_until_reached().await?;
         let lock = run_lock::try_acquire(&flow.path("key.pem")).await;
         fs::write(&pause.go, "")?;
         lock
