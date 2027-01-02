@@ -1271,7 +1271,7 @@ cat > "${DNS_HOOK}" << 'HOOKEOF'
 echo "action=${ACME_ACTION} domain=${ACME_DOMAIN} name=${ACME_TXT_NAME} value=${ACME_TXT_VALUE}" >> "${DNS_HOOK_LOG}"
 exit 0
 HOOKEOF
-chmod +x "${DNS_HOOK}"
+chmod 755 "${DNS_HOOK}"
 
 # We need to export DNS_HOOK_LOG so the hook script can find it
 export DNS_HOOK_LOG
@@ -2629,7 +2629,7 @@ touch "${TWIN_REACHED}"
 for _ in {1..300}; do [[ -e "${TWIN_GO}" ]] && exit 0; sleep 0.1; done
 exit 1
 HOOKEOF
-chmod +x "${TWIN_HOOK}"
+chmod 755 "${TWIN_HOOK}"
 TWIN_ACCOUNT="${WORK_DIR}/tc109-account.key"
 TWIN_ARGS=(--account-key "${TWIN_ACCOUNT}" run --cert-output "${TWIN_CERT}" --key-output "${TWIN_KEY}")
 TWIN_OK=true
