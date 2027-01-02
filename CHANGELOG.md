@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Tags are bare semver (e.g. `2.2.2`, no `v` prefix). Releases prior to 2.2.0
 are documented only in git history and GitHub releases.
 
+## [Unreleased]
+
+### Changed
+
+- Dependency bumps: `nix` 0.31.4 → 0.32.0 (its breaking changes are in APIs
+  that this client does not use), `reqwest` 0.13.5 → 0.13.6, `hyper-util`
+  0.1.22 → 0.1.23 and, behind `reqwest`, `tower-http` 0.6.11 → 0.7.1. The
+  `cargo vet` exemptions move with them. Releases younger than the 3-day
+  publish-age cooldown of the Rust guidelines are not taken.
+
 ## [2.5.5] - 2026-12-30
 
 ### Fixed

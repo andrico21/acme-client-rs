@@ -55,7 +55,7 @@ url = { version = "2", features = ["serde"] }
 x509-parser = "0.18"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-nix = { version = "0.31", features = ["user", "fs"] }
+nix = { version = "0.32", features = ["user", "fs"] }
 
 # ── Release profile: smallest hardened binary ────────────────────────────────
 

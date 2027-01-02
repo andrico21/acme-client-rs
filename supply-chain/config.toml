@@ -437,7 +437,7 @@ version = "0.27.11"
 criteria = "safe-to-deploy"
 
 [[exemptions.hyper-util]]
-version = "0.1.22"
+version = "0.1.23"
 criteria = "safe-to-deploy"
 
 [[exemptions.icu_collections]]
@@ -581,7 +581,7 @@ version = "0.12.16"
 criteria = "safe-to-deploy"
 
 [[exemptions.nix]]
-version = "0.31.4"
+version = "0.32.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.nu-ansi-term]]
@@ -765,7 +765,7 @@ version = "0.8.12"
 criteria = "safe-to-deploy"
 
 [[exemptions.reqwest]]
-version = "0.13.5"
+version = "0.13.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.resolv-conf]]
@@ -1057,7 +1057,7 @@ version = "0.5.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.tower-http]]
-version = "0.6.11"
+version = "0.7.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.tower-layer]]
