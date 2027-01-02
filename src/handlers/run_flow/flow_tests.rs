@@ -814,6 +814,8 @@ async fn failed_cert_write_restores_old_pair() -> Result<()> {
     assert_eq!(flow.read("key.pem")?, old_key);
     assert!(err.contains("disk full"), "{err}");
     assert!(err.contains("were restored"), "{err}");
+    let order = err.find("cp ").zip(err.find("mv "));
+    assert!(order.is_some_and(|(cp, mv)| cp < mv), "{err}");
     Ok(())
 }
 

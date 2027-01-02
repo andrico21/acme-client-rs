@@ -326,12 +326,11 @@ impl Save {
         if let Some(path) = new_cert {
             found.insert(0, format!("new certificate: {}", path.display()));
             let from = quote(path);
-            commands.extend(move_key);
             commands.push(format!("cp {from} {} && rm {from}", quote(&self.cert)));
         } else {
             commands.push(self.issued.recovery.clone());
-            commands.extend(move_key);
         }
+        commands.extend(move_key);
         let backup = key_backup::path_for(&self.key);
         let has_backup = key_backup::exists(&self.key);
         if has_backup {
